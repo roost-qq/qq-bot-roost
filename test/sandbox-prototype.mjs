@@ -90,12 +90,22 @@ try {
 
   // 4. 正证据：注入一条假消息，服务端收下
   const before = (out.match(/→ \[/g) || []).length;
+  const probeText = '沙盒原型验证：这条消息要真跑管线';
   const res = await fetch(`${BASE}/api/mock/message`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text: '沙盒原型验证：这条消息要真跑管线', groupId: 'sandbox-g', userId: 'sandbox-u' }),
+    body: JSON.stringify({ text: probeText, groupId: 'sandbox-g', userId: 'sandbox-u' }),
   });
   assert.equal(res.status, 200, `注入失败: ${await res.text()}`);
+
+  // 4b. 沙盒消息流水：面板轮询的这个接口要能读回刚才注入的消息
+  const logRes = await fetch(`${BASE}/api/sandbox/messages`);
+  assert.equal(logRes.status, 200, `沙盒流水接口不可用: ${logRes.status}`);
+  const logData = await logRes.json();
+  const found = (logData.messages || []).find((m) => m.content === probeText);
+  assert.ok(found, '沙盒流水里没找到刚注入的消息');
+  assert.equal(found.userId, 'sandbox-u');
+  assert.equal(found.direction, 'in');
 
   // 等管线跑完（模型/插件可能异步）
   for (let i = 0; i < 40; i++) {
@@ -118,9 +128,9 @@ try {
     'mock 模式出现了真 QQ 网关连接',
   );
 
-  console.log('PASS  沙盒原型：不接真 QQ，假消息真进管线');
-  console.log('      注入返回 200 · 管线收到消息 · 无真网关连接');
-  console.log('      注意：空框架无 AI 插件，故无回复；完整对话需带 dsh-roost 验证');
+  console.log('PASS  沙盒：不接真 QQ，假消息真进管线且记入流水');
+  console.log('      注入返回 200 · 管线收到消息 · 流水可读回 · 无真网关连接');
+  console.log('      注意：空框架无 AI 插件，故无回复；完整对话需带 dsh-roost 真机验证');
 } finally {
   if (server && !server.killed) server.kill('SIGTERM');
   await sleep(300);
