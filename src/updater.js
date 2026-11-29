@@ -295,6 +295,45 @@ export async function checkBeta(cur, deps = {}) {
     }
     return { ok: false, current: cur, error: `读不到 beta 分支版本号：${lastErr?.message ?? '未知错误'}` };
 }
+/**
+ * GitHub beta 的整包地址：beta 版不建 tag（release.yml 的 beta_norelease），
+ * 而 buildResult() 默认拼 `archive/refs/tags/v<版本>.tar.gz`——那条路径恒 404。
+ *
+ * 这里按分支 HEAD 的 commit SHA 锁定内容：`archive/<sha>.tar.gz`。
+ * 不能用 `refs/heads/beta.tar.gz`：beta 会在用户检查完、下载前继续合 PR，
+ * 分支地址会漂到新内容，与刚读到的版本号/指纹对不上（v1.0.1 踩过同类问题）。
+ *
+ * 拿不到 SHA 时（api.github.com 不通、代理拦截）退回分支地址——至少能装上，
+ * 内容是否一致由 applyUpdate 的指纹校验兜底；不因取 SHA 失败而卡死更新。
+ */
+async function githubBetaTarball(fetchText) {
+    const branch = `https://github.com/${REPO}/archive/refs/heads/beta.tar.gz`;
+    const url = `https://api.github.com/repos/${REPO}/commits/beta`;
+    const init = {
+        headers: { 'User-Agent': 'qq-bot-roost-updater', Accept: 'application/vnd.github+json' },
+        signal: AbortSignal.timeout(10000),
+    };
+    /**
+     * 先直连 API：fetchViaMirror 在 custom 模式下会把 api.github.com 也套上
+     * 「给 github.com 下载用」的代理前缀，那条路径多半不认 API 路由。
+     * 直连不通（国内常态）再退回 fetchViaMirror，让自定义代理再试一次。
+     */
+    /** deps.fetchText 是测试注入的桩；有桩时不再走真实网络，保持单测离线 */
+    const fetchers = fetchText === fetchViaMirror ? [netFetch, fetchText] : [fetchText];
+    for (const fetcher of fetchers) {
+        try {
+            const res = await fetcher(url, init);
+            if (!res?.ok)
+                continue;
+            const data = await res.json().catch(() => null);
+            const sha = String(data?.sha ?? '').trim();
+            if (/^[0-9a-f]{40}$/i.test(sha))
+                return `https://github.com/${REPO}/archive/${sha}.tar.gz`;
+        }
+        catch { }
+    }
+    return branch;
+}
 /** 读某个镜像的 beta 分支 package.json 并组装更新提示。 */
 async function checkBetaFromUrl(cur, fetchText, url, source) {
     const res = await fetchText(url, {
@@ -308,14 +347,18 @@ async function checkBetaFromUrl(cur, fetchText, url, source) {
     // 防止 beta 分支被误写成正式版号，导致订阅用户被"升级"到正式渠道
     if (!/^\d+\.\d+\.\d+-beta\./.test(v))
         throw new Error(`beta 分支版本号异常：${v || '空'}`);
-    return buildResult(cur, `v${v}`, {
+    const extra = {
         source,
         channel: 'beta',
         giteeRef: 'beta',
         htmlUrl: source === 'gitee-beta'
             ? `https://gitee.com/${giteeRepoOf(REPO)}/tree/beta`
             : `https://github.com/${REPO}/tree/beta`,
-    });
+    };
+    /** 只覆盖 GitHub 源：Gitee 走 git trees + raw 逐文件拉（fetchTagFromGitee），不看 tarball */
+    if (source === 'github-beta')
+        extra.tarball = await githubBetaTarball(fetchText);
+    return buildResult(cur, `v${v}`, extra);
 }
 async function checkUpdateCore() {
     const cur = await currentVersion();
