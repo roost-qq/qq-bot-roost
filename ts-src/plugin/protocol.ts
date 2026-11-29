@@ -1,33 +1,42 @@
 /**
- * 外部插件协议 v1
- * =================
+ * 外部插件协议 v2（v1 帧全部保留，v2 是叠加的）
+ * =============================================
  * 传输：子进程的 stdin / stdout，**一行一个 JSON**（NDJSON）。
  * 任何语言只要能读标准输入、写标准输出，就能写插件。
  *
  * 核心 → 插件
  *   {"t":"init", ...}      启动时下发一次，插件应回 {"t":"ready", ...}
  *   {"t":"msg",  "seq":1, "msg":{...}}   有消息要处理
+ *   {"t":"event","name":"GROUP_AT_MESSAGE_CREATE","msg":{...}}  raw 事件（v2）
+ *   {"t":"invoke","id":"inv:1","ref":"cb:1","kind":"tool",...}  调插件回调（v2）
+ *   {"t":"callRes","id":"c1","ok":true,"value":...}             call 的回执（v2）
+ *   {"t":"res","seq":1,"ok":false,"action":"reply|push",
+ *    "error":"...","code":"..."}        发送失败回执（成功不回帧）
  *   {"t":"shutdown"}       准备退出，插件应尽快结束
- *   {"t":"res",  "seq":1, "ok":false, "action":"reply|push",
- *    "error":"...", "code":"..."}        发送失败回执（v1 补，可安全忽略；
- *                                       成功不回帧，避免每条回复多一次往返）
  *
  * 插件 → 核心
  *   {"t":"ready","commands":[...],"menus":[...],"levels":[...]}
  *   {"t":"reply","seq":1,"text":"..."}   回复到当前会话（被动回复）
  *   {"t":"reply","seq":1,"image":"https://..."}
+ *   {"t":"reply","seq":1,"imagePath":"data/bots/.../x.png"}  本地图（v2，限 dataDir）
+ *   {"t":"reply","seq":1,"imageBase64":"iVBOR..."}           内存图（v2）
  *   {"t":"push","seq":1,"text":"..."}    主动推送（不带 msg_id）
+ *   {"t":"send","chatId":"group:xxx","kind":"group","text":"..."} 定时主动发（v2）
  *   {"t":"handled","seq":1}              这条消息我处理完了
+ *   {"t":"call","id":"c1","method":"storage.get","args":["k"],"seq":1}  调 ctx 能力（v2）
+ *   {"t":"invokeRes","id":"inv:1","ok":true,"value":...}      回调结果（v2）
  *   {"t":"log","level":"info","msg":"..."}
  *   {"t":"error","msg":"..."}
+ *   {"t":"dashboard","data":{...}}
  *
  * 约定
  *   - 插件必须对每个 msg 回 `handled`，否则核心会在空闲超时后继续
  *   - 一个 msg 可以发多条 reply（分段回复），发完再发 handled
+ *   - v2 的能力按 plugin.json `capabilities` 放行，默认只开 core
  *   - stdout 只能写协议 JSON；调试输出请写 stderr
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** 默认超时（毫秒） */
 export const DEFAULTS = {
