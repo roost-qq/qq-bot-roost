@@ -134,7 +134,7 @@ jobs:
         shell: bash
         run: |
           ver=$(node -p "require('./package.json').version")
-          badge=$(grep -oE 'badge/version-[0-9]+\.[0-9]+\.[0-9]+' README.md | head -1 | sed -E 's/.*version-//')
+          badge=$(grep -oE 'badge/version-[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?' README.md | head -1 | sed -E 's/.*version-//')
           if [ -z "$badge" ]; then
             echo "::error::README.md 里找不到 badge/version-x.y.z 徽章" >&2
             exit 1
@@ -145,6 +145,9 @@ jobs:
           fi
           echo "OK：徽章与版本都是 $ver"
 
+      # 版本正则必须涵盖 beta 后缀：发版后改代码按铁律先升末位加 -beta.N，
+      # 若只匹配数字和点，1.2.2-beta.1 会被截成 1.2.2 而恒红。徽章同理。
+      #
       # notes 顶部段版本对不上时，`release.yml` 会在**合并之后**才红——那时 PR 已经
       # 进了 master，发不出去，只能再提一个只修 notes 的 PR。所以把这条校验提前到
       # PR 阶段：本 PR 只要 bump 了版本，notes 顶部段就必须是这个版本。
@@ -171,7 +174,7 @@ jobs:
             echo "::error::RELEASE_NOTES.md 里没有 '## vX.Y.Z：' 开头的段落" >&2
             exit 1
           fi
-          notes_ver=$(printf '%s' "$head_line" | sed -nE 's/^## v([0-9.]+).*/\1/p')
+          notes_ver=$(printf '%s' "$head_line" | sed -nE 's/^## v([0-9][0-9A-Za-z.-]*).*/\1/p')
           if [ "$notes_ver" != "$cur" ]; then
             echo "::error::RELEASE_NOTES 顶部段是 v$notes_ver，package.json 是 v$cur——把新版 notes 写到最上面（npm run release:prepare 会生成骨架）" >&2
             exit 1

@@ -1628,6 +1628,15 @@ function renderHostLive(host) {
 function renderStatus(s) {
   // 迟到的别的机器人的状态包，直接丢掉
   if (s && s.botId && CURRENT_BOT && s.botId !== CURRENT_BOT) return;
+  /**
+   * 沙盒接口只在 mock 下注册，真机下点进去只会「读取失败」。
+   * 状态包从 SSE 和轮询两条路来，统一在这里按 mock 显隐入口。
+   * 当前正停在沙盒页又切回真机时退回概览，别留一个空白页。
+   */
+  const isMock = Boolean(s?.mock);
+  const sandboxBtn = $('.tab-item[data-tab="sandbox"]');
+  if (sandboxBtn) sandboxBtn.hidden = !isMock;
+  if (!isMock && $('.panel.active')?.id === 'tab-sandbox') activateTab('overview');
   const pill = $('#connPill');
   // 以机器人实例状态为准：mock 模式下没有网关连接，但机器人是「在线」的
   const state = s.state || (s.connected ? 'online' : 'offline');
@@ -10420,20 +10429,18 @@ async function refreshSandbox() {
   try {
     r = await api('/api/sandbox/messages');
   } catch (e) {
-    state.textContent = '读取失败';
-    log.innerHTML = `<div class="empty">${escapeHtml(errText(e))}</div>`;
+    // 请求封装对非 2xx 抛异常且带 status，真机下沙盒接口 404 是正常现象
+    if (e?.status === 404) {
+      state.textContent = '仅 mock 模式可用';
+      log.innerHTML = '<div class="empty">真实机器人下没有沙盒（正常）</div>';
+    } else {
+      state.textContent = '读取失败';
+      log.innerHTML = `<div class="empty">${escapeHtml(errText(e))}</div>`;
+    }
     return;
   }
-  if (r?.status === 404) {
-    state.textContent = '仅 mock 模式可用';
-    log.innerHTML = '<div class="empty">真实机器人下没有沙盒（正常）</div>';
-    return;
-  }
-  if (r?.status !== 200) {
-    state.textContent = `读取失败 ${r?.status}`;
-    return;
-  }
-  const msgs = Array.isArray(r.data?.messages) ? r.data.messages : [];
+  // 请求封装成功时直接返回解析后的 JSON（没有 status 字段），别再判 r.status
+  const msgs = Array.isArray(r?.messages) ? r.messages : [];
   state.textContent = `${msgs.length} 条 · 仅 mock 模式`;
   if (!msgs.length) {
     log.innerHTML = '<div class="empty">还没有假消息，在上方输入一条试试</div>';
@@ -10470,15 +10477,19 @@ $('#sandboxSend')?.addEventListener('click', async () => {
       method: 'POST',
       body: JSON.stringify({ text, userId: String(user?.value || '').trim() || 'mock-user' }),
     });
-    if (r?.status === 200) {
+    // 请求封装成功直接返回 JSON（{ ok: true }），非 2xx 由 catch 处理
+    if (r?.ok) {
       if (input) input.value = '';
       toast('已注入管线', 'ok');
       await refreshSandbox();
     } else {
-      toast(`注入失败：${escapeHtml(r?.data?.error || r?.status)}`, 'error');
+      toast(`注入失败：${escapeHtml(r?.error || '未知错误')}`, 'error');
     }
   } catch (e) {
-    toast(`注入失败：${errText(e)}`, 'error');
+    toast(
+      `注入失败：${e?.status === 404 ? '只有 mock 模式能用' : errText(e)}`,
+      'error',
+    );
   } finally {
     if (btn) btn.disabled = false;
   }
