@@ -45,6 +45,7 @@
     "sums:verify": "node scripts/build-sums.mjs --verify",
     "test:coverage": "node --experimental-test-coverage --test-coverage-lines=95 --test-coverage-branches=80 --test-coverage-include=src/trust.js --test-coverage-include=src/plugin/manifest.js --test-coverage-include=src/trace.js --test test/trust.mjs test/manifest.mjs test/trace.mjs",
     "build:ts": "node scripts/build-ts.mjs",
+    "check:ts-sync": "node scripts/build-ts.mjs --check",
     "check:types": "node scripts/check-types.mjs"
   },
   "author": {

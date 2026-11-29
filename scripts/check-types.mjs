@@ -1,28 +1,26 @@
 /**
- * TS 迁移阶段 3：全量类型检查（不产出 .js）。
+ * TS 全量类型检查（不产出 .js）。
  *
- * 关键：必须在「只有 .ts、没有 .js」的临时目录里跑。src 里 .js/.ts 同目录时，
- * NodeNext 解析 `import './x.js'` 会优先命中已存在的 .js，把类型退化成 `{}`，
- * 产生大量虚假的 TS2339。这里复制 src 后删掉 .js，再做 --noEmit。
+ * 源码在 ts-src/（没有 .js），NodeNext 下 `import './x.js'` 会正确解析到
+ * ./x.ts，不再需要「复制后删 .js」的临时目录隔离。
  *
- * 状态：类型已清零（0 错误）。迁移时给 47 个 class 加了 `[key: string]: any`
- * 索引签名、给动态对象/参数/异常变量补了 `as any` / `: any`，个别复杂断言
- * 用 `// @ts-ignore` 行级抑制；这些注解均被 tsc 擦除，不进产物。
+ * 状态：类型已清零（0 错误）。迁移时给 class 补了索引签名、动态对象/参数/
+ * 异常变量补了 `as any` / `: any`，这些注解均被 tsc 擦除，不进产物。
  *
- * 注意：这不是发版门禁。CI 不跑 tsc（ci.yml 只有 node --check + npm test），
- * 本脚本用于本地确认类型债不回潮。行为等价性由 npm test 保证。
+ * 这不是发版门禁（CI 不装 devDependencies，不跑 tsc），仅用于本地确认
+ * 类型债不回潮。行为等价性由 npm test 保证。
  *
  * 用法：node scripts/check-types.mjs [--verbose] [--strict-exit]
  *   --strict-exit  有错误时退出 1（默认始终退出 0，仅报告）
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, rmSync, readdirSync, statSync, writeFileSync, mkdtempSync, existsSync, symlinkSync } from 'node:fs';
+import { readdirSync, statSync, writeFileSync, existsSync, symlinkSync, rmSync, mkdtempSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SRC = path.join(ROOT, 'src');
+const TS_SRC = path.join(ROOT, 'ts-src');
 const TSC = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
 const verbose = process.argv.includes('--verbose');
 const strictExit = process.argv.includes('--strict-exit');
@@ -41,21 +39,18 @@ if (!existsSync(TSC)) {
 }
 
 const tmp = mkdtempSync(path.join(tmpdir(), 'roost-check-types-'));
-const tmpSrc = path.join(tmp, 'src');
 let code = 0;
 try {
-  cpSync(SRC, tmpSrc, { recursive: true });
-  for (const f of walk(tmpSrc, '.js')) rmSync(f);
+  cpSync(TS_SRC, path.join(tmp, 'ts-src'), { recursive: true, filter: (s) => !s.endsWith('.build-manifest.json') });
   cpSync(path.join(ROOT, 'package.json'), path.join(tmp, 'package.json'));
   writeFileSync(path.join(tmp, 'tsconfig.json'), JSON.stringify({
     compilerOptions: {
       target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext',
+      rootDir: 'ts-src', outDir: 'src',
       allowJs: false, strict: false, noImplicitAny: false, strictNullChecks: false,
-      // 刻意不设 types:["node"]：它会改变全局类型解析，让 class 的 this.xxx
-      // 推断退化成 {}，产生 3357 个虚假 TS2339（实测去掉后为 0 错误）。
       skipLibCheck: true, lib: ['ES2022'], noEmit: true,
     },
-    include: ['src/**/*.ts'], exclude: [],
+    include: ['ts-src/**/*.ts'], exclude: [],
   }, null, 2));
   symlinkSync(path.join(ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'junction');
 

@@ -47,6 +47,11 @@ jobs:
           done
           exit $fail
 
+      # 源码在 ts-src/、产物在 src/。改了源码忘了跑 npm run build:ts 时，
+      # 用户拿到的还是旧产物——这里用内容哈希清单查同步（纯 JS，不依赖 tsc）。
+      - name: TS 源码与产物同步
+        run: npm run check:ts-sync
+
       - name: 单元自检
         run: npm test
 
