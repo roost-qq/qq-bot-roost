@@ -5,7 +5,6 @@
  * **三种输入怎么区分**——`10001` 是 QQ 号，`8C7419D4…` 是 openid，
  * 「倦飞」是昵称。放这里才能单测，页面那边只负责拼数据源。
  */
-
 /**
  * 像不像 QQ 号。
  *
@@ -13,9 +12,8 @@
  * 超过 12 位的纯数字多半是别的东西（时间戳、消息 id），按号码查只会白跑。
  */
 export function isUinQuery(q) {
-  return /^\d{3,12}$/.test(String(q ?? '').trim());
+    return /^\d{3,12}$/.test(String(q ?? '').trim());
 }
-
 /**
  * 像不像 openid。
  *
@@ -23,10 +21,9 @@ export function isUinQuery(q) {
  * （这条判断防止把 20 位的时间戳当 openid 去比对）。
  */
 export function isOpenidQuery(q) {
-  const s = String(q ?? '').trim();
-  return /^[0-9A-Za-z_-]{16,}$/.test(s) && /[A-Za-z]/.test(s);
+    const s = String(q ?? '').trim();
+    return /^[0-9A-Za-z_-]{16,}$/.test(s) && /[A-Za-z]/.test(s);
 }
-
 /**
  * 按查询词筛人。
  *
@@ -38,39 +35,37 @@ export function isOpenidQuery(q) {
  * @param {string} q
  */
 export function filterPeople(list, q) {
-  const arr = Array.isArray(list) ? list : [];
-  const kw = String(q ?? '').trim().toLowerCase();
-  if (!kw) return arr;
-
-  /** 纯数字：**只按号码查**。落回昵称会让「10001」命中「10001号选手」，那不是查人 */
-  if (isUinQuery(kw)) {
-    return arr.filter((p) => String(p?.uin ?? '').startsWith(kw));
-  }
-
-  if (isOpenidQuery(kw)) {
-    const hit = arr.filter((p) => String(p?.openid ?? '').toLowerCase().startsWith(kw));
-    if (hit.length) return hit;
-  }
-
-  const byName = arr.filter((p) => {
-    const hay = [p?.name, p?.card, p?.nickname, p?.note].filter(Boolean).join(' ').toLowerCase();
-    return hay.includes(kw);
-  });
-  if (byName.length) return byName;
-
-  /**
-   * 最后一道：**openid 短前缀**。
-   *
-   * 用户经常只粘前半截（或者从别处抄了 8 位）。这类串不满足 `isOpenidQuery`
-   * 的长度要求，前面会当成昵称找不到人，所以这里再按前缀试一次。
-   * 要求 ≥ 8 位，太短的前缀会匹配到一片人，反而误导。
-   */
-  if (/^[0-9a-z_-]{8,}$/i.test(kw)) {
-    return arr.filter((p) => String(p?.openid ?? '').toLowerCase().startsWith(kw));
-  }
-  return [];
+    const arr = Array.isArray(list) ? list : [];
+    const kw = String(q ?? '').trim().toLowerCase();
+    if (!kw)
+        return arr;
+    /** 纯数字：**只按号码查**。落回昵称会让「10001」命中「10001号选手」，那不是查人 */
+    if (isUinQuery(kw)) {
+        return arr.filter((p) => String(p?.uin ?? '').startsWith(kw));
+    }
+    if (isOpenidQuery(kw)) {
+        const hit = arr.filter((p) => String(p?.openid ?? '').toLowerCase().startsWith(kw));
+        if (hit.length)
+            return hit;
+    }
+    const byName = arr.filter((p) => {
+        const hay = [p?.name, p?.card, p?.nickname, p?.note].filter(Boolean).join(' ').toLowerCase();
+        return hay.includes(kw);
+    });
+    if (byName.length)
+        return byName;
+    /**
+     * 最后一道：**openid 短前缀**。
+     *
+     * 用户经常只粘前半截（或者从别处抄了 8 位）。这类串不满足 `isOpenidQuery`
+     * 的长度要求，前面会当成昵称找不到人，所以这里再按前缀试一次。
+     * 要求 ≥ 8 位，太短的前缀会匹配到一片人，反而误导。
+     */
+    if (/^[0-9a-z_-]{8,}$/i.test(kw)) {
+        return arr.filter((p) => String(p?.openid ?? '').toLowerCase().startsWith(kw));
+    }
+    return [];
 }
-
 /**
  * 排序：**绑定过的先**，再按名字。
  *
@@ -78,11 +73,12 @@ export function filterPeople(list, q) {
  * 绑定的排前面是因为那种人一定有 QQ 号可反查，对用户更有用。
  */
 export function sortPeople(list) {
-  const arr = Array.isArray(list) ? [...list] : [];
-  return arr.sort((a, b) => {
-    if (Boolean(a?.bound) !== Boolean(b?.bound)) return a.bound ? -1 : 1;
-    const an = String(a?.name || a?.card || a?.openid || '');
-    const bn = String(b?.name || b?.card || b?.openid || '');
-    return an.localeCompare(bn, 'zh');
-  });
+    const arr = Array.isArray(list) ? [...list] : [];
+    return arr.sort((a, b) => {
+        if (Boolean(a?.bound) !== Boolean(b?.bound))
+            return a.bound ? -1 : 1;
+        const an = String(a?.name || a?.card || a?.openid || '');
+        const bn = String(b?.name || b?.card || b?.openid || '');
+        return an.localeCompare(bn, 'zh');
+    });
 }

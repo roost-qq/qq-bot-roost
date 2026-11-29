@@ -209,14 +209,16 @@ test('宿主协议带 addressed，外部插件协议带 addressed/silent', () =>
 
 /* ---------------- 消费点结构断言（防止漏接） ---------------- */
 
+// TS 迁移后产物由 tsc 生成：不带花括号的 `if (cond) stmt;` 会被展开成两行
+// （`if (cond)\n    stmt;`）。下面的守卫用 `\s*` 兼容两种写法，判据仍是逻辑本身。
 test('bot.js：静默检查在命令执行之前、免@窗口写入排除静默', () => {
   const src = fs.readFileSync(new URL('../src/bot.js', import.meta.url), 'utf8');
-  assert.match(src, /if \(!msg\.silent && \(msg\.mentioned \|\| msg\.isCommand\)\) session\.markAddressed/);
-  const silentGate = src.indexOf('if (msg.silent) return;');
+  assert.match(src, /if \(!msg\.silent && \(msg\.mentioned \|\| msg\.isCommand\)\)\s*session\.markAddressed/);
+  const silentGate = src.search(/if \(msg\.silent\)\s*return;/);
   const cmdExec = src.indexOf('if (msg.isCommand && commandEntry)');
   assert.ok(silentGate > 0 && cmdExec > 0 && silentGate < cmdExec,
     '静默闸必须在命令执行之前');
-  const deliver = src.indexOf('if (!coreOnly && session.deliver(msg)) return;');
+  const deliver = src.search(/if \(!coreOnly && session\.deliver\(msg\)\)\s*return;/);
   const listeners = src.indexOf('for (const l of ordered)');
   assert.ok(deliver > silentGate && listeners > silentGate,
     'session.deliver 与插件监听器都必须在静默闸之后，否则模型仍会补一句');
@@ -270,7 +272,7 @@ test('协议层转发：静默消息默认全交，关掉开关后不交（onebo
   assert.match(gateBody, /duplicate/, '官方重推不重复触发协议层');
   // 闸门在静默闸之前——协议转发发生在 bot.js 更靠前的位置，所以必须在这一层拦
   const forwardGate = gate;
-  const silentGate = src.indexOf('if (msg.silent) return;');
+  const silentGate = src.search(/if \(msg\.silent\)\s*return;/);
   assert.ok(forwardGate > 0 && silentGate > forwardGate,
     '协议转发闸门必须在静默闸之前');
   // 两个协议入口都在闸门之后，同一个 if 块里

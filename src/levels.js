@@ -14,54 +14,56 @@
  * 加载顺序可能因为目录读取顺序变化，重启后号段漂移会让已配置的权限错位。
  * 按 id 字典序分配是**确定性**的，同一个插件永远拿到同一个号段。
  */
-
 export const CORE = {
-  owner: 0,
-  admin: 1,
-  manager: 2,
-  helper: 3,
+    owner: 0,
+    admin: 1,
+    manager: 2,
+    helper: 3,
 };
-
 /** 内核保留区间（含两端） */
 export const CORE_RESERVED = { min: 0, max: 9 };
-
 /** 插件区起点与每个插件的号位数量 */
 export const PLUGIN_START = 10;
 export const PLUGIN_STRIDE = 10;
-
 /** 无权限 */
 export const NO_PERM = 9999;
-
 /**
  * 给一批插件分配等级号段。
  * @param {string[]} pluginIds
  * @returns {Map<string, {base:number, end:number, index:number}>}
  */
 export function allocateLevels(pluginIds) {
-  const sorted = [...new Set(pluginIds)].sort();
-  const map = new Map();
-  sorted.forEach((id, index) => {
-    const base = PLUGIN_START + index * PLUGIN_STRIDE;
-    map.set(id, { base, end: base + PLUGIN_STRIDE - 1, index });
-  });
-  return map;
+    const sorted = [...new Set(pluginIds)].sort();
+    const map = new Map();
+    sorted.forEach((id, index) => {
+        const base = PLUGIN_START + index * PLUGIN_STRIDE;
+        map.set(id, { base, end: base + PLUGIN_STRIDE - 1, index });
+    });
+    return map;
 }
-
 /** 该等级属于哪个区 */
 export function zoneOf(level) {
-  if (level <= CORE_RESERVED.max) return 'core';
-  if (level >= PLUGIN_START && level < 1000) return 'plugin';
-  return 'reserved';
+    if (level <= CORE_RESERVED.max)
+        return 'core';
+    if (level >= PLUGIN_START && level < 1000)
+        return 'plugin';
+    return 'reserved';
 }
-
 /** 人类可读的等级说明 */
 export function describeLevel(level) {
-  if (level === 0) return '主人';
-  if (level === 1) return '管理员';
-  if (level === 2) return '群管';
-  if (level === 3) return '助手';
-  if (level === NO_PERM) return '普通成员';
-  if (level >= 4 && level <= 9) return `框架预留 ${level}`;
-  if (level >= PLUGIN_START && level < 1000) return `插件等级 ${level}`;
-  return `${level} 级`;
+    if (level === 0)
+        return '主人';
+    if (level === 1)
+        return '管理员';
+    if (level === 2)
+        return '群管';
+    if (level === 3)
+        return '助手';
+    if (level === NO_PERM)
+        return '普通成员';
+    if (level >= 4 && level <= 9)
+        return `框架预留 ${level}`;
+    if (level >= PLUGIN_START && level < 1000)
+        return `插件等级 ${level}`;
+    return `${level} 级`;
 }

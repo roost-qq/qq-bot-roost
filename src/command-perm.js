@@ -14,9 +14,7 @@
  * 为什么 ownerOnly 必须是最先判：一个命令同时声明 ownerOnly + admin 时，
  * 语义应该是「只有主人」，不能被 admin 那一档放宽成「管理员也行」。
  */
-
 import { LEVEL, levelName } from './roles.js';
-
 /**
  * 判断某身份能否用这条命令。
  *
@@ -28,20 +26,18 @@ import { LEVEL, levelName } from './roles.js';
  * @returns {string} 拒绝理由；空串表示放行
  */
 export function commandDenyReason(entry, { lv, globalLv = null, prefix = '/' } = {}) {
-  if (entry?.ownerOnly && lv > LEVEL.owner) return '这个命令只有机器人主人能用。';
-  if (entry?.admin && lv > LEVEL.admin) {
-    return (
-      `需要管理员权限才能用这个命令（你当前是${levelName(lv)}）。\n` +
-      `发 ${prefix}admin me 查看自己的权限。`
-    );
-  }
-  if (entry?.globalAdmin && globalLv !== null && globalLv > LEVEL.admin) {
-    return '这个命令影响全局，需要「全局管理员」权限。';
-  }
-  return '';
+    if (entry?.ownerOnly && lv > LEVEL.owner)
+        return '这个命令只有机器人主人能用。';
+    if (entry?.admin && lv > LEVEL.admin) {
+        return (`需要管理员权限才能用这个命令（你当前是${levelName(lv)}）。\n` +
+            `发 ${prefix}admin me 查看自己的权限。`);
+    }
+    if (entry?.globalAdmin && globalLv !== null && globalLv > LEVEL.admin) {
+        return '这个命令影响全局，需要「全局管理员」权限。';
+    }
+    return '';
 }
-
 /** 这条命令是否需要查权限（不用查就别白跑一次 roles.effective） */
 export function needsPermissionCheck(entry) {
-  return Boolean(entry?.ownerOnly || entry?.admin || entry?.globalAdmin);
+    return Boolean(entry?.ownerOnly || entry?.admin || entry?.globalAdmin);
 }

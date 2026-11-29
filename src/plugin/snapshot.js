@@ -1,9 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-
 /** 插件目录里不该进快照的**一级**子目录。 */
 const SKIP_TOP = new Set(['node_modules', '.roost-cache', 'data', 'logs', 'config', '.git']);
-
 /**
  * 自己遍历复制，不用 `fs.cp`：快照在插件目录**内部**，而 fs.cp 会在开复制前
  * 直接拒绝「目标是源的子目录」（ERR_FS_CP_EINVAL），哪怕 filter 排除了它。
@@ -11,25 +9,28 @@ const SKIP_TOP = new Set(['node_modules', '.roost-cache', 'data', 'logs', 'confi
  * 自己的代码/资源，不该被一并丢掉（审查实测 S11/S12）。
  */
 async function copyTree(srcDir, destDir, top = false) {
-  await fs.mkdir(destDir, { recursive: true });
-  for (const e of await fs.readdir(srcDir, { withFileTypes: true })) {
-    if (top && SKIP_TOP.has(e.name)) continue;
-    const from = path.join(srcDir, e.name);
-    const to = path.join(destDir, e.name);
-    if (e.isDirectory()) await copyTree(from, to, false);
-    else if (e.isFile()) await fs.copyFile(from, to);
-    else if (e.isSymbolicLink()) {
-      /**
-       * symlink 原先被静默漏掉。指向普通文件时按目标内容复制成快照里的真文件；
-       * 指向目录的链接不跟随（避免成环），插件不该靠这种结构装代码。
-       */
-      const real = await fs.realpath(from).catch(() => null);
-      const st = real ? await fs.stat(real).catch(() => null) : null;
-      if (st?.isFile()) await fs.copyFile(real, to).catch(() => {});
+    await fs.mkdir(destDir, { recursive: true });
+    for (const e of await fs.readdir(srcDir, { withFileTypes: true })) {
+        if (top && SKIP_TOP.has(e.name))
+            continue;
+        const from = path.join(srcDir, e.name);
+        const to = path.join(destDir, e.name);
+        if (e.isDirectory())
+            await copyTree(from, to, false);
+        else if (e.isFile())
+            await fs.copyFile(from, to);
+        else if (e.isSymbolicLink()) {
+            /**
+             * symlink 原先被静默漏掉。指向普通文件时按目标内容复制成快照里的真文件；
+             * 指向目录的链接不跟随（避免成环），插件不该靠这种结构装代码。
+             */
+            const real = await fs.realpath(from).catch(() => null);
+            const st = real ? await fs.stat(real).catch(() => null) : null;
+            if (st?.isFile())
+                await fs.copyFile(real, to).catch(() => { });
+        }
     }
-  }
 }
-
 /**
  * 把内建插件复制成一份带唯一戳的快照，返回快照入口路径。
  *
@@ -45,20 +46,17 @@ async function copyTree(srcDir, destDir, top = false) {
  * @returns {Promise<{snapRoot:string, snapDir:string, stamp:string, entry:string}>}
  */
 export async function makeSnapshot(dir, entryFile) {
-  const snapRoot = path.join(dir, '.roost-cache');
-  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const snapDir = path.join(snapRoot, stamp);
-  await fs.mkdir(snapRoot, { recursive: true });
-  await copyTree(dir, snapDir, true);
-  return { snapRoot, snapDir, stamp, entry: path.join(snapDir, path.basename(entryFile)) };
+    const snapRoot = path.join(dir, '.roost-cache');
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const snapDir = path.join(snapRoot, stamp);
+    await fs.mkdir(snapRoot, { recursive: true });
+    await copyTree(dir, snapDir, true);
+    return { snapRoot, snapDir, stamp, entry: path.join(snapDir, path.basename(entryFile)) };
 }
-
 /** 只留当前这一份快照。旧的不删会随每次重载线性增长。 */
 export async function pruneSnapshots(snapRoot, keepStamp) {
-  const entries = await fs.readdir(snapRoot).catch(() => []);
-  await Promise.all(
-    entries
-      .filter((x) => x !== keepStamp)
-      .map((x) => fs.rm(path.join(snapRoot, x), { recursive: true, force: true }).catch(() => {})),
-  );
+    const entries = await fs.readdir(snapRoot).catch(() => []);
+    await Promise.all(entries
+        .filter((x) => x !== keepStamp)
+        .map((x) => fs.rm(path.join(snapRoot, x), { recursive: true, force: true }).catch(() => { })));
 }

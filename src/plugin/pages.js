@@ -35,90 +35,84 @@
  */
 import crypto from 'node:crypto';
 import { createLogger } from '../logger.js';
-
 const log = createLogger('pages');
-
 /** HTML 上限，防止插件把几百兆塞进内存 */
 const MAX_HTML = 512 * 1024;
-
 export class PageRegistry {
-  constructor() {
-    /** `${pluginId}:${key}` -> { key, label, html, pluginId } */
-    this.pages = new Map();
-  }
-
-  /**
-   * @param {string} pluginId
-   * @param {{key:string, label:string, html:string}} page
-   */
-  register(pluginId, page) {
-    const key = String(page?.key ?? '').trim();
-    const label = String(page?.label ?? '').trim();
-    let html = String(page?.html ?? '');
-
-    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(key)) {
-      throw new Error(`页面 key 不合法：${key}（只允许小写字母、数字、下划线、横线）`);
+    constructor() {
+        /** `${pluginId}:${key}` -> { key, label, html, pluginId } */
+        this.pages = new Map();
     }
-    if (!label) throw new Error('页面必须给一个 label（标签上显示的名字）');
-    if (!html.trim()) throw new Error('页面 html 不能为空');
-    if (html.length > MAX_HTML) {
-      throw new Error(`页面 html 太大（${(html.length / 1024).toFixed(0)} KB），上限 512 KB`);
-    }
-
-    const full = `${pluginId}:${key}`;
     /**
-     * 页面令牌：24 字节随机（48 位十六进制），进程内有效。
-     * 插件重载会重新 register，于是自动换一把新的——旧页面标签刷一下就拿不到了，
-     * 这正是想要的（卸载/重载后旧链接失效）。
+     * @param {string} pluginId
+     * @param {{key:string, label:string, html:string}} page
      */
-    const token = crypto.randomBytes(24).toString('hex');
-    this.pages.set(full, { key: full, shortKey: key, label, html, pluginId, token });
-    log.info(`插件 ${pluginId} 注册了面板页面「${label}」(${full})`);
-    return full;
-  }
-
-  /** 插件卸载 / 重载时清掉它的全部页面 */
-  clearPlugin(pluginId) {
-    let n = 0;
-    for (const [k, v] of this.pages) {
-      if (v.pluginId === pluginId) {
-        this.pages.delete(k);
-        n += 1;
-      }
+    register(pluginId, page) {
+        const key = String(page?.key ?? '').trim();
+        const label = String(page?.label ?? '').trim();
+        let html = String(page?.html ?? '');
+        if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(key)) {
+            throw new Error(`页面 key 不合法：${key}（只允许小写字母、数字、下划线、横线）`);
+        }
+        if (!label)
+            throw new Error('页面必须给一个 label（标签上显示的名字）');
+        if (!html.trim())
+            throw new Error('页面 html 不能为空');
+        if (html.length > MAX_HTML) {
+            throw new Error(`页面 html 太大（${(html.length / 1024).toFixed(0)} KB），上限 512 KB`);
+        }
+        const full = `${pluginId}:${key}`;
+        /**
+         * 页面令牌：24 字节随机（48 位十六进制），进程内有效。
+         * 插件重载会重新 register，于是自动换一把新的——旧页面标签刷一下就拿不到了，
+         * 这正是想要的（卸载/重载后旧链接失效）。
+         */
+        const token = crypto.randomBytes(24).toString('hex');
+        this.pages.set(full, { key: full, shortKey: key, label, html, pluginId, token });
+        log.info(`插件 ${pluginId} 注册了面板页面「${label}」(${full})`);
+        return full;
     }
-    if (n) log.info(`已移除插件 ${pluginId} 的 ${n} 个面板页面`);
-    return n;
-  }
-
-  /** 给面板的列表，不含 html（可能很大） */
-  list() {
-    return [...this.pages.values()].map((p) => ({
-      key: p.key,
-      label: p.label,
-      pluginId: p.pluginId,
-      // 前端拼 iframe 地址用。列表接口本身是鉴权过的，所以这里给得出去
-      token: p.token,
-    }));
-  }
-
-  /**
-   * 按页面令牌反查。给 `authorized()` 用：iframe 是 opaque origin，
-   * 拿不到 Cookie，只能靠这个 token 证明「我是这个面板页」。
-   * @returns {{key:string, pluginId:string, token:string}|null}
-   */
-  findByToken(token) {
-    if (!token) return null;
-    for (const p of this.pages.values()) {
-      if (p.token === token) return p;
+    /** 插件卸载 / 重载时清掉它的全部页面 */
+    clearPlugin(pluginId) {
+        let n = 0;
+        for (const [k, v] of this.pages) {
+            if (v.pluginId === pluginId) {
+                this.pages.delete(k);
+                n += 1;
+            }
+        }
+        if (n)
+            log.info(`已移除插件 ${pluginId} 的 ${n} 个面板页面`);
+        return n;
     }
-    return null;
-  }
-
-  get(key) {
-    return this.pages.get(String(key)) ?? null;
-  }
-
-  get size() {
-    return this.pages.size;
-  }
+    /** 给面板的列表，不含 html（可能很大） */
+    list() {
+        return [...this.pages.values()].map((p) => ({
+            key: p.key,
+            label: p.label,
+            pluginId: p.pluginId,
+            // 前端拼 iframe 地址用。列表接口本身是鉴权过的，所以这里给得出去
+            token: p.token,
+        }));
+    }
+    /**
+     * 按页面令牌反查。给 `authorized()` 用：iframe 是 opaque origin，
+     * 拿不到 Cookie，只能靠这个 token 证明「我是这个面板页」。
+     * @returns {{key:string, pluginId:string, token:string}|null}
+     */
+    findByToken(token) {
+        if (!token)
+            return null;
+        for (const p of this.pages.values()) {
+            if (p.token === token)
+                return p;
+        }
+        return null;
+    }
+    get(key) {
+        return this.pages.get(String(key)) ?? null;
+    }
+    get size() {
+        return this.pages.size;
+    }
 }

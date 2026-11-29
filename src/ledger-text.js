@@ -25,24 +25,23 @@
  * 表情的 `ext` 是 base64 的 `{"text":"憨笑"}`，能解出当时的文本描述——
  * 那比 `[表情]` 可读得多，面板和模型都受益。解不出就退 `[表情]`。
  */
-
 /** 属性值提取。只认双引号——官方报文和 `markdown.js` 都只用双引号 */
 function attr(tag, name) {
-  const m = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'i').exec(tag);
-  return m ? m[1] : '';
+    const m = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'i').exec(tag);
+    return m ? m[1] : '';
 }
-
 /** 百分号解码。畸形编码原样返回，不能因为一个属性把整条正文清空 */
 function unesc(s) {
-  const v = String(s ?? '');
-  if (!v.includes('%')) return v;
-  try {
-    return decodeURIComponent(v);
-  } catch {
-    return v;
-  }
+    const v = String(s ?? '');
+    if (!v.includes('%'))
+        return v;
+    try {
+        return decodeURIComponent(v);
+    }
+    catch {
+        return v;
+    }
 }
-
 /**
  * 表情标记 → `[表情:憨笑]` / `[表情]`。
  *
@@ -51,23 +50,23 @@ function unesc(s) {
  * 也不能把整条消息判空。
  */
 function faceLabel(tag) {
-  const ext = attr(tag, 'ext');
-  if (ext) {
-    try {
-      const j = JSON.parse(Buffer.from(ext, 'base64').toString('utf8'));
-      const t = String(j?.text ?? '').replace(/\s+/g, ' ').trim();
-      if (t) return `[表情:${t.slice(0, 8)}]`;
-    } catch { /* 解码失败走下面的兜底 */ }
-  }
-  return '[表情]';
+    const ext = attr(tag, 'ext');
+    if (ext) {
+        try {
+            const j = JSON.parse(Buffer.from(ext, 'base64').toString('utf8'));
+            const t = String(j?.text ?? '').replace(/\s+/g, ' ').trim();
+            if (t)
+                return `[表情:${t.slice(0, 8)}]`;
+        }
+        catch { /* 解码失败走下面的兜底 */ }
+    }
+    return '[表情]';
 }
-
 /** markdown 图片的说明里常带尺寸位（`卡面 #480px #240px`），剥掉 */
 function imageLabel(alt) {
-  const a = String(alt ?? '').replace(/#\s*\d+px/gi, '').trim();
-  return a ? `[图片:${a.slice(0, 20)}]` : '[图片]';
+    const a = String(alt ?? '').replace(/#\s*\d+px/gi, '').trim();
+    return a ? `[图片:${a.slice(0, 20)}]` : '[图片]';
 }
-
 /**
  * 正文清洗。
  *
@@ -78,29 +77,24 @@ function imageLabel(alt) {
  * @returns {string} 可读文本。原文没有已知标记时**原样返回**，一个字符都不动。
  */
 export function ledgerTextOf(raw) {
-  let s = String(raw ?? '');
-  if (!s) return '';
-
-  /** `![说明 #480px #240px](qqbot-media://…)` → `[图片:说明]` */
-  s = s.replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (_, alt) => imageLabel(alt));
-
-  /** 菜单按钮：`show` 是给人看的（已解码），`text` 是真正会发出去的指令 */
-  s = s.replace(/<qqbot-cmd-input\b[^>]*>/gi, (tag) => unesc(attr(tag, 'show') || attr(tag, 'text')));
-  s = s.replace(/<qqbot-cmd-enter\b[^>]*>/gi, (tag) => unesc(attr(tag, 'text')));
-
-  /** at 某人：报文里只有 openid，账本里没有反查，标个 `@` 就够 */
-  s = s.replace(/<qqbot-at-user\b[^>]*>/gi, '@');
-
-  /** 表情：先换名字，再清掉可能残留的空标签 */
-  s = s.replace(/<faceType=[^>]*>/gi, (tag) => faceLabel(tag));
-
-  /**
-   * 清完可能剩一串空白（纯标签消息）。`trim` 只动两端，
-   * 中间的换行要留着——多段正文靠它分行。
-   */
-  return s.trim();
+    let s = String(raw ?? '');
+    if (!s)
+        return '';
+    /** `![说明 #480px #240px](qqbot-media://…)` → `[图片:说明]` */
+    s = s.replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (_, alt) => imageLabel(alt));
+    /** 菜单按钮：`show` 是给人看的（已解码），`text` 是真正会发出去的指令 */
+    s = s.replace(/<qqbot-cmd-input\b[^>]*>/gi, (tag) => unesc(attr(tag, 'show') || attr(tag, 'text')));
+    s = s.replace(/<qqbot-cmd-enter\b[^>]*>/gi, (tag) => unesc(attr(tag, 'text')));
+    /** at 某人：报文里只有 openid，账本里没有反查，标个 `@` 就够 */
+    s = s.replace(/<qqbot-at-user\b[^>]*>/gi, '@');
+    /** 表情：先换名字，再清掉可能残留的空标签 */
+    s = s.replace(/<faceType=[^>]*>/gi, (tag) => faceLabel(tag));
+    /**
+     * 清完可能剩一串空白（纯标签消息）。`trim` 只动两端，
+     * 中间的换行要留着——多段正文靠它分行。
+     */
+    return s.trim();
 }
-
 /**
  * 这条消息有没有可显示的内容。
  *
@@ -114,23 +108,27 @@ export function ledgerTextOf(raw) {
  * @returns {string} 有内容时返回空串
  */
 export function placeholderOf(msg) {
-  const atts = Array.isArray(msg?.attachments) ? msg.attachments : [];
-  const has = (t) => atts.some((a) => a?.type === t);
-  if (has('image')) return '[图片]';
-  if (has('voice')) {
-    const asr = atts.find((a) => a?.type === 'voice' && a?.asrText)?.asrText;
-    return asr ? `[语音:${String(asr).slice(0, 40)}]` : '[语音]';
-  }
-  if (has('video')) return '[视频]';
-  if (has('file')) {
-    const name = atts.find((a) => a?.type === 'file' && a?.filename)?.filename;
-    return name ? `[文件:${String(name).slice(0, 40)}]` : '[文件]';
-  }
-  if (has('other')) return '[表情]';
-  if (msg?.ark && typeof msg.ark === 'object') {
-    const t = String(msg.ark.title ?? msg.ark.desc ?? '').trim();
-    return t ? `[卡片:${t.slice(0, 30)}]` : '[卡片]';
-  }
-  if (Array.isArray(msg?.elements) && msg.elements.length) return '[合并转发]';
-  return '';
+    const atts = Array.isArray(msg?.attachments) ? msg.attachments : [];
+    const has = (t) => atts.some((a) => a?.type === t);
+    if (has('image'))
+        return '[图片]';
+    if (has('voice')) {
+        const asr = atts.find((a) => a?.type === 'voice' && a?.asrText)?.asrText;
+        return asr ? `[语音:${String(asr).slice(0, 40)}]` : '[语音]';
+    }
+    if (has('video'))
+        return '[视频]';
+    if (has('file')) {
+        const name = atts.find((a) => a?.type === 'file' && a?.filename)?.filename;
+        return name ? `[文件:${String(name).slice(0, 40)}]` : '[文件]';
+    }
+    if (has('other'))
+        return '[表情]';
+    if (msg?.ark && typeof msg.ark === 'object') {
+        const t = String(msg.ark.title ?? msg.ark.desc ?? '').trim();
+        return t ? `[卡片:${t.slice(0, 30)}]` : '[卡片]';
+    }
+    if (Array.isArray(msg?.elements) && msg.elements.length)
+        return '[合并转发]';
+    return '';
 }

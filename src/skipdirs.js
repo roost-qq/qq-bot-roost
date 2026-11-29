@@ -7,20 +7,17 @@
  *   - WATCH_SKIP ：热重载触发（plugin-watch.js）。在核心集之外额外跳过运行时
  *                  产物，避免插件写日志/存档时把热重载刷爆。
  */
-
 /** 两边都该跳过：依赖目录、缓存、VCS 元数据 */
 export const CORE_SKIP = new Set([
-  'node_modules',
-  '.venv',
-  'venv',
-  '__pycache__',
-  '.git',
-  '.idea',
-  '.vscode',
+    'node_modules',
+    '.venv',
+    'venv',
+    '__pycache__',
+    '.git',
+    '.idea',
+    '.vscode',
 ]);
-
 /** 内容指纹：保持现状（不要往里加 data / env 等运行时目录） */
 export const HASH_SKIP = CORE_SKIP;
-
 /** 热重载：核心集之外，再跳过运行时产物 */
 export const WATCH_SKIP = new Set([...CORE_SKIP, 'env', 'dist', 'build', 'data', '.cache']);

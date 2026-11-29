@@ -23,9 +23,11 @@ test('宿主方法：msg.typing 存在、群聊拒绝、直连 api 不走 outbou
    * 2026-11-15：加频道能力时把「只挡 group」改成「只放行 c2c」。
    * 以前 guild / dm 会被折叠成 c2c 静默发到单聊接口，所以断言要跟着换成四态语义。
    */
+  // tsc 产物会把无花括号的 `if (cond) throw bad(...)` 展开成两行，
+  // 用正则兼容「同行 / 换行」两种写法。
   assert.ok(
     src.includes("const kind = p.kind === undefined ? 'c2c' : str(p.kind);")
-    && src.includes("if (kind !== 'c2c') throw bad("),
+    && /if \(kind !== 'c2c'\)\s*throw bad\(/.test(src),
     '非单聊（群聊 / 频道 / 私信）都要拒，不能静默当 c2c 发',
   );
   assert.ok(src.includes("R.api.sendC2C(chatId, { msgType: 6, content: '' })"), '直连 api');

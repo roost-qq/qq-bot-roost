@@ -11,9 +11,7 @@
  * 账本是「发生过什么」，必须存正文——这两件事的隐私承诺相反，
  * 合表等于把统计库那句「不存消息正文」变成假话。
  */
-
 export const EVENTS_SCHEMA_VERSION = 6;
-
 const V1 = `
 CREATE TABLE IF NOT EXISTS events (
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,7 +56,6 @@ CREATE TABLE IF NOT EXISTS event_refs (
 CREATE INDEX IF NOT EXISTS refs_from ON event_refs(from_id);
 CREATE INDEX IF NOT EXISTS refs_to   ON event_refs(to_id) WHERE resolved = 1;
 `;
-
 /**
  * v2：链路 id。
  *
@@ -72,7 +69,6 @@ const V2 = `
 ALTER TABLE events ADD COLUMN trace TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS events_trace ON events(bot_id, trace) WHERE trace != '';
 `;
-
 /**
  * v3：谁说的。
  *
@@ -90,7 +86,6 @@ const V3 = `
 ALTER TABLE events ADD COLUMN plugin TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS events_plugin ON events(plugin) WHERE plugin != '';
 `;
-
 /**
  * v4：从哪个口子进来的 / 从哪个口子出去的。
  *
@@ -116,7 +111,6 @@ const V4 = `
 ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS events_source ON events(bot_id, source) WHERE source != '';
 `;
-
 /**
  * v5：这条出站回的是哪条消息。
  *
@@ -143,7 +137,6 @@ const V5 = `
 ALTER TABLE events ADD COLUMN reply_to TEXT;
 CREATE INDEX IF NOT EXISTS events_reply_to ON events(bot_id, reply_to) WHERE reply_to IS NOT NULL;
 `;
-
 /**
  * v6：可读正文 + 图片留档。
  *
@@ -169,45 +162,52 @@ const V6 = `
 ALTER TABLE events ADD COLUMN content_raw TEXT NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN media TEXT NOT NULL DEFAULT '';
 `;
-
 /** 表里有没有这一列（迁移要幂等，重复 ALTER 会抛） */
 function hasColumn(db, table, col) {
-  try {
-    return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
-  } catch {
-    return false;
-  }
+    try {
+        return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+    }
+    catch {
+        return false;
+    }
 }
-
 /**
  * @param {object} db DatabaseSync
  */
 export function migrateEvents(db) {
-  const cur = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-  if (cur >= EVENTS_SCHEMA_VERSION) return { from: cur, to: cur };
-  if (cur < 1) db.exec(V1);
-  /**
-   * 幂等：老库里如果已经手工加过这一列，`ALTER` 会抛 duplicate column。
-   * 版本号可能因为半途失败停在 1，所以这里必须按「列在不在」判断，不能只看版本。
-   */
-  if (!hasColumn(db, 'events', 'trace')) db.exec(V2);
-  /**
-   * 同样按「列在不在」判，不看版本号：测试里会用 `DROP COLUMN trace`
-   * + 把 user_version 改回 1 的方式造老库，那种库里可能已经有 plugin 列。
-   * 只看版本号会撞 `duplicate column name: plugin`，而 `open()` 会把异常
-   * 吞成一条 warn —— 表现是「账本静默不可用」，最难查。
-   */
-  if (!hasColumn(db, 'events', 'plugin')) db.exec(V3);
-  /**
-   * v4 同样按「列在不在」判。这条比 v3 更要紧：`source` 是新增的判据，
-   * 老库若是被手工加过列、版本号却没动，只看版本会撞 duplicate column。
-   */
-  if (!hasColumn(db, 'events', 'source')) db.exec(V4);
-  /** v5 同样按「列在不在」判，理由与上面两条一样 */
-  if (!hasColumn(db, 'events', 'reply_to')) db.exec(V5);
-  /** v6 两列同样按「列在不在」判——老库可能被手工加过一列 */
-  if (!hasColumn(db, 'events', 'content_raw')) db.exec('ALTER TABLE events ADD COLUMN content_raw TEXT NOT NULL DEFAULT \'\'');
-  if (!hasColumn(db, 'events', 'media')) db.exec('ALTER TABLE events ADD COLUMN media TEXT NOT NULL DEFAULT \'\'');
-  db.exec(`PRAGMA user_version = ${EVENTS_SCHEMA_VERSION}`);
-  return { from: cur, to: EVENTS_SCHEMA_VERSION };
+    const cur = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+    if (cur >= EVENTS_SCHEMA_VERSION)
+        return { from: cur, to: cur };
+    if (cur < 1)
+        db.exec(V1);
+    /**
+     * 幂等：老库里如果已经手工加过这一列，`ALTER` 会抛 duplicate column。
+     * 版本号可能因为半途失败停在 1，所以这里必须按「列在不在」判断，不能只看版本。
+     */
+    if (!hasColumn(db, 'events', 'trace'))
+        db.exec(V2);
+    /**
+     * 同样按「列在不在」判，不看版本号：测试里会用 `DROP COLUMN trace`
+     * + 把 user_version 改回 1 的方式造老库，那种库里可能已经有 plugin 列。
+     * 只看版本号会撞 `duplicate column name: plugin`，而 `open()` 会把异常
+     * 吞成一条 warn —— 表现是「账本静默不可用」，最难查。
+     */
+    if (!hasColumn(db, 'events', 'plugin'))
+        db.exec(V3);
+    /**
+     * v4 同样按「列在不在」判。这条比 v3 更要紧：`source` 是新增的判据，
+     * 老库若是被手工加过列、版本号却没动，只看版本会撞 duplicate column。
+     */
+    if (!hasColumn(db, 'events', 'source'))
+        db.exec(V4);
+    /** v5 同样按「列在不在」判，理由与上面两条一样 */
+    if (!hasColumn(db, 'events', 'reply_to'))
+        db.exec(V5);
+    /** v6 两列同样按「列在不在」判——老库可能被手工加过一列 */
+    if (!hasColumn(db, 'events', 'content_raw'))
+        db.exec('ALTER TABLE events ADD COLUMN content_raw TEXT NOT NULL DEFAULT \'\'');
+    if (!hasColumn(db, 'events', 'media'))
+        db.exec('ALTER TABLE events ADD COLUMN media TEXT NOT NULL DEFAULT \'\'');
+    db.exec(`PRAGMA user_version = ${EVENTS_SCHEMA_VERSION}`);
+    return { from: cur, to: EVENTS_SCHEMA_VERSION };
 }

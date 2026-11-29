@@ -61,8 +61,10 @@ test('updatePlugins：扩展记 skipped，不去碰目录', async () => {
 
 test('loader 源码守卫：两处外部插件入口都认 kind', async () => {
   const src = await fs.readFile(new URL('../src/plugin/loader.js', import.meta.url), 'utf8');
-  const hits = src.match(/raw\?\.kind === 'dsh-extension'/g) ?? [];
-  assert.ok(hits.length >= 2, `loader 里应有 2 处 kind 守卫（#loadExternal / #peekMeta），实际 ${hits.length}`);
+  // TS 迁移后产物由 esbuild 生成，引号统一成双引号；两类写法都算数。
+  // 用计数而非 includes，防止其中一处守卫被误删后测试仍绿。
+  const hits = src.match(/raw\?\.kind === ['"]dsh-extension['"]/g) ?? [];
+  assert.ok(hits.length === 2, `loader 里应有 2 处 kind 守卫（#loadExternal / #peekMeta），实际 ${hits.length}`);
 });
 
 test('build-market-index 与 build-index 的 kind 规则一致（防两份漂移）', async () => {

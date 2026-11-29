@@ -9,31 +9,29 @@
  * 它是 UMD：本仓是 ESM（package.json "type": "module"），直接 import 拿不到，
  * 所以在 vm 里当浏览器脚本跑一遍，取全局 `qrcode`——不需要任何依赖。
  */
-
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-
 let qrcode = null;
-
 function lib() {
-  if (qrcode) return qrcode;
-  const src = readFileSync(new URL('../../web/vendor/qrcode.js', import.meta.url), 'utf8');
-  const sandbox = {};
-  vm.createContext(sandbox);
-  vm.runInContext(src, sandbox);
-  if (typeof sandbox.qrcode !== 'function') throw new Error('QR 库没加载上（vendor/qrcode.js 坏了？）');
-  qrcode = sandbox.qrcode;
-  return qrcode;
+    if (qrcode)
+        return qrcode;
+    const src = readFileSync(new URL('../../web/vendor/qrcode.js', import.meta.url), 'utf8');
+    const sandbox = {};
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    if (typeof sandbox.qrcode !== 'function')
+        throw new Error('QR 库没加载上（vendor/qrcode.js 坏了？）');
+    qrcode = sandbox.qrcode;
+    return qrcode;
 }
-
 /**
  * @param {string} text 要编码的内容
  * @param {{cellSize?:number, margin?:number}} [opt]
  * @returns {string} 完整 `<svg>…</svg>`
  */
 export function toSvg(text, { cellSize = 4, margin = 6 } = {}) {
-  const qr = lib()(0, 'M'); // 0 = 自动选版本，M = 中等纠错
-  qr.addData(String(text));
-  qr.make();
-  return qr.createSvgTag({ cellSize, margin });
+    const qr = lib()(0, 'M'); // 0 = 自动选版本，M = 中等纠错
+    qr.addData(String(text));
+    qr.make();
+    return qr.createSvgTag({ cellSize, margin });
 }

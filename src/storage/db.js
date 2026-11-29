@@ -11,28 +11,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-
 const require = createRequire(import.meta.url);
-
 let mod = null;
 let probed = false;
-
 /**
  * 探测 `node:sqlite` 是否可用。
  * @returns {{DatabaseSync: Function}|null}
  */
 export function probeSqlite() {
-  if (probed) return mod;
-  probed = true;
-  try {
-    mod = require('node:sqlite');
-    if (typeof mod?.DatabaseSync !== 'function') mod = null;
-  } catch {
-    mod = null;
-  }
-  return mod;
+    if (probed)
+        return mod;
+    probed = true;
+    try {
+        mod = require('node:sqlite');
+        if (typeof mod?.DatabaseSync !== 'function')
+            mod = null;
+    }
+    catch {
+        mod = null;
+    }
+    return mod;
 }
-
 /**
  * 打开一个数据库并设好 pragma。
  *
@@ -43,13 +42,13 @@ export function probeSqlite() {
  * @param {string} file
  */
 export function openDatabase(file) {
-  const sqlite = probeSqlite();
-  if (!sqlite) throw new Error('当前 Node 不支持 node:sqlite（需要 22.5 以上）');
-
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new sqlite.DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA synchronous = NORMAL');
-  db.exec('PRAGMA busy_timeout = 3000');
-  return db;
+    const sqlite = probeSqlite();
+    if (!sqlite)
+        throw new Error('当前 Node 不支持 node:sqlite（需要 22.5 以上）');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const db = new sqlite.DatabaseSync(file);
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('PRAGMA synchronous = NORMAL');
+    db.exec('PRAGMA busy_timeout = 3000');
+    return db;
 }

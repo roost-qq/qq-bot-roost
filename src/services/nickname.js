@@ -21,9 +21,7 @@
 import { BaseService } from './base.js';
 import { saveBotConfig } from '../config.js';
 import { createLogger } from '../logger.js';
-
 const log = createLogger('nickname');
-
 /**
  * 同步一只机器人：查平台昵称，对不上就改本地并落盘。
  *
@@ -34,58 +32,61 @@ const log = createLogger('nickname');
  * @returns {Promise<{changed:boolean, name:string, reason?:string}>}
  */
 export async function syncNickname(rt) {
-  if (!rt) return { changed: false, name: '', reason: 'no-runtime' };
-  // mock / 没有凭证的都问不出东西，跳过
-  if (rt.mock) return { changed: false, name: '', reason: 'mock' };
-  if (!String(rt.cfg?.appId ?? '').trim() || !String(rt.cfg?.appSecret ?? '').trim()) {
-    return { changed: false, name: '', reason: 'no-credential' };
-  }
-
-  let nick = '';
-  try {
-    const me = await rt.api.getMe();
-    nick = String(me?.username ?? me?.nickname ?? '').trim();
-  } catch (e) {
-    return { changed: false, name: '', reason: `query-failed: ${e.message}` };
-  }
-  if (!nick) return { changed: false, name: '', reason: 'empty-nickname' };
-
-  const cur = String(rt.cfg?.name ?? rt.name ?? '').trim();
-  if (nick === cur) return { changed: false, name: nick };
-
-  /**
-   * 先改内存再落盘：写配置失败的话，最少这次运行期间面板显示是对的；
-   * 下次启动还会重新问一遍，不会因为一次写失败就永久停在旧名字。
-   */
-  rt.name = nick;
-  rt.cfg.name = nick;
-  try {
-    await saveBotConfig(rt.id, rt.cfg);
-  } catch (e) {
-    return { changed: true, name: nick, reason: `save-failed: ${e.message}` };
-  }
-  return { changed: true, name: nick };
-}
-
-export class NicknameService extends BaseService {
-  constructor({ getRuntimes }) {
-    super('nickname', '昵称同步');
-    this.getRuntimes = getRuntimes;
-    this.intervalMs = 6 * 60 * 60_000;
-  }
-
-  async tick() {
-    for (const rt of this.getRuntimes() ?? []) {
-      const out = await syncNickname(rt);
-      if (out.changed) {
-        if (out.reason?.startsWith('save-failed')) {
-          log.warn(`[${rt.id}] 昵称已更新为「${out.name}」，但写回配置失败：${out.reason.slice(13)}`);
-        } else {
-          log.info(`[${rt.id}] 昵称已按平台更新为「${out.name}」`);
-        }
-      } else if (out.reason?.startsWith('query-failed')) {
-        log.warn(`[${rt.id}] 查不到平台昵称，先按本机配置显示（${out.reason.slice(14)}）`);
-      }
+    if (!rt)
+        return { changed: false, name: '', reason: 'no-runtime' };
+    // mock / 没有凭证的都问不出东西，跳过
+    if (rt.mock)
+        return { changed: false, name: '', reason: 'mock' };
+    if (!String(rt.cfg?.appId ?? '').trim() || !String(rt.cfg?.appSecret ?? '').trim()) {
+        return { changed: false, name: '', reason: 'no-credential' };
     }
-  }
+    let nick = '';
+    try {
+        const me = await rt.api.getMe();
+        nick = String(me?.username ?? me?.nickname ?? '').trim();
+    }
+    catch (e) {
+        return { changed: false, name: '', reason: `query-failed: ${e.message}` };
+    }
+    if (!nick)
+        return { changed: false, name: '', reason: 'empty-nickname' };
+    const cur = String(rt.cfg?.name ?? rt.name ?? '').trim();
+    if (nick === cur)
+        return { changed: false, name: nick };
+    /**
+     * 先改内存再落盘：写配置失败的话，最少这次运行期间面板显示是对的；
+     * 下次启动还会重新问一遍，不会因为一次写失败就永久停在旧名字。
+     */
+    rt.name = nick;
+    rt.cfg.name = nick;
+    try {
+        await saveBotConfig(rt.id, rt.cfg);
+    }
+    catch (e) {
+        return { changed: true, name: nick, reason: `save-failed: ${e.message}` };
+    }
+    return { changed: true, name: nick };
+}
+export class NicknameService extends BaseService {
+    constructor({ getRuntimes }) {
+        super('nickname', '昵称同步');
+        this.getRuntimes = getRuntimes;
+        this.intervalMs = 6 * 60 * 60_000;
+    }
+    async tick() {
+        for (const rt of this.getRuntimes() ?? []) {
+            const out = await syncNickname(rt);
+            if (out.changed) {
+                if (out.reason?.startsWith('save-failed')) {
+                    log.warn(`[${rt.id}] 昵称已更新为「${out.name}」，但写回配置失败：${out.reason.slice(13)}`);
+                }
+                else {
+                    log.info(`[${rt.id}] 昵称已按平台更新为「${out.name}」`);
+                }
+            }
+            else if (out.reason?.startsWith('query-failed')) {
+                log.warn(`[${rt.id}] 查不到平台昵称，先按本机配置显示（${out.reason.slice(14)}）`);
+            }
+        }
+    }
 }

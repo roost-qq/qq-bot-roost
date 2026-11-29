@@ -642,7 +642,8 @@ test('进程级单例：setSharedMail / sharedMail / createMailApi 默认取单�
 
 test('菜单：四条绑定指令单独成「绑定」组，与「管理」同级', () => {
   const src = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  const block = /const CORE_SECTION = \{([\s\S]*?)\n  \};/.exec(src)?.[1] ?? '';
+  // tsc 产物缩进会变（2 空格 → 4 空格），用非贪婪匹配到 `};` 而非写死缩进。
+  const block = /const CORE_SECTION = \{([\s\S]*?)\};/.exec(src)?.[1] ?? '';
   assert.ok(block, '找不到 CORE_SECTION');
   for (const name of ['绑定群号', '绑定成员', '绑定qq', 'qq验证码']) {
     assert.match(block, new RegExp(`${name}: '绑定'`), `${name} 应归到「绑定」组`);

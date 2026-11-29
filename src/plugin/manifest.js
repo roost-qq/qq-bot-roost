@@ -15,22 +15,21 @@
  *   3. **只声明不强制**。`provides` 是「我打算用」，真正的注册仍走原有路径，
  *      两边对不上时以实际注册为准——声明不能变成第二套权限。
  */
-
 /** 三类可声明的名字。`hooks` 只是提示，多个插件监听同一条消息是合法的。 */
 export const KINDS = ['commands', 'tools', 'hooks'];
-
 /** 把任意输入压成 `{ commands: [], tools: [], hooks: [] }`，去掉空值与非字符串 */
 export function normalizeProvides(raw) {
-  const out = { commands: [], tools: [], hooks: [] };
-  if (!raw || typeof raw !== 'object') return out;
-  for (const k of KINDS) {
-    const v = raw[k];
-    if (!Array.isArray(v)) continue;
-    out[k] = [...new Set(v.map((x) => String(x ?? '').trim()).filter(Boolean))];
-  }
-  return out;
+    const out = { commands: [], tools: [], hooks: [] };
+    if (!raw || typeof raw !== 'object')
+        return out;
+    for (const k of KINDS) {
+        const v = raw[k];
+        if (!Array.isArray(v))
+            continue;
+        out[k] = [...new Set(v.map((x) => String(x ?? '').trim()).filter(Boolean))];
+    }
+    return out;
 }
-
 /**
  * 解析整个清单。`engines` 只保留认识的键，值统一成字符串。
  *
@@ -38,21 +37,21 @@ export function normalizeProvides(raw) {
  * `frameworkVersion` 那套 `requires.*` 习惯留的）。
  */
 export function normalizeManifest(raw = {}) {
-  const src = raw && typeof raw === 'object' ? raw : {};
-  const req = src.requires && typeof src.requires === 'object' ? src.requires : {};
-  const enginesRaw = src.engines && typeof src.engines === 'object' ? src.engines : {};
-  const engines = {};
-  for (const k of ['roost', 'node', 'dsh']) {
-    const v = enginesRaw[k];
-    if (v !== undefined && v !== null && String(v).trim()) engines[k] = String(v).trim();
-  }
-  return {
-    provides: normalizeProvides(src.provides ?? req.provides),
-    consumes: normalizeProvides(src.consumes ?? req.consumes),
-    engines,
-  };
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const req = src.requires && typeof src.requires === 'object' ? src.requires : {};
+    const enginesRaw = src.engines && typeof src.engines === 'object' ? src.engines : {};
+    const engines = {};
+    for (const k of ['roost', 'node', 'dsh']) {
+        const v = enginesRaw[k];
+        if (v !== undefined && v !== null && String(v).trim())
+            engines[k] = String(v).trim();
+    }
+    return {
+        provides: normalizeProvides(src.provides ?? req.provides),
+        consumes: normalizeProvides(src.consumes ?? req.consumes),
+        engines,
+    };
 }
-
 /**
  * 版本要求检查。
  *
@@ -65,20 +64,22 @@ export function normalizeManifest(raw = {}) {
  * @returns {{ok:boolean, why?:string}}
  */
 export function checkEngines(engines, actual, satisfies) {
-  for (const [k, range] of Object.entries(engines ?? {})) {
-    const cur = actual?.[k];
-    if (!cur) continue; // 不知道就不判
-    let ok = false;
-    try {
-      ok = satisfies(cur, range);
-    } catch {
-      return { ok: false, why: `engines.${k} 不是合法的版本范围：${range}` };
+    for (const [k, range] of Object.entries(engines ?? {})) {
+        const cur = actual?.[k];
+        if (!cur)
+            continue; // 不知道就不判
+        let ok = false;
+        try {
+            ok = satisfies(cur, range);
+        }
+        catch {
+            return { ok: false, why: `engines.${k} 不是合法的版本范围：${range}` };
+        }
+        if (!ok)
+            return { ok: false, why: `要求 ${k} ${range}，当前是 ${cur}` };
     }
-    if (!ok) return { ok: false, why: `要求 ${k} ${range}，当前是 ${cur}` };
-  }
-  return { ok: true };
+    return { ok: true };
 }
-
 /**
  * 声明占用表。
  *
@@ -87,63 +88,61 @@ export function checkEngines(engines, actual, satisfies) {
  * 这样表里永远只有「真正生效」的声明，不会因为一次失败加载留下幽灵条目。
  */
 export class Declarations {
-  constructor() {
-    /** @type {Map<string, {kind:string, name:string, pluginId:string}>} */
-    this.map = new Map();
-  }
-
-  static key(kind, name) {
-    return `${kind}:${name}`;
-  }
-
-  /**
-   * 认领一组名字。
-   * @param {string} pluginId
-   * @param {{commands?:string[], tools?:string[], hooks?:string[]}} provides
-   * @returns {Array<{kind:string, name:string, owner:string}>} 冲突项（空数组=全部拿到）
-   */
-  claim(pluginId, provides) {
-    const p = normalizeProvides(provides);
-    const conflicts = [];
-    const mine = [];
-
-    for (const kind of KINDS) {
-      for (const name of p[kind]) {
-        const k = Declarations.key(kind, name);
-        const held = this.map.get(k);
-        if (held && held.pluginId !== pluginId) {
-          conflicts.push({ kind, name, owner: held.pluginId });
-        } else {
-          mine.push([k, { kind, name, pluginId }]);
+    constructor() {
+        /** @type {Map<string, {kind:string, name:string, pluginId:string}>} */
+        this.map = new Map();
+    }
+    static key(kind, name) {
+        return `${kind}:${name}`;
+    }
+    /**
+     * 认领一组名字。
+     * @param {string} pluginId
+     * @param {{commands?:string[], tools?:string[], hooks?:string[]}} provides
+     * @returns {Array<{kind:string, name:string, owner:string}>} 冲突项（空数组=全部拿到）
+     */
+    claim(pluginId, provides) {
+        const p = normalizeProvides(provides);
+        const conflicts = [];
+        const mine = [];
+        for (const kind of KINDS) {
+            for (const name of p[kind]) {
+                const k = Declarations.key(kind, name);
+                const held = this.map.get(k);
+                if (held && held.pluginId !== pluginId) {
+                    conflicts.push({ kind, name, owner: held.pluginId });
+                }
+                else {
+                    mine.push([k, { kind, name, pluginId }]);
+                }
+            }
         }
-      }
+        // 有冲突就整批不落：半套声明比没有更难查
+        if (conflicts.length)
+            return conflicts;
+        for (const [k, v] of mine)
+            this.map.set(k, v);
+        return [];
     }
-
-    // 有冲突就整批不落：半套声明比没有更难查
-    if (conflicts.length) return conflicts;
-    for (const [k, v] of mine) this.map.set(k, v);
-    return [];
-  }
-
-  /** 卸载时释放这个插件的全部声明 */
-  release(pluginId) {
-    let n = 0;
-    for (const [k, v] of this.map) {
-      if (v.pluginId === pluginId) {
-        this.map.delete(k);
-        n += 1;
-      }
+    /** 卸载时释放这个插件的全部声明 */
+    release(pluginId) {
+        let n = 0;
+        for (const [k, v] of this.map) {
+            if (v.pluginId === pluginId) {
+                this.map.delete(k);
+                n += 1;
+            }
+        }
+        return n;
     }
-    return n;
-  }
-
-  /** 面板「资源占用」用：按插件分组 */
-  byPlugin() {
-    const out = new Map();
-    for (const v of this.map.values()) {
-      if (!out.has(v.pluginId)) out.set(v.pluginId, { commands: [], tools: [], hooks: [] });
-      out.get(v.pluginId)[v.kind].push(v.name);
+    /** 面板「资源占用」用：按插件分组 */
+    byPlugin() {
+        const out = new Map();
+        for (const v of this.map.values()) {
+            if (!out.has(v.pluginId))
+                out.set(v.pluginId, { commands: [], tools: [], hooks: [] });
+            out.get(v.pluginId)[v.kind].push(v.name);
+        }
+        return out;
     }
-    return out;
-  }
 }
