@@ -178,18 +178,19 @@ jobs:
             echo "递增校验通过：v$ver >= 已发布最新 v$latest_ver"
           fi
 
+          # 版本正则须涵盖 -beta.N，否则 beta 号会被截成主版本号恒红（2026-11 踩过）
           head_line=$(grep -m1 '^## v' RELEASE_NOTES.md || true)
           if [ -z "$head_line" ]; then
             echo "RELEASE_NOTES.md 里没有 '## vX.Y.Z：' 开头的段落" >&2
             exit 1
           fi
-          notes_ver=$(printf '%s' "$head_line" | sed -nE 's/^## v([0-9.]+).*/\1/p')
+          notes_ver=$(printf '%s' "$head_line" | sed -nE 's/^## v([0-9][0-9A-Za-z.-]*).*/\1/p')
           if [ "$notes_ver" != "$ver" ]; then
             echo "RELEASE_NOTES 顶部段是 v$notes_ver，package.json 是 v$ver——先把新版 notes 写到最上面" >&2
             exit 1
           fi
 
-          title=$(printf '%s' "$head_line" | sed -E 's/^## (v[0-9.]+)：/\1 — /')
+          title=$(printf '%s' "$head_line" | sed -E 's/^## (v[0-9][0-9A-Za-z.-]*)：/\1 — /')
           echo "title=$title" >> "$GITHUB_OUTPUT"
 
       # 只在真要发版时校验指纹。skip（发版后的普通改动）不校验——那时工作区

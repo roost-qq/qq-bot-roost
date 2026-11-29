@@ -2825,7 +2825,9 @@ html[data-bg="image"] .tab-menu:not(.app-nav .tab-menu) {
   border-radius: var(--glass-radius);
   border-color: var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-sheen), var(--glass-shadow);
-  backdrop-filter: blur(16px) saturate(1.06);
+  /* 不给卡片加 backdrop-filter：Chromium/Edge 在鼠标移动触发重绘时，
+     磨砂层与底图合成会产生横向条纹（停手后自行消失）。圆角、半透明底色、
+     顶部高光和阴影都保留，只是不再磨砂。2026-11-29 实测确认。 */
 }
 /**
  * 插件页 iframe 也走玻璃：iframe 是独立文档，插件内的 backdrop-filter
@@ -2987,3 +2989,9 @@ input.ap-range {
 }
 .setup-note code { font-family: var(--font-mono, monospace); color: var(--primary); }
 .bot-form-err.setup-ok { color: var(--success, #2e7d32); }
+
+/* 真机下沙盒入口靠 hidden 属性隐藏。必须写在所有 tab-item 规则之后：
+   窄屏抽屉展开时 .app-nav.drawer-open .tab-item 也会设 display:block，
+   放在前面会被它顶回来。 */
+.app-nav .tab-item[hidden],
+.app-nav.drawer-open .tab-item[hidden] { display: none; }

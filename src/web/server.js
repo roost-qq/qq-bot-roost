@@ -716,6 +716,12 @@ mail = null, mock = false, }) {
          * snapshot() 不含 token，跟着 5 秒一次的 status 走，不必再开轮询接口。
          */
         snap.host = rt?.host?.snapshot?.() ?? null;
+        /**
+         * 当前是不是 mock 模式：面板据此决定显不显示沙盒页。
+         * 沙盒接口只在 mock 下注册（真机下 404），与其让面板点进去看到
+         * 「读取失败」，不如直接把入口藏掉。doctorWhenReady 也读这个字段。
+         */
+        snap.mock = Boolean(rt?.mock);
         return snap;
     };
     // 日志实时推送：日志是全局的，所有连接都收到同一份
