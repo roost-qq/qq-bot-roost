@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
 import { PROTOCOL_VERSION, DEFAULTS, serializeMessage, parseLine } from './protocol.js';
+import { ExternalBridge, normalizeCapabilities } from './bridge.js';
 import { scopeOf, LEVEL, NO_PERM } from '../roles.js';
 import { inheritedEnv } from './env.js';
 
@@ -24,7 +25,7 @@ import { inheritedEnv } from './env.js';
  */
 export class SubprocessPlugin {
   [key: string]: any;
-  constructor({ dir, manifest, pythonPath = null, goPath = null, botId = '-', dataDir = null, allocation, cfg, roles, isOwner }) {
+  constructor({ dir, manifest, pythonPath = null, goPath = null, botId = '-', dataDir = null, allocation, cfg, roles, isOwner, ctx = null }) {
     this.dir = dir;
     this.manifest = manifest;
     this.id = manifest.id;
@@ -38,6 +39,9 @@ export class SubprocessPlugin {
     this.cfg = cfg;
     this.roles = roles;
     this.isOwner = isOwner;
+    // v2：内建插件同款 ctx，只有能力声明放行的部分才经桥暴露给子进程
+    this.ctx = ctx;
+    this.bridge = null;
 
     this.log = createLogger(`plugin:${this.botId}:${this.id}`);
     this.child = null;
@@ -134,6 +138,24 @@ export class SubprocessPlugin {
     }, DEFAULTS.readyTimeout);
     readyTimer.unref?.();
 
+    // 每次 start（含崩溃重启）都重建桥：回调登记、定时器、事件监听属于这一轮进程
+    this.bridge = new ExternalBridge({
+      id: this.id,
+      caps: normalizeCapabilities(this.manifest.capabilities),
+      ctx: this.ctx,
+      dataDir: this.dataDir,
+      send: (o) => this.#send(o),
+      log: this.log,
+      msgOf: (seq) => this.pending.get(Number(seq))?.msg ?? null,
+      seqOf: (msg) => {
+        for (const [seq, p] of this.pending) if (p.msg === msg) return seq;
+        return 0;
+      },
+      subscribeMessage: (on) => {
+        if (on && !this.listen.includes('message')) this.listen.push('message');
+      },
+    });
+
     // 先把数据目录建好再 init，插件收到就能直接写
     if (this.dataDir) {
       try {
@@ -153,6 +175,9 @@ export class SubprocessPlugin {
       prefix: this.cfg.commandPrefix || '/',
       // 外部插件没有 storage 协议，给它一个专属目录自己存
       dataDir: this.dataDir,
+      // v2：能力声明 + 通用 call/invoke 通道；v1 插件忽略这些字段即可
+      capabilities: this.bridge?.caps ?? {},
+      features: ['rpc', 'localImage', 'send', 'schedule', 'events'],
     });
 
     try {
@@ -283,20 +308,36 @@ export class SubprocessPlugin {
          */
         if (Array.isArray(o.tools) && o.tools.length) {
           this.log.warn(
-            `插件声明了 ${o.tools.length} 个 AI 工具，但外部插件暂不支持注册工具（需要内核插件，或等协议 v2）`,
+            `ready.tools 里的 ${o.tools.length} 项已忽略；协议 v2 请用 call("tools.register", ...) 注册`,
           );
         }
         // listen 支持 true（= 全部消息）或字符串数组
+        // v2 可能在 ready 之前就调用过 event.subscribe('message')，别被空 listen 冲掉
+        const hadMessage = this.listen.includes('message');
         if (o.listen === true) this.listen = ['message'];
         else if (Array.isArray(o.listen)) this.listen = o.listen.map(String);
         else this.listen = [];
+        if (hadMessage && !this.listen.includes('message')) this.listen.push('message');
         this.readyResolve?.resolve();
         break;
       }
       case 'reply': {
         const p = this.pending.get(o.seq);
+        /**
+         * v2 的回调上下文（AI 工具、路由、定时、中间件）没有在途 msg seq，
+         * 用 `target: inv:1` 指回当时的消息；桥负责找到那条真实 msg。
+         */
+        if (!p && o.target) {
+          if (!this.bridge?.replyTo(o.target, this.#imageFrame(o))) {
+            this.#send({
+              t: 'res', seq: o.seq, ok: false, action: 'reply',
+              error: '回调上下文已结束，无法回复', code: 'expired',
+            });
+          }
+          break;
+        }
         if (!p) break;
-        const job = o.image ? p.msg.replyImage(o.image) : o.text ? p.msg.reply(o.text) : null;
+        const job = this.#replyJob(p.msg, this.#imageFrame(o));
         /**
          * 以前 `.catch(() => {})` 把发送失败整个吞掉：插件以为自己回过了，
          * 实际消息没发出去（额度、离线、被动超窗、频道不支持…都一样静默）。
@@ -326,6 +367,36 @@ export class SubprocessPlugin {
         this.#touchIdle(o.seq);
         break;
       }
+      case 'send': {
+        // v2：不挂在 in-flight 消息上的主动发送，供定时任务/路由使用
+        if (!this.bridge?.caps?.push) {
+          this.#send({ t: 'res', seq: o.seq, ok: false, action: 'send', error: '插件未声明 capability "push"', code: 'CAP_DENIED' });
+          break;
+        }
+        const opts = { kind: o.kind || 'group', ...(o.requestId ? { requestId: String(o.requestId) } : {}) };
+        const job = this.ctx?.push?.(String(o.chatId ?? ''), String(o.text ?? ''), opts);
+        if (job && typeof job.catch === 'function') {
+          job.catch((e) => this.#send({
+            t: 'res', seq: o.seq, ok: false, action: 'send',
+            error: String(e?.message ?? e), code: String(e?.code ?? ''),
+          }));
+        }
+        break;
+      }
+      case 'call': {
+        // v2：通用 ctx 能力调用，按 capabilities 白名单放行
+        Promise.resolve(this.bridge?.call(o) ?? Promise.reject(new Error('插件能力桥未就绪')))
+          .then((value) => this.#send({ t: 'callRes', id: o.id, ok: true, value: value ?? null }))
+          .catch((e: any) => this.#send({
+            t: 'callRes', id: o.id, ok: false,
+            error: String(e?.message ?? e), code: String(e?.code ?? ''),
+          }));
+        break;
+      }
+      case 'invokeRes': {
+        this.bridge?.handleInvokeRes(o);
+        break;
+      }
       case 'handled': {
         this.#finish(o.seq);
         break;
@@ -347,6 +418,44 @@ export class SubprocessPlugin {
       default:
         this.log.debug(`未知消息类型 ${o.t}`);
     }
+  }
+
+  /**
+   * 处理 v2 的本地图 / 内存图帧。
+   * 本地路径必须落在插件自己的 dataDir 内，否则等于把任意文件读权限送给插件。
+   */
+  #imageFrame(o) {
+    if (!o.imagePath && !o.imageBase64) return o;
+    if (!this.bridge?.caps?.localImage) {
+      this.#send({
+        t: 'res', seq: o.seq, ok: false, action: 'reply',
+        error: '插件未声明 capability "localImage"', code: 'CAP_DENIED',
+      });
+      return {};
+    }
+    if (o.imagePath) {
+      const root = this.dataDir ? path.resolve(this.dataDir) : null;
+      if (!root) return { text: '' };
+      const resolved = path.resolve(root, String(o.imagePath));
+      const inside = resolved === root || resolved.startsWith(root + path.sep);
+      if (!inside) {
+        this.#send({
+          t: 'res', seq: o.seq, ok: false, action: 'reply',
+          error: 'imagePath 超出插件 dataDir，已拒绝', code: 'PATH_DENIED',
+        });
+        return {};
+      }
+      return { ...o, imagePath: resolved };
+    }
+    return o;
+  }
+
+  #replyJob(msg, o) {
+    if (o.imagePath) return msg.replyImage(o.imagePath, { local: true });
+    if (o.imageBase64) return msg.replyImageBuffer(Buffer.from(String(o.imageBase64), 'base64'));
+    if (o.image) return msg.replyImage(String(o.image));
+    if (o.text) return msg.reply(String(o.text));
+    return null;
   }
 
   #onExit(code, signal) {
@@ -377,6 +486,11 @@ export class SubprocessPlugin {
   }
 
   #failAll(reason) {
+    // 桥里可能还挂着工具/路由/定时回调，进程一停全部失效
+    if (this.bridge) {
+      this.bridge.dispose();
+      this.bridge = null;
+    }
     for (const [seq, p] of this.pending) {
       clearTimeout(p.timer);
       if (p.idle) clearTimeout(p.idle);

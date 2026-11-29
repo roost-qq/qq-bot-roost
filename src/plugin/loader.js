@@ -547,9 +547,40 @@ export class PluginManager {
         });
         const config = await configStore.load();
         this.registry.clearPlugin(meta.id);
+        /**
+         * 协议 v2：外部插件也拿一份同款 ctx（只经能力桥暴露给它）。
+         * 这样工具/路由/定时/中间件走的是和内建插件完全相同的注册与清理路径，
+         * 不用在子进程里重造一套二等公民实现。
+         */
+        const ctx = createContext({
+            meta,
+            paths: this.paths,
+            registry: this.registry,
+            api: this.api,
+            cfg: this.cfg,
+            config,
+            configStore,
+            groups: this.groups,
+            roles: this.roles,
+            levels: this.allocations.get(id) ?? null,
+            state: this.#stateOf(id),
+            outbound: this.outbound,
+            session: this.session,
+            pipeline: this.pipeline,
+            reach: this.reach,
+            ledger: this.ledger,
+            gate: this.gate,
+            delivery: this.delivery,
+            identity: this.identity,
+            isOwner: this.isOwner,
+            pages: this.pages,
+            routes: this.routes,
+            extBridge: this.hostBridge?.extBridge ?? null,
+        });
         const host = new SubprocessPlugin({
             dir,
             manifest: { ...raw, id: meta.id, config },
+            ctx,
             botId: this.paths.id,
             // 外部插件没有 storage 协议，给它一个专属目录自己存
             dataDir: this.paths.pluginDataDirFor(meta.id),
@@ -579,8 +610,12 @@ export class PluginManager {
                 await host.handle(msg);
             });
         }
-        // 非命令消息：插件声明了 listen 才转发，避免无谓的进程通信
-        if (host.listen.includes('message')) {
+        // 非命令消息：v1 靠 ready.listen；v2 声明 events 时允许运行中订阅，故常开
+        const capList = Array.isArray(raw.capabilities)
+            ? raw.capabilities.map(String)
+            : Object.keys(raw.capabilities ?? {}).filter((k) => raw.capabilities[k] === true);
+        const wantsEvents = capList.includes('events') || capList.includes('all') || raw.capabilities === true || raw.capabilities === 'all';
+        if (host.listen.includes('message') || wantsEvents) {
             this.registry.addListener(meta.id, 'message', async (msg) => {
                 await host.handle(msg);
             });
@@ -595,7 +630,7 @@ export class PluginManager {
         if (menuMissing) {
             log.warn(`外部插件 ${meta.id} 的 ready 里没有 commands / menus，用户看不到它能做什么`);
         }
-        this.loaded.set(meta.id, { meta, host, dir, kind: 'external', menuMissing, configStore });
+        this.loaded.set(meta.id, { meta, ctx, host, dir, kind: 'external', menuMissing, configStore });
         this.#cacheMeta(meta.id, meta, 'external', raw.runtime || 'python');
         this.errors.delete(meta.id);
         this.errorStacks.delete(meta.id);
@@ -615,6 +650,12 @@ export class PluginManager {
             }
             catch (e) {
                 log.warn(`插件 ${id} 停止进程出错: ${e.message}`);
+            }
+            try {
+                item.ctx?.dispose?.();
+            }
+            catch (e) {
+                log.warn(`插件 ${id} ctx 清理出错: ${e.message}`);
             }
         }
         else {
