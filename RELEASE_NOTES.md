@@ -1,4 +1,4 @@
-## v1.2.2-beta.3：新增 beta 订阅渠道，beta 版仅经 GitHub 发布
+## v1.2.2-beta.3：新增 beta 订阅渠道，beta 版仅发 GitHub，兼容 Gitee 镜像
 
 > `latest` 仍为 **1.2.1**，本节为待发布版本记录。本版建立 `beta` 分支作为功能集成分支：功能改动先合入 beta 并发布 GitHub prerelease，验证稳定后再由带 `release` 标签的 PR 合入 master 发正式版。用户可在面板勾选「订阅 beta 版」，检查更新时纳入预发布版本。npm 的 `beta` 标签不再维护，beta 版本不再从 npm 分发。
 
@@ -11,8 +11,8 @@
 ### 二、用户侧 beta 订阅
 
 - 全局配置新增 `update.channel`，取值为 `stable`（默认）或 `beta`。面板「关于 → 版本更新」提供「订阅 beta 版」开关，勾选后立即落盘并重新检查更新。
-- beta 渠道从 GitHub 公开的 `releases.atom` 获取包含预发布的版本列表，不消耗 GitHub API 配额；按语义版本取最高版本，避免按发布时间误判。beta 版本同样经过签名与内容指纹校验，且不会自动安装。
-- beta 渠道不支持 Gitee 下载源（镜像只同步正式版）；选择 Gitee 时给出明确提示，不会用正式版冒充 beta。
+- beta 渠道在 GitHub / 自定义代理下从公开的 `releases.atom` 获取包含预发布的版本列表，不消耗 GitHub API 配额；按语义版本取最高版本，避免按发布时间误判。beta 版本同样经过签名与内容指纹校验，且不会自动安装。
+- beta 渠道支持 Gitee 镜像：从镜像的 `beta` 分支读取版本号与指纹清单；因镜像未同步 beta tag，下载阶段按该分支拉树。自动模式下优先 GitHub，连不上时回退 Gitee 的 `beta` 分支。
 
 ### 三、版本比较修正
 

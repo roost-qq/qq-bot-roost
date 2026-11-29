@@ -17,6 +17,22 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const { compareVersion, parseVersion } = await import('../src/semver.js');
+const { checkBeta, sumsGroups } = await import('../src/updater.js');
+
+/** 只按 URL 片段返回假响应，避免单测访问真实网络 */
+function fakeFetch(map) {
+  return async (url) => {
+    const hit = Object.entries(map).find(([frag]) => String(url).includes(frag));
+    if (!hit) return { ok: false, status: 404 };
+    const body = hit[1];
+    return {
+      ok: true,
+      status: 200,
+      text: async () => body,
+      json: async () => JSON.parse(body),
+    };
+  };
+}
 
 test('预发布号按数值段比较，beta.10 比 beta.2 新', () => {
   assert.equal(compareVersion('1.2.2-beta.10', '1.2.2-beta.2'), 1);
@@ -61,4 +77,66 @@ test('全局配置默认渠道为 stable，可写入 beta', async () => {
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('Gitee 源订阅 beta：读 beta 分支版本，下载按分支拉树', async () => {
+  const fetchText = fakeFetch({
+    'raw/beta/package.json': JSON.stringify({ version: '1.2.2-beta.2' }),
+  });
+  const r = await checkBeta('1.2.1', { mirrorId: 'gitee', fetchText });
+  assert.equal(r.ok, true);
+  assert.equal(r.latest, '1.2.2-beta.2');
+  assert.equal(r.source, 'gitee-beta');
+  assert.equal(r.channel, 'beta');
+  assert.equal(r.giteeRef, 'beta');
+  assert.equal(r.hasUpdate, true);
+  assert.match(r.htmlUrl, /gitee\.com\/.*\/tree\/beta$/);
+});
+
+test('beta 分支版本号不是预发布时拒绝，不用正式版冒充 beta', async () => {
+  const fetchText = fakeFetch({
+    'raw/beta/package.json': JSON.stringify({ version: '1.2.1' }),
+  });
+  const r = await checkBeta('1.2.1', { mirrorId: 'gitee', fetchText });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /beta 分支版本号异常/);
+});
+
+test('GitHub Atom 的 beta 结果也带 giteeRef=beta，供下载回退用', async () => {
+  const xml = [
+    '<feed>',
+    '<entry><link rel="alternate" href="https://github.com/roost-qq/qq-bot-roost/releases/tag/v1.2.1"/></entry>',
+    '<entry><link rel="alternate" href="https://github.com/roost-qq/qq-bot-roost/releases/tag/v1.2.2-beta.3"/></entry>',
+    '</feed>',
+  ].join('');
+  const r = await checkBeta('1.2.1', {
+    mirrorId: 'auto',
+    fetchText: fakeFetch({ 'releases.atom': xml }),
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.latest, '1.2.2-beta.3');
+  assert.equal(r.source, 'github-beta');
+  assert.equal(r.giteeRef, 'beta');
+  assert.equal(r.hasUpdate, true);
+});
+
+test('自动模式连不上 GitHub 时回退 Gitee beta 分支', async () => {
+  const r = await checkBeta('1.2.1', {
+    mirrorId: 'auto',
+    fetchText: fakeFetch({ 'raw/beta/package.json': JSON.stringify({ version: '1.2.2-beta.2' }) }),
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.source, 'gitee-beta');
+  assert.equal(r.giteeRef, 'beta');
+});
+
+test('预发布版指纹源包含 beta 分支，正式版不额外探测', () => {
+  const betaLabels = sumsGroups('1.2.2-beta.2').map((g) => g.label);
+  assert.ok(betaLabels.includes('GitHub beta'));
+  assert.ok(betaLabels.includes('Gitee beta'));
+  assert.ok(betaLabels.indexOf('Gitee beta') < betaLabels.indexOf('Gitee master'));
+
+  const stableLabels = sumsGroups('1.2.1').map((g) => g.label);
+  assert.equal(stableLabels.includes('Gitee beta'), false);
+  assert.ok(stableLabels.includes('Gitee master'));
 });
