@@ -39,7 +39,8 @@ function tracerInstaller(markerFile) {
   return {
     kind: 'npm',
     cmd: process.execPath,
-    args: ['-e', `require('fs').writeFileSync(${JSON.stringify(markerFile)}, 'x')`],
+    // 末尾的 `--`：框架会在参数后追加 `--cache <dir>`，否则 node 当自己的选项
+    args: ['-e', `require('fs').writeFileSync(${JSON.stringify(markerFile)}, 'x')`, '--'],
     label: '假 npm',
   };
 }
@@ -50,12 +51,13 @@ function tracerInstaller(markerFile) {
  *   <root>/node_modules/<pkg>/…
  *   <root>/plugins/demo/package.json
  */
-function tree({ deps = {}, installed = [] } = {}) {
+function tree({ deps = {}, installed = [], versions = {} } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'roost-ext-'));
   for (const name of installed) {
     const p = path.join(root, 'node_modules', name);
     mkdirSync(p, { recursive: true });
-    writeFileSync(path.join(p, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.js' }));
+    const version = versions[name] ?? '1.0.0';
+    writeFileSync(path.join(p, 'package.json'), JSON.stringify({ name, version, main: 'index.js' }));
     writeFileSync(path.join(p, 'index.js'), 'module.exports = {};\n');
   }
   const dir = path.join(root, 'plugins', 'demo');
@@ -90,6 +92,26 @@ await ok('上层 node_modules 里全都有：跳过安装，不碰安装器', as
     );
     /** 也不该往插件目录里塞 node_modules */
     assert.equal(existsSync(path.join(dir, 'node_modules')), false);
+  } finally {
+    clean(root);
+  }
+});
+
+await ok('外部版本不满足范围：不算已安装，必须重装', async () => {
+  const { root, dir } = tree({
+    deps: { alpha: '^1.0.0' },
+    installed: ['alpha'],
+    versions: { alpha: '2.3.0' },
+  });
+  const marker = path.join(root, 'installer-ran');
+  try {
+    const r = await ensurePluginDeps({
+      dir,
+      manifest: {},
+      runtimes: { python: null, installer: tracerInstaller(marker), bundled: {} },
+    });
+    assert.equal(existsSync(marker), true, '解析到 2.3.0、要求 ^1.0.0，应判为不满足并去装');
+    assert.equal(r.installed.length, 1);
   } finally {
     clean(root);
   }

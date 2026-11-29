@@ -50,6 +50,18 @@ export const NET_ENV_ALLOW = [
   'npm_config_https_proxy',
 ];
 
+/**
+ * 只有依赖安装才需要的变量：包管理器的缓存 / 存储目录。
+ *
+ * 运行期不给：插件没有理由知道 pnpm store 或 pip 缓存放在哪，多一个可探测的
+ * 路径没有收益；而且缓存目录属于框架的运维面，不该成为插件的输入。
+ */
+export const INSTALL_ENV_ALLOW = [
+  'PNPM_HOME',
+  'GOMODCACHE',
+  'PIP_CACHE_DIR',
+];
+
 /** 子进程运行时环境（基础变量；代理由插件按 manifest.env 自行声明） */
 export function inheritedEnv() {
   const out = {} as any;
@@ -65,7 +77,7 @@ export function inheritedEnv() {
  */
 export function buildPluginEnv(extra = {} as any) {
   const out = {} as any;
-  for (const k of [...BASE_ENV_ALLOW, ...NET_ENV_ALLOW]) {
+  for (const k of [...BASE_ENV_ALLOW, ...NET_ENV_ALLOW, ...INSTALL_ENV_ALLOW]) {
     if (process.env[k] !== undefined) out[k] = process.env[k];
   }
   return { ...out, ...extra };

@@ -2079,6 +2079,8 @@ async function testPluginCompat() {
         pluginConfig: () => path.join(root, '.cfg.json'),
         pluginLog: () => path.join(root, '.log'),
         pluginDataDirFor: () => root,
+        // 假 paths 要跟真 botPaths() 的字段一致，否则插件一读 ctx.sharedDir 就炸
+        sharedDataDirFor: () => path.join(root, 'shared'),
         pluginData: (name) => path.join(root, 'data', name),
       },
       // 用真的 Registry：假对象缺方法会让「加载成功」这个用例变成假阴性
@@ -4423,6 +4425,8 @@ await testUpdaterRestartHint();
     pluginConfig: () => path.join(root, '.cfg.json'),
     pluginLog: () => path.join(root, '.log'),
     pluginDataDirFor: () => root,
+    // 与真 botPaths() 的字段保持一致：ctx.sharedDir 依赖它
+    sharedDataDirFor: () => path.join(root, 'shared'),
     pluginData: (name) => path.join(root, 'data', name),
   };
   const makePm = () =>

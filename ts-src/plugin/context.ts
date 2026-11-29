@@ -8,6 +8,7 @@ import { createToolCaller } from './tools.js';
 import { createMailApi, sharedMail } from '../mail/service.js';
 import { wrapApiForLedger } from './api-record.js';
 import { getDevPlatform } from '../host/dev.js';
+import { resolveCommandName, fitCommandName } from './manifest.js';
 
 
 /**
@@ -196,6 +197,37 @@ export class Registry {
   hasMenu(pluginId) {
     const m = this.menus.get(pluginId);
     return Boolean(m && m.sections.some((s) => s.items.length));
+  }
+
+  /**
+   * 本地插件注册命令：撞名自动改名（与 decl 预检共用 resolveCommandName）。
+   *
+   * 严格路径 `addCommand()` 仍保留——内核命令、外接命令的定制注册都走它，
+   * 它们要么必须硬占位（内核），要么自带更细的 namespace/desc 逻辑（ext）。
+   * 只有插件的 `ctx.command()` 走这条自动避让路径。
+   *
+   * @returns {{name:string, from:string}} 实际注册名与原名（没改名时 from 为空）
+   */
+  addCommandAuto(pluginId, name, meta, handler) {
+    const r = resolveCommandName(pluginId, name, (n) => this.commands.has(n));
+    if (!r)
+      throw new Error(`命令 "${name}" 与已有命令冲突，自动改名也失败（试到 -99 仍被占）`);
+    /** usage / pattern / desc 跟着实际名走，否则菜单显示原名、用户照着发就撞回旧命令 */
+    const m = { ...(meta ?? {}) };
+    if (r.from) {
+      /** usage 形如 `/reset [目标]`：保留头上的命令前缀（/ 或 !），参数部分原样接上 */
+      const original = String(m.usage ?? '').trim();
+      const prefix = original.match(/^[^/!\p{L}\p{N}]*[/!]?/u)?.[0] || '/';
+      const rest = original.replace(/^[^/!\p{L}\p{N}]*\S+\s*/u, '');
+      m.usage = `${prefix}${r.name}${rest ? ` ${rest}` : ''}`.slice(0, 120);
+      /** pattern 形如 `reset <目标...>`：只换第一个词，保留参数提示 */
+      const parts = String(m.pattern ?? r.name).trim().split(/\s+/);
+      m.pattern = [r.name, ...parts.slice(1)].join(' ');
+      const note = `原名 /${r.from}，与已有命令重名`;
+      m.desc = (m.desc ? `${note} · ${m.desc}` : note).slice(0, 120);
+    }
+    this.addCommand(pluginId, r.name, m, handler);
+    return r;
   }
 
   addCommand(pluginId, name, meta, handler) {
@@ -543,6 +575,19 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
      */
     dataDir: paths.pluginDataDirFor(id),
     /**
+     * 插件自己的**共享**目录：data/shared/<插件id>/，跨机器人同一份。
+     *
+     * 与 `dataDir` 的分工（选错了会留下很难查的 bug）：
+     *   - `dataDir`   按机器人隔离。跟 openid / 群号 / 这只鸟的授权状态绑定的
+     *                 东西放这里——openid 换机器人就变，共用等于全部对不上。
+     *   - `sharedDir` 跨机器人共用。可重建的渲染缓存、下载的运行时、
+     *                 模型文件放这里，不必每只鸟存一份。
+     *
+     * 写入约定：同一插件的多只鸟可能并发跑，共享目录里的写入必须原子
+     * （写临时文件后 rename），且**不得存唯一副本**——这一层被要求能整个删掉重建。
+     */
+    sharedDir: paths.sharedDataDirFor(id),
+    /**
      * Markdown 与消息内交互标签的构造工具。
      *   ctx.md.cmdInput('/签到', '签到')  → 点了把 /签到 插进输入框（群聊可用）
      *   ctx.md.cmdEnter('/签到')         → 点了直接发（群聊不支持）
@@ -693,7 +738,7 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
         handler = meta2;
         meta2 = {};
       }
-      registry.addCommand(id, String(name).trim().split(/\s+/)[0], {
+      return registry.addCommandAuto(id, String(name).trim().split(/\s+/)[0], {
         desc: meta2?.desc ?? '',
         usage: meta2?.usage ?? `${cfg.commandPrefix}${name}`,
         pattern: String(name).trim(),
