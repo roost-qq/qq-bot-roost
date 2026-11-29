@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { ROOT } from '../config.js';
 import { RESET_CONFIRM, resetFrameworkConfigs } from '../config-reset.js';
 import { redactText } from '../runtime.js';
-import { DIRS, botPaths, listBotIds } from '../paths.js';
+import { DIRS, botPaths, listBotIds, pluginDir, pnpmStoreDir, npmCacheDir, pipCacheDir, depsHealthFile } from '../paths.js';
 import { createLogger, recentLogs, onLog, getLevel, setLevel } from '../logger.js';
 import { splitQuery } from '../search-query.js';
 import { filterPeople, sortPeople, isUinQuery, isOpenidQuery } from '../people-search.js';
@@ -37,6 +37,7 @@ import { requireBoundAppid } from '../dev/platform.js';
 import { buildPageTheme } from './page-theme.js';
 import { devErrorPayload, devErrorTable } from '../dev/errors.js';
 import * as extDeps from '../ext-deps.js';
+import { verifyDeps, ensurePluginDeps, detectRuntimes } from '../plugin/deps.js';
 import { runDoctor, summarize } from '../doctor.js';
 import { createBindTask, pollBindResult } from '../qq/qrlogin.js';
 // 自更新验签状态还要给面板看，resolveTrust / pubkeyUsable 保留；插件市场不再走信任闸
@@ -47,6 +48,49 @@ import { PRESETS as NPM_REGISTRY_PRESETS, configureRegistry, normRegistry, regis
 import { configureProxy, normalizeProxySetting, proxyInfo, } from '../proxy.js';
 const log = createLogger('webui');
 const WEB_ROOT = path.join(ROOT, 'web');
+/**
+ * 估算目录占用。
+ *
+ * 带条目上限：`pnpm-store` 里可能有几万个文件，面板接口不能被它拖住。
+ * 超过上限就停下并标 `truncated`，前端显示「≥」而不是一个假精确的数字。
+ *
+ * 只统计普通文件的大小，不计块开销与符号链接目标——用于「哪个目录大」
+ * 这类判断足够，不追求与 `du` 逐字节一致。
+ */
+async function dirSize(dir, { limit = 20000 } = {}) {
+    let bytes = 0;
+    let seen = 0;
+    let truncated = false;
+    const stack = [dir];
+    while (stack.length && !truncated) {
+        const cur = stack.pop();
+        let entries;
+        try {
+            entries = await fs.readdir(cur, { withFileTypes: true });
+        }
+        catch {
+            continue;
+        }
+        for (const e of entries) {
+            if (++seen > limit) {
+                truncated = true;
+                break;
+            }
+            const p = path.join(cur, e.name);
+            if (e.isDirectory()) {
+                stack.push(p);
+                continue;
+            }
+            try {
+                bytes += (await fs.stat(p)).size;
+            }
+            catch {
+                /* 读不到就跳过，不因为一个文件让整页失败 */
+            }
+        }
+    }
+    return { bytes, truncated, entries: seen };
+}
 /**
  * `/healthz` 的身份指纹：规范化后的代码根路径 sha256 前 12 位。
  *
@@ -3616,6 +3660,136 @@ mail = null, mock = false, }) {
                                 ready: st.ready,
                                 registry: { ...resolveRegistry(), presets: NPM_REGISTRY_PRESETS },
                             },
+                        });
+                    }
+                    catch (e) {
+                        return json(res, 400, { error: e.message });
+                    }
+                }
+                /* ---------------- 插件依赖（共享 store） ---------------- */
+                /**
+                 * 与上面 `/api/ext/deps/*` 的分工：
+                 *   · `ext`  —— 框架自己那三个包（ws / silk-wasm / ffmpeg），白名单写死在
+                 *                `ext-deps.js`，装到 `data/deps/ext`。
+                 *   · `deps` —— 每个插件自己的 package.json / requirements.txt，走共用 store。
+                 * 混在一条接口里会让「这个包是谁装的、能不能删」说不清，所以分开。
+                 */
+                if (pathname === '/api/deps/overview' && req.method === 'GET') {
+                    const [store, npmC, pipC] = await Promise.all([
+                        dirSize(pnpmStoreDir()),
+                        dirSize(npmCacheDir()),
+                        dirSize(pipCacheDir()),
+                    ]);
+                    let installer = null;
+                    try {
+                        const probed = await detectRuntimes();
+                        installer = probed.installer
+                            ? { kind: probed.installer.kind, label: probed.installer.label }
+                            : null;
+                    }
+                    catch {
+                        /* 探测失败不影响展示，前端显示「未知」 */
+                    }
+                    return json(res, 200, {
+                        ok: true,
+                        dirs: {
+                            root: DIRS.deps,
+                            store: pnpmStoreDir(),
+                            npmCache: npmCacheDir(),
+                            pipCache: pipCacheDir(),
+                        },
+                        sizes: { store, npmCache: npmC, pipCache: pipC },
+                        installer,
+                        strict: globalCfg.plugins?.depsStrict !== false,
+                    });
+                }
+                /**
+                 * 每个插件的依赖状态。
+                 *
+                 * 只列**真的有依赖声明**的插件（有 package.json 或 requirements.txt），
+                 * 零依赖插件在这页只是噪音。
+                 */
+                if (pathname === '/api/deps/plugins' && req.method === 'GET') {
+                    const list = rt?.plugins?.list?.() ?? [];
+                    const rows = [];
+                    for (const p of list) {
+                        const dir = pluginDir(p.id);
+                        const hasNode = fsSync.existsSync(path.join(dir, 'package.json'));
+                        const hasPy = fsSync.existsSync(path.join(dir, 'requirements.txt'));
+                        if (!hasNode && !hasPy)
+                            continue;
+                        const v = await verifyDeps(dir);
+                        rows.push({
+                            id: p.id,
+                            name: p.name ?? p.id,
+                            version: p.version ?? '',
+                            ok: v.ok,
+                            checked: v.checked,
+                            problems: v.problems,
+                            hasNodeModules: fsSync.existsSync(path.join(dir, 'node_modules')),
+                            hasVenv: fsSync.existsSync(path.join(dir, '.venv')),
+                        });
+                    }
+                    return json(res, 200, { ok: true, plugins: rows, pluginsDir: DIRS.plugins });
+                }
+                if (pathname === '/api/deps/check' && req.method === 'POST') {
+                    const body = await readBody(req).catch(() => null);
+                    const ids = body?.id
+                        ? [String(body.id)]
+                        : (rt?.plugins?.list?.() ?? []).map((p) => p.id);
+                    const results = [];
+                    for (const id of ids) {
+                        const dir = pluginDir(id);
+                        if (!fsSync.existsSync(dir))
+                            continue;
+                        results.push({ id, ...(await verifyDeps(dir)) });
+                    }
+                    const bad = results.filter((r) => !r.ok);
+                    // 留档：面板下次打开可以先显示上次结果，不必立刻重算一遍
+                    try {
+                        await fs.mkdir(DIRS.deps, { recursive: true });
+                        await fs.writeFile(depsHealthFile(), JSON.stringify({
+                            at: new Date().toISOString(),
+                            ok: bad.length === 0,
+                            results,
+                        }, null, 2), 'utf8');
+                    }
+                    catch {
+                        /* 写不进 health.json 不影响检查本身 */
+                    }
+                    return json(res, 200, { ok: bad.length === 0, results });
+                }
+                /**
+                 * 重装某个插件的依赖。
+                 *
+                 * 走与加载时完全相同的 `ensurePluginDeps`（同样的 store、同样的
+                 * `--ignore-scripts`），装完立刻再验一次，把「现在到底行不行」
+                 * 直接告诉前端，省得用户点完还要再点一次检查。
+                 */
+                if (pathname === '/api/deps/repair' && req.method === 'POST') {
+                    const body = await readBody(req).catch(() => null);
+                    const id = String(body?.id ?? '').trim();
+                    if (!id)
+                        return json(res, 400, { error: '要指定插件 id' });
+                    const dir = pluginDir(id);
+                    if (!fsSync.existsSync(dir))
+                        return json(res, 404, { error: `插件目录不存在：${id}` });
+                    try {
+                        const r = await ensurePluginDeps({
+                            dir,
+                            manifest: {},
+                            log,
+                            enabled: globalCfg.plugins?.autoInstallDeps !== false,
+                            strict: globalCfg.plugins?.depsStrict !== false,
+                        });
+                        const v = await verifyDeps(dir);
+                        return json(res, 200, {
+                            ok: v.ok,
+                            id,
+                            installed: r.installed,
+                            warnings: r.warnings,
+                            checked: v.checked,
+                            problems: v.problems,
                         });
                     }
                     catch (e) {

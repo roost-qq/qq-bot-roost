@@ -288,7 +288,18 @@ export class PluginManager {
       return;
     }
 
-    const conflicts = this.decl.claim(id, m.provides);
+    const conflicts = this.decl.claim(id, m.provides, {
+      /** 内核命令在插件扫描之前就注册好了，必须算「被占」，否则 decl 与 registry 判据漂移 */
+      isTaken: (n) => Boolean(this.registry?.commands?.has(n.toLowerCase())),
+    });
+    const ren = this.decl.lastRenames;
+    if (ren?.pluginId === id && ren.renames.length) {
+      log.info(
+        `插件 ${id} 的命令重名，已自动改名：${ren.renames
+          .map((r) => `/${r.from}→/${r.to}`)
+          .join('；')}`,
+      );
+    }
     if (!conflicts.length) return;
 
     const label = { commands: '命令', tools: '工具名', hooks: '钩子' };
@@ -418,12 +429,21 @@ export class PluginManager {
      * 踩坑的人不少。这里复用同一套安装逻辑：有 package.json 就装到插件目录，
      * 没有就什么都不做（绝大多数内建插件是零依赖的）。
      */
+    /**
+     * 共享目录先建好再交给插件。
+     *
+     * 外部插件那条路（`subprocess.js`）在 init 之前会自动 mkdir；内建插件
+     * 拿到的 `ctx.sharedDir` 只是个字符串，如果这里不建，插件第一次写入
+     * 就会因为「父目录不存在」失败——两边行为不一致，踩到时很难归因。
+     */
+    await fs.mkdir(this.paths.sharedDataDirFor(id), { recursive: true }).catch(() => { });
     if (await fs.access(path.join(dir, 'package.json')).then(() => true).catch(() => false)) {
       await ensurePluginDeps({
         dir,
         manifest: {},
         log,
         enabled: this.cfg?.plugins?.autoInstallDeps !== false,
+        strict: this.cfg?.plugins?.depsStrict !== false,
       });
     }
 
@@ -495,6 +515,18 @@ export class PluginManager {
     });
 
     await meta.setup(ctx);
+
+    /**
+     * 命令名以 registry 实际注册为准回写声明表：claim 与 setup 之间隔着若干 await，
+     * 外接协议可能在期间 register 进同名命令，导致预检算的名字和注册的名字不同。
+     * 不回写的话面板「资源占用」显示的就不是用户真正能用的命令。
+     */
+    this.decl.resyncCommands(
+      meta.id,
+      [...this.registry.commands.values()]
+        .filter((e) => e.pluginId === meta.id)
+        .map((e) => e.name),
+    );
 
     const menuMissing = !this.registry.hasMenu(meta.id);
     if (menuMissing) {
@@ -570,6 +602,7 @@ export class PluginManager {
       manifest: raw,
       log,
       enabled: this.cfg.plugins?.autoInstallDeps !== false,
+      strict: this.cfg.plugins?.depsStrict !== false,
     });
     for (const w of deps.warnings) log.warn(`插件 ${id}: ${w}`);
     if (deps.installed.length) log.info(`插件 ${id} 已自动安装：${deps.installed.join('、')}`);
@@ -623,6 +656,8 @@ export class PluginManager {
       botId: this.paths.id,
       // 外部插件没有 storage 协议，给它一个专属目录自己存
       dataDir: this.paths.pluginDataDirFor(meta.id),
+      // 跨机器人共享目录：与内建插件的 ctx.sharedDir 同义
+      sharedDir: this.paths.sharedDataDirFor(meta.id),
       // 有 venv 就用 venv 里的解释器，没有就用探测到的系统解释器
       pythonPath: deps.python ?? null,
       goPath: this.goBin,

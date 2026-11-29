@@ -87,7 +87,8 @@ const FFMPEG_PKG = '@ffmpeg-installer/ffmpeg';
 
 /** 装在哪：`data/deps/ext/`。两条出口共用，跟着数据走，升级不丢，也不污染仓库 */
 export function depsDir() {
-  return path.join(DIRS.data, 'deps', 'ext');
+  // 用 paths.js 的统一定义：依赖层总根在 `data/deps`，这里只是它的 `ext` 子目录
+  return path.join(DIRS.deps, 'ext');
 }
 
 /**

@@ -191,6 +191,18 @@ export const GLOBAL_DEFAULTS = {
     plugins: {
       autoInstallDeps: true,
       /**
+       * 严格依赖解析，默认开。
+       *
+       * 开启时 pnpm 用默认的 isolated 布局：插件只能 require 自己在
+       * package.json 里声明过的包。关掉则加回 `node-linker=hoisted`，
+       * 回到「扁平解压、能蹭到传递依赖」的旧行为。
+       *
+       * 为什么要这个开关：isolated 会暴露那些依赖了「幽灵依赖」的插件——
+       * 它们在 hoisted 下一直能跑，切过来会加载失败。这不是 bug 修复，
+       * 是语义修正，所以留一条能立刻退回去的路。
+       */
+      depsStrict: true,
+      /**
        * 插件市场安装 / 更新时校验目录内容哈希，默认开。
        * 关掉等于放弃供应链完整性校验（只靠 https 和索引本身），市场页会明确提示风险；
        * 只在索引与框架算法版本错位的过渡期临时用，修好后请打开。

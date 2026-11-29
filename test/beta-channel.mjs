@@ -116,6 +116,46 @@ test('GitHub beta 分支结果带 giteeRef=beta，供下载回退用', async () 
   assert.equal(r.hasUpdate, true);
 });
 
+test('GitHub beta 按分支 HEAD 的 SHA 锁定整包，不打不存在的 tag', async () => {
+  const sha = '70e72c5027e3aafbcdea3d73bdc5b488fab8cb32';
+  const r = await checkBeta('1.2.1', {
+    mirrorId: 'auto',
+    fetchText: fakeFetch({
+      'raw.githubusercontent.com/': JSON.stringify({ version: '1.2.3-beta.2' }),
+      'api.github.com/repos/': JSON.stringify({ sha }),
+    }),
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.latest, '1.2.3-beta.2');
+  assert.equal(r.tarball, `https://github.com/roost-qq/qq-bot-roost/archive/${sha}.tar.gz`);
+  assert.doesNotMatch(r.tarball, /refs\/tags/, 'beta 不建 tag，整包地址不能指向 tag');
+});
+
+test('GitHub beta 取不到 SHA 时退回分支地址，仍能更新', async () => {
+  const r = await checkBeta('1.2.1', {
+    mirrorId: 'auto',
+    // api.github.com 未 stub → 404 → 降级；raw 正常
+    fetchText: fakeFetch({
+      'raw.githubusercontent.com/': JSON.stringify({ version: '1.2.3-beta.2' }),
+    }),
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.tarball, 'https://github.com/roost-qq/qq-bot-roost/archive/refs/heads/beta.tar.gz');
+  assert.doesNotMatch(r.tarball, /refs\/tags/);
+});
+
+test('Gitee beta 不依赖 tarball（按分支拉树），整包地址保持 tag 形态无碍', async () => {
+  const r = await checkBeta('1.2.1', {
+    mirrorId: 'gitee',
+    fetchText: fakeFetch({
+      'raw/beta/package.json': JSON.stringify({ version: '1.2.3-beta.2' }),
+    }),
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.giteeRef, 'beta');
+  assert.match(r.tarball, /refs\/tags\/v1\.2\.3-beta\.2\.tar\.gz$/);
+});
+
 test('自动模式连不上 GitHub 时回退 Gitee beta 分支', async () => {
   const r = await checkBeta('1.2.1', {
     mirrorId: 'auto',
