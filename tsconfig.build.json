@@ -1,0 +1,21 @@
+{
+  "//": "阶段 3（源码分离）：ts-src/*.ts 编译到同名 src/*.js。源码入库但不发布，产物入库且发布。build-ts.mjs 自建临时 tsconfig，本文件供 IDE 与人工核对使用。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": "ts-src",
+    "outDir": "src",
+    "allowJs": false,
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "skipLibCheck": true,
+    "lib": ["ES2022"],
+    "noEmitOnError": false
+  },
+  "include": [
+    "ts-src/**/*.ts"
+  ],
+  "exclude": []
+}

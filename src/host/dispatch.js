@@ -27,10 +27,8 @@
  * 启动早期收到发送请求时只能直发，但**必须打日志**——静默绕过会让额度账本
  * 变成半真，比不支持更糟。
  */
-
 /** 账本里这条消息的归属。固定值，不接受协议参数覆盖（避免伪造发送方） */
 export const HOST_PLUGIN = 'host';
-
 /**
  * 协议认可的会话类型。
  *
@@ -40,9 +38,8 @@ export const HOST_PLUGIN = 'host';
  */
 export const CHAT_KINDS = Object.freeze(['group', 'c2c', 'guild', 'dm']);
 export function isChatKind(k) {
-  return CHAT_KINDS.includes(k);
+    return CHAT_KINDS.includes(k);
 }
-
 /**
  * 被动回复窗口判断只看 `receivedAt`（outbound.js 里 `age = receivedAt ? ... : 0`）。
  *
@@ -55,19 +52,22 @@ export function isChatKind(k) {
  * @returns {number} 毫秒时间戳；拿不到返回 0（交给 outbound 按「不判断」处理）
  */
 export function receivedAtOf(R, p) {
-  const direct = Number(p?.receivedAt) || 0;
-  if (direct > 0) return direct;
-  const eid = String(p?.eventId ?? '').trim();
-  if (!eid) return 0;
-  try {
-    const row = R?.ledger?.get?.(eid);
-    if (row?.at) return Number(row.at);
-  } catch {
-    /* 账本没开 / 查不到：当成不知道，别因为反查失败拦住发送 */
-  }
-  return 0;
+    const direct = Number(p?.receivedAt) || 0;
+    if (direct > 0)
+        return direct;
+    const eid = String(p?.eventId ?? '').trim();
+    if (!eid)
+        return 0;
+    try {
+        const row = R?.ledger?.get?.(eid);
+        if (row?.at)
+            return Number(row.at);
+    }
+    catch {
+        /* 账本没开 / 查不到：当成不知道，别因为反查失败拦住发送 */
+    }
+    return 0;
 }
-
 /**
  * 发一条消息（文本或富媒体），统一走 outbound。
  *
@@ -82,65 +82,56 @@ export function receivedAtOf(R, p) {
  * @param {number} [p.fileType]   1 图 / 2 视频 / 3 语音 / 4 文件，只用于账本占位
  * @returns {Promise<{id:string, pending:boolean, requestId:string, reused:boolean, raw:any}>}
  */
-export async function sendOut({
-  R,
-  log = () => {},
-  kind,
-  chatId,
-  payload,
-  receivedAt = 0,
-  requestId = '',
-  fileType = null,
-}) {
-  if (!isChatKind(kind)) throw new Error(`不支持的会话类型: ${kind}`);
-  const k = kind;
-  const target = String(chatId ?? '');
-  const body = payload && typeof payload === 'object' ? payload : {};
-  const rid = String(requestId ?? '').trim();
-
-  const ob = R?.outbound;
-  if (ob && typeof ob.send === 'function') {
-    const r = await ob.send({
-      kind: k,
-      target,
-      /** 限速 / 额度都是按 `kind:chatId` 记账的，和框架其他地方保持同一口径 */
-      chatKey: `${k}:${target}`,
-      payload: body,
-      ...(receivedAt ? { receivedAt: Number(receivedAt) } : {}),
-      ...(rid ? { requestId: rid } : {}),
-      ...(fileType != null ? { fileType: Number(fileType) } : {}),
-      plugin: HOST_PLUGIN,
-      /**
-       * 来源标记（账本 v4）：自有宿主协议发起的，和 OneBot / 框架插件区分开。
-       * `plugin='host'` 只说明「署名是宿主」，`source` 才是「从哪个口子出去的」。
-       */
-      source: 'host',
-    });
+export async function sendOut({ R, log = (() => { }), kind, chatId, payload, receivedAt = 0, requestId = '', fileType = null, }) {
+    if (!isChatKind(kind))
+        throw new Error(`不支持的会话类型: ${kind}`);
+    const k = kind;
+    const target = String(chatId ?? '');
+    const body = payload && typeof payload === 'object' ? payload : {};
+    const rid = String(requestId ?? '').trim();
+    const ob = R?.outbound;
+    if (ob && typeof ob.send === 'function') {
+        const r = await ob.send({
+            kind: k,
+            target,
+            /** 限速 / 额度都是按 `kind:chatId` 记账的，和框架其他地方保持同一口径 */
+            chatKey: `${k}:${target}`,
+            payload: body,
+            ...(receivedAt ? { receivedAt: Number(receivedAt) } : {}),
+            ...(rid ? { requestId: rid } : {}),
+            ...(fileType != null ? { fileType: Number(fileType) } : {}),
+            plugin: HOST_PLUGIN,
+            /**
+             * 来源标记（账本 v4）：自有宿主协议发起的，和 OneBot / 框架插件区分开。
+             * `plugin='host'` 只说明「署名是宿主」，`source` 才是「从哪个口子出去的」。
+             */
+            source: 'host',
+        });
+        return {
+            id: String(r?.id ?? ''),
+            pending: Boolean(r?.pending),
+            requestId: String(r?.requestId ?? rid ?? ''),
+            reused: Boolean(r?.reused),
+            raw: r?.raw ?? r ?? null,
+        };
+    }
+    /**
+     * 兜底直发。只在机器人启动早期（outbound 还没 new 出来）走到，
+     * 打日志是因为这条路径**不参与限速和额度**，事后排查要看得到。
+     */
+    log(`外接协议：outbound 未就绪，这条消息直连官方接口（不限速、不记额度、不进投递账本）`);
+    const api = R?.api;
+    if (!api)
+        throw new Error('官方接口未就绪');
+    const r = k === 'group' ? await api.sendGroup(target, body)
+        : k === 'c2c' ? await api.sendC2C(target, body)
+            : k === 'guild' ? await api.sendChannelMessage(target, body)
+                : await api.sendDmMessage(target, body);
     return {
-      id: String(r?.id ?? ''),
-      pending: Boolean(r?.pending),
-      requestId: String(r?.requestId ?? rid ?? ''),
-      reused: Boolean(r?.reused),
-      raw: r?.raw ?? r ?? null,
+        id: String(r?.id ?? r?.msgId ?? ''),
+        pending: Number(r?.code) === 304023,
+        requestId: rid,
+        reused: false,
+        raw: r ?? null,
     };
-  }
-
-  /**
-   * 兜底直发。只在机器人启动早期（outbound 还没 new 出来）走到，
-   * 打日志是因为这条路径**不参与限速和额度**，事后排查要看得到。
-   */
-  log(`外接协议：outbound 未就绪，这条消息直连官方接口（不限速、不记额度、不进投递账本）`);
-  const api = R?.api;
-  if (!api) throw new Error('官方接口未就绪');
-  const r = k === 'group' ? await api.sendGroup(target, body)
-    : k === 'c2c' ? await api.sendC2C(target, body)
-      : k === 'guild' ? await api.sendChannelMessage(target, body)
-        : await api.sendDmMessage(target, body);
-  return {
-    id: String(r?.id ?? r?.msgId ?? ''),
-    pending: Number(r?.code) === 304023,
-    requestId: rid,
-    reused: false,
-    raw: r ?? null,
-  };
 }

@@ -28,12 +28,9 @@
 import { TokenManager } from './token.js';
 import { QQApi } from './api.js';
 import { runDoctor, summarize } from './doctor.js';
-
 /** 看的是常驻进程运行态，一次性体检里没有意义 */
 const RUNTIME_ONLY = new Set(['connection', 'traffic']);
-
 const MARK = { ok: '✔', warn: '!', error: '✘' };
-
 /**
  * 造一个「只够体检用」的 api：有 token 管理器和 getGateway，没有 outbound、
  * 没有 seqMap、不碰任何全局状态。**不经过 `BotRuntime.init()`**——那一步会
@@ -42,33 +39,33 @@ const MARK = { ok: '✔', warn: '!', error: '✘' };
  * @param {object} cfg 机器人配置
  */
 export function defaultApiOf(cfg) {
-  const tokens = new TokenManager(cfg);
-  return { tokens, api: new QQApi({ tokenManager: tokens, baseUrl: cfg.baseUrl }) };
+    const tokens = new TokenManager(cfg);
+    return { tokens, api: new QQApi({ tokenManager: tokens, baseUrl: cfg.baseUrl }) };
 }
-
 /**
  * 真探一次网关地址。
  * @param {object} api
  */
 async function probeGateway(api) {
-  if (!api?.getGateway) {
-    return { id: 'gateway', level: 'warn', title: '网关未校验', detail: 'API 实例没建起来，跳过这一项' };
-  }
-  try {
-    const gw = await api.getGateway();
-    if (!gw?.url) throw new Error('网关接口未返回 url');
-    return { id: 'gateway', level: 'ok', title: '网关可达', detail: String(gw.url) };
-  } catch (e) {
-    return {
-      id: 'gateway',
-      level: 'error',
-      title: '网关不可达',
-      detail: e.message,
-      fix: '检查 AppID / AppSecret、机器人是否已上线、网络或代理设置（面板「设置 → 网络」）。',
-    };
-  }
+    if (!api?.getGateway) {
+        return { id: 'gateway', level: 'warn', title: '网关未校验', detail: 'API 实例没建起来，跳过这一项' };
+    }
+    try {
+        const gw = await api.getGateway();
+        if (!gw?.url)
+            throw new Error('网关接口未返回 url');
+        return { id: 'gateway', level: 'ok', title: '网关可达', detail: String(gw.url) };
+    }
+    catch (e) {
+        return {
+            id: 'gateway',
+            level: 'error',
+            title: '网关不可达',
+            detail: e.message,
+            fix: '检查 AppID / AppSecret、机器人是否已上线、网络或代理设置（面板「设置 → 网络」）。',
+        };
+    }
 }
-
 /**
  * 跑一遍 CLI 体检。
  *
@@ -81,61 +78,50 @@ async function probeGateway(api) {
  * @param {(cfg:object)=>{tokens:object, api:object}} [p.makeApi] 测试注入
  * @returns {Promise<number>} 进程退出码：0 无 error，1 有 error
  */
-export async function runCheckMode({
-  bots,
-  globalCfg,
-  mock = false,
-  print = (line) => console.log(line),
-  probe = true,
-  makeApi = defaultApiOf,
-}) {
-  if (!Array.isArray(bots) || !bots.length) {
-    print('没有可体检的机器人：检查 config/bots/*.json 里的 enabled');
-    return 1;
-  }
-
-  let code = 0;
-  for (const b of bots) {
-    const cfg = b?.cfg ?? b ?? {};
-    const id = String(cfg.id ?? b?.id ?? 'main');
-    const isMock = Boolean(b?.mock ?? mock);
-    print(`\n—— 体检：${id}${cfg.name && cfg.name !== id ? `（${cfg.name}）` : ''} ——`);
-
-    let made = null;
-    try {
-      made = makeApi(cfg);
-    } catch (e) {
-      print(`  ${MARK.error} 无法初始化接口客户端：${e.message}`);
-      code = 1;
-      continue;
+export async function runCheckMode({ bots, globalCfg, mock = false, print = (line) => console.log(line), probe = true, makeApi = defaultApiOf, }) {
+    if (!Array.isArray(bots) || !bots.length) {
+        print('没有可体检的机器人：检查 config/bots/*.json 里的 enabled');
+        return 1;
     }
-
-    /** doctor 只读这个壳子里的 `api.tokens` / `mock` / `state`，不需要真运行时 */
-    const rt = { id, cfg, state: 'check', mock: isMock, api: made };
-
-    let list;
-    try {
-      list = (await runDoctor({ cfg, globalCfg, rt, mock: isMock })).filter((x) => !RUNTIME_ONLY.has(x.id));
-    } catch (e) {
-      print(`  ${MARK.error} 体检本身出错：${e.message}`);
-      code = 1;
-      continue;
+    let code = 0;
+    for (const b of bots) {
+        const cfg = b?.cfg ?? b ?? {};
+        const id = String(cfg.id ?? b?.id ?? 'main');
+        const isMock = Boolean(b?.mock ?? mock);
+        print(`\n—— 体检：${id}${cfg.name && cfg.name !== id ? `（${cfg.name}）` : ''} ——`);
+        let made = null;
+        try {
+            made = makeApi(cfg);
+        }
+        catch (e) {
+            print(`  ${MARK.error} 无法初始化接口客户端：${e.message}`);
+            code = 1;
+            continue;
+        }
+        /** doctor 只读这个壳子里的 `api.tokens` / `mock` / `state`，不需要真运行时 */
+        const rt = { id, cfg, state: 'check', mock: isMock, api: made };
+        let list;
+        try {
+            list = (await runDoctor({ cfg, globalCfg, rt, mock: isMock })).filter((x) => !RUNTIME_ONLY.has(x.id));
+        }
+        catch (e) {
+            print(`  ${MARK.error} 体检本身出错：${e.message}`);
+            code = 1;
+            continue;
+        }
+        if (probe && !isMock)
+            list.push(await probeGateway(made?.api));
+        for (const it of list) {
+            print(`  ${MARK[it.level] ?? '·'} ${it.title}：${it.detail}`);
+            if (it.fix)
+                print(`      → ${it.fix}`);
+        }
+        if (list.some((x) => x.level === 'error'))
+            code = 1;
+        print(`  小结：${summarize(list)}`);
     }
-
-    if (probe && !isMock) list.push(await probeGateway(made?.api));
-
-    for (const it of list) {
-      print(`  ${MARK[it.level] ?? '·'} ${it.title}：${it.detail}`);
-      if (it.fix) print(`      → ${it.fix}`);
-    }
-    if (list.some((x) => x.level === 'error')) code = 1;
-    print(`  小结：${summarize(list)}`);
-  }
-
-  print(
-    code
-      ? '\n体检未通过：按上面的提示改完再跑一次（本次没有启动任何机器人）'
-      : '\n体检通过（本次没有启动任何机器人、没有连 WebSocket）',
-  );
-  return code;
+    print(code
+        ? '\n体检未通过：按上面的提示改完再跑一次（本次没有启动任何机器人）'
+        : '\n体检通过（本次没有启动任何机器人、没有连 WebSocket）');
+    return code;
 }

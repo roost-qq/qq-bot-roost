@@ -109,17 +109,20 @@ test('匹配不区分大小写', () => {
 
 test('linux 分支同时读 comm / cmdline / exe 并交给纯函数', () => {
   const src = fs.readFileSync(SRC, 'utf8');
-  const linuxBranch = src.slice(
-    src.indexOf("if (process.platform === 'linux')"),
-    src.indexOf("execFileSync('ps', ['-p', String(pid), '-o', 'comm=']"),
-  );
+  // TS 迁移后产物由 esbuild 生成：引号统一成双引号、局部变量可能改名
+  // （comm → comm2，因为同一函数后面还有一个 comm）。选择器和断言都要兼容两种写法。
+  const start = src.search(/if \(process\.platform === ['"]linux['"]\)/);
+  // 边界用 `const comm = execFileSync(`（circa 老写法那一行），两种引号下都一样。
+  const end = src.indexOf('const comm = execFileSync(', start);
+  const linuxBranch = src.slice(start, end);
   assert.ok(linuxBranch.length > 0, '没找到 linux 分支——选择器过期了，改测试');
   // 正则带上调用形式，避免被注释里的裸词满足
   assert.match(linuxBranch, /readFileSync\(`\/proc\/\$\{pid\}\/comm`/);
   assert.match(linuxBranch, /readFileSync\(`\/proc\/\$\{pid\}\/cmdline`/);
   assert.match(linuxBranch, /readlinkSync\(`\/proc\/\$\{pid\}\/exe`/);
-  // 三项都要真的传进去，不能只传 comm
-  assert.match(linuxBranch, /looksLikeNodeProc\(\{\s*comm,\s*cmdline,\s*exe\s*\}\)/);
+  // 三项都要真的传进去，不能只传 comm。comm 的局部变量名无关紧要，
+  // 但对象键必须是 comm / cmdline / exe 三个。
+  assert.match(linuxBranch, /looksLikeNodeProc\(\{\s*comm(?::\s*\w+)?,\s*cmdline,\s*exe\s*\}\)/);
   // 老的「只看 comm」写法不能再回来
   assert.doesNotMatch(linuxBranch, /return comm \? \/node\/i\.test\(comm\) : true/);
 });

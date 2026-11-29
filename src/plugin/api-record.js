@@ -28,7 +28,6 @@
  * · `sendMedia` 内部调 `this.sendGroup`，因为 `this` 是原对象，**不会**被本
  *   代理二次拦截——所以它只记一笔，不会双记。
  */
-
 /**
  * 哪几个方法算「真的发出去了」。
  *
@@ -38,26 +37,25 @@
  * 冒出十几行同一个回复。
  */
 const SEND_CALLS = {
-  sendGroup: { kind: () => 'group', target: 0, payload: 1 },
-  sendC2C: { kind: () => 'c2c', target: 0, payload: 1 },
-  sendMedia: {
-    kind: (args) => (String(args[0] ?? '') === 'group' ? 'group' : 'c2c'),
-    target: 1,
-    payload: 2,
-  },
-  sendStreamMessage: {
-    kind: () => 'c2c',
-    target: 0,
-    payload: 1,
-    finalOnly: true,
-    /**
-     * 流式报文字段是 `contentRaw`，和普通发送的 `content` 不同名；
-     * 不转一下，账本摘要会是一条空行。`digestTextOf` 只认 `content`/`text`。
-     */
-    digestOf: (args) => ({ content: String(args[1]?.contentRaw ?? '') }),
-  },
+    sendGroup: { kind: () => 'group', target: 0, payload: 1 },
+    sendC2C: { kind: () => 'c2c', target: 0, payload: 1 },
+    sendMedia: {
+        kind: (args) => (String(args[0] ?? '') === 'group' ? 'group' : 'c2c'),
+        target: 1,
+        payload: 2,
+    },
+    sendStreamMessage: {
+        kind: () => 'c2c',
+        target: 0,
+        payload: 1,
+        finalOnly: true,
+        /**
+         * 流式报文字段是 `contentRaw`，和普通发送的 `content` 不同名；
+         * 不转一下，账本摘要会是一条空行。`digestTextOf` 只认 `content`/`text`。
+         */
+        digestOf: (args) => ({ content: String(args[1]?.contentRaw ?? '') }),
+    },
 };
-
 /**
  * @param {object} api          QQApi 实例（原对象，不会被修改）
  * @param {object} opts
@@ -67,65 +65,65 @@ const SEND_CALLS = {
  * @returns {object} 代理；`api` 不是对象时原样返回
  */
 export function wrapApiForLedger(api, { outbound = null, plugin = '', log = null } = {}) {
-  if (!api || typeof api !== 'object') return api;
-
-  /** 同一个原函数只造一次包装：`ctx.api.f === ctx.api.f` 要成立 */
-  const plain = new Map();
-  const recording = new Map();
-
-  function note(spec, args, r) {
-    try {
-      if (!outbound?.recordDirect) return;
-      const payload = args[spec.payload];
-      const p = payload && typeof payload === 'object' ? payload : {};
-      /** 流式只在结束片（state=10）记一笔 */
-      if (spec.finalOnly && Number(p.state) !== 10) return;
-      outbound.recordDirect({
-        kind: spec.kind(args),
-        target: String(args[spec.target] ?? ''),
-        payload: spec.digestOf ? spec.digestOf(args) : p,
-        plugin,
-        /** 插件直连 api 的发送也走账本：来源标 `plugin`（谁发的看 `plugin` 列） */
-        source: 'plugin',
-        /**
-         * 用 `||` 不用 `??`：服务端可能给 `id: ''`，而空 id 会让账本的
-         * 去重退化成「同毫秒 + 同摘要」——连发几张图时会被 `INSERT OR IGNORE`
-         * 静默吞掉几行（复核实测：同毫秒 3 张图只剩 1 行）。
-         * `file_uuid` 是上传接口的返回，`sendMedia` 在部分宿主上只回它。
-         */
-        id: String(r?.id || r?.stream_msg_id || r?.file_uuid || ''),
-      });
-    } catch (e) {
-      log?.warn?.(`出站没记进账本（不影响发送）：${e?.message ?? e}`);
-    }
-  }
-
-  return new Proxy(api, {
-    get(target, prop) {
-      const raw = Reflect.get(target, prop, target);
-      /** `constructor` 是类本身，绑上去会让 `new ctx.api.constructor()` 失效 */
-      if (typeof raw !== 'function' || prop === 'constructor') return raw;
-
-      const spec = Object.hasOwn(SEND_CALLS, prop) ? SEND_CALLS[prop] : null;
-      if (!spec) {
-        let f = plain.get(raw);
-        if (!f) {
-          f = raw.bind(target);
-          plain.set(raw, f);
+    if (!api || typeof api !== 'object')
+        return api;
+    /** 同一个原函数只造一次包装：`ctx.api.f === ctx.api.f` 要成立 */
+    const plain = new Map();
+    const recording = new Map();
+    function note(spec, args, r) {
+        try {
+            if (!outbound?.recordDirect)
+                return;
+            const payload = args[spec.payload];
+            const p = payload && typeof payload === 'object' ? payload : {};
+            /** 流式只在结束片（state=10）记一笔 */
+            if (spec.finalOnly && Number(p.state) !== 10)
+                return;
+            outbound.recordDirect({
+                kind: spec.kind(args),
+                target: String(args[spec.target] ?? ''),
+                payload: spec.digestOf ? spec.digestOf(args) : p,
+                plugin,
+                /** 插件直连 api 的发送也走账本：来源标 `plugin`（谁发的看 `plugin` 列） */
+                source: 'plugin',
+                /**
+                 * 用 `||` 不用 `??`：服务端可能给 `id: ''`，而空 id 会让账本的
+                 * 去重退化成「同毫秒 + 同摘要」——连发几张图时会被 `INSERT OR IGNORE`
+                 * 静默吞掉几行（复核实测：同毫秒 3 张图只剩 1 行）。
+                 * `file_uuid` 是上传接口的返回，`sendMedia` 在部分宿主上只回它。
+                 */
+                id: String(r?.id || r?.stream_msg_id || r?.file_uuid || ''),
+            });
         }
-        return f;
-      }
-
-      let f = recording.get(raw);
-      if (!f) {
-        f = async (...args) => {
-          const r = await raw.apply(target, args);
-          note(spec, args, r);
-          return r;
-        };
-        recording.set(raw, f);
-      }
-      return f;
-    },
-  });
+        catch (e) {
+            log?.warn?.(`出站没记进账本（不影响发送）：${e?.message ?? e}`);
+        }
+    }
+    return new Proxy(api, {
+        get(target, prop) {
+            const raw = Reflect.get(target, prop, target);
+            /** `constructor` 是类本身，绑上去会让 `new ctx.api.constructor()` 失效 */
+            if (typeof raw !== 'function' || prop === 'constructor')
+                return raw;
+            const spec = Object.hasOwn(SEND_CALLS, prop) ? SEND_CALLS[prop] : null;
+            if (!spec) {
+                let f = plain.get(raw);
+                if (!f) {
+                    f = raw.bind(target);
+                    plain.set(raw, f);
+                }
+                return f;
+            }
+            let f = recording.get(raw);
+            if (!f) {
+                f = async (...args) => {
+                    const r = await raw.apply(target, args);
+                    note(spec, args, r);
+                    return r;
+                };
+                recording.set(raw, f);
+            }
+            return f;
+        },
+    });
 }

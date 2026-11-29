@@ -9,14 +9,12 @@
  */
 export const GH_OWNER = 'roost-qq';
 export const GITEE_OWNER = 'tdcq9594';
-
 export const FW_REPO = `${GH_OWNER}/qq-bot-roost`;
 export const MARKET_REPO = `${GH_OWNER}/qq-bot-roost-plugins`;
-
 /** GitHub slug（owner/name）→ Gitee 同名仓库的 slug */
 export function giteeRepoOf(repo) {
-  const slug = String(repo ?? '');
-  return slug.startsWith(`${GH_OWNER}/`)
-    ? `${GITEE_OWNER}/${slug.slice(GH_OWNER.length + 1)}`
-    : slug;
+    const slug = String(repo ?? '');
+    return slug.startsWith(`${GH_OWNER}/`)
+        ? `${GITEE_OWNER}/${slug.slice(GH_OWNER.length + 1)}`
+        : slug;
 }

@@ -48,23 +48,36 @@ function stripComments(src) {
     .replace(/(^|[^:])\/\/.*$/gm, '$1');
 }
 
-/** 截出一个分支的函数体：从匹配的 if 到下一个同级 if 之前 */
+/**
+ * 截出一个分支的函数体：从匹配的 if 到下一个 `if (pathname ===` 之前。
+ *
+ * 原实现用固定缩进 `\n        if (` 做边界；TS 迁移后 tsc 把嵌套层级缩进
+ * 从 2 空格拉到 4 空格，这个分隔符失配，会把 PUT 等后续分支一起截进来，
+ * 把里面的 `token: issuedToken` 误判成 GET 分支回显明文。改用路径判断式
+ * 本身做边界，与缩进无关。
+ */
 function branch(src, marker) {
   const start = src.indexOf(marker);
   assert.notEqual(start, -1, `找不到分支 ${marker}`);
-  const next = src.indexOf('\n        if (', start + marker.length);
+  const next = src.indexOf('if (pathname ===', start + marker.length);
   const body = src.slice(start, next === -1 ? src.length : next);
   // 防止截错位置导致断言空跑（恒真）：必须确实截到了带响应的那段
   assert.match(body, /json\(res, 200/, `截出的 ${marker} 片段不含响应，截取逻辑可能失效了`);
   return body;
 }
 
-/** 截出一个类方法体（到下一个同级方法之前） */
+/**
+ * 截出一个类方法体（到下一个同级方法之前）。
+ * 同样不依赖缩进：tsc 产物的方法缩进会变，用 `snapshot() {` / `capability() {`
+ * 这类同级方法签名做边界更稳。
+ */
 function methodBody(src, name) {
   const start = src.indexOf(`${name}() {`);
   assert.notEqual(start, -1, `找不到方法 ${name}()`);
   const rest = src.slice(start);
-  const end = rest.indexOf('\n  }\n');
+  const candidates = ['snapshot() {', 'capability() {']
+    .map(sig => rest.indexOf(sig, 1)).filter(i => i > 0);
+  const end = candidates.length ? Math.min(...candidates) : rest.indexOf('\n}\n');
   return rest.slice(0, end === -1 ? 500 : end);
 }
 

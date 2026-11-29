@@ -29,43 +29,34 @@ import path from 'node:path';
 import { createLogger } from './logger.js';
 import { netFetch } from './proxy.js';
 import { giteeRepoOf } from './repo.js';
-
 export { giteeRepoOf };
-
 const log = createLogger('gitee');
-
 const API = 'https://gitee.com/api/v5';
 const UA = 'qq-bot-roost';
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 /** 同时最多几个文件在飞。gitee raw 虽快，也别一下打满 */
 const CONCURRENCY = 4;
-
 /** 单文件重试：gitee 的 CDN 在突发流量下会返 451/429（实测连拉 86 个文件时中过招），
  *  退避后重试基本都能过。404 不重试——文件真的没有，重试没意义 */
 const FILE_RETRIES = 3;
 const RETRYABLE = new Set([408, 425, 429, 451, 500, 502, 503, 504]);
-
 function isRetryable(res, err) {
-  if (err) return true; // 网络层错误
-  return RETRYABLE.has(res?.status);
+    if (err)
+        return true; // 网络层错误
+    return RETRYABLE.has(res?.status);
 }
-
 /** raw 地址：`https://gitee.com/{repo}/raw/{ref}/{path}` */
 export function giteeRawUrl(repo, ref, filePath) {
-  const p = String(filePath ?? '')
-    .split('/')
-    .map((s) => encodeURIComponent(s))
-    .join('/');
-  return `https://gitee.com/${giteeRepoOf(repo)}/raw/${encodeURIComponent(ref)}/${p}`;
+    const p = String(filePath ?? '')
+        .split('/')
+        .map((s) => encodeURIComponent(s))
+        .join('/');
+    return `https://gitee.com/${giteeRepoOf(repo)}/raw/${encodeURIComponent(ref)}/${p}`;
 }
-
 /** blob 地址：`https://gitee.com/api/v5/repos/{repo}/git/blobs/{sha}` */
 export function giteeBlobUrl(repo, sha) {
-  return `${API}/repos/${giteeRepoOf(repo)}/git/blobs/${encodeURIComponent(sha)}`;
+    return `${API}/repos/${giteeRepoOf(repo)}/git/blobs/${encodeURIComponent(sha)}`;
 }
-
 /**
  * 用 git blob 接口取单个文件内容，绕开被内容审查挡住的 raw CDN。
  *
@@ -83,22 +74,25 @@ export function giteeBlobUrl(repo, sha) {
  * @returns {Promise<Buffer>} 文件原始字节
  */
 async function fetchBlob(repo, sha, token = '', timeoutMs = 120000) {
-  const q = new URLSearchParams();
-  if (token) q.set('access_token', token);
-  const url = `${giteeBlobUrl(repo, sha)}?${q}`;
-  const res = await netFetch(url, {
-    headers: { 'User-Agent': UA, accept: 'application/json' },
-    signal: AbortSignal.timeout(Math.min(timeoutMs, 30000)),
-  });
-  if (!res.ok) throw new Error(`blob HTTP ${res.status}`);
-  const data = await res.json().catch(() => null);
-  const content = data?.content;
-  if (typeof content !== 'string' || !content) throw new Error('blob 接口没返回内容');
-  const buf = Buffer.from(content, data?.encoding === 'base64' ? 'base64' : 'utf8');
-  if (!buf.length) throw new Error('blob 内容是空的');
-  return buf;
+    const q = new URLSearchParams();
+    if (token)
+        q.set('access_token', token);
+    const url = `${giteeBlobUrl(repo, sha)}?${q}`;
+    const res = await netFetch(url, {
+        headers: { 'User-Agent': UA, accept: 'application/json' },
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 30000)),
+    });
+    if (!res.ok)
+        throw new Error(`blob HTTP ${res.status}`);
+    const data = (await res.json().catch(() => null));
+    const content = data?.content;
+    if (typeof content !== 'string' || !content)
+        throw new Error('blob 接口没返回内容');
+    const buf = Buffer.from(content, data?.encoding === 'base64' ? 'base64' : 'utf8');
+    if (!buf.length)
+        throw new Error('blob 内容是空的');
+    return buf;
 }
-
 /**
  * 把仓库某个 ref 的内容拉到本地目录。
  *
@@ -120,149 +114,148 @@ async function fetchBlob(repo, sha, token = '', timeoutMs = 120000) {
  *
  * @returns {Promise<{files:number, skipped:number, failed:Array<{path:string,error:string}>}>}
  */
-export async function fetchGiteeTree({
-  repo,
-  ref,
-  destDir,
-  token = '',
-  only = null,
-  timeoutMs = 120000,
-  onProgress,
-  allowPartial = false,
-}) {
-  if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`Gitee 仓库名不合法：${repo}`);
-  if (!ref) throw new Error('Gitee 下载缺少分支/tag');
-
-  // 1) 列清单（整个下载只用这一次 API）
-  const q = new URLSearchParams({ recursive: '1' });
-  if (token) q.set('access_token', token);
-  const apiUrl = `${API}/repos/${giteeRepoOf(repo)}/git/trees/${encodeURIComponent(ref)}?${q}`;
-  let tree;
-  try {
-    const res = await netFetch(apiUrl, {
-      headers: { 'User-Agent': UA, accept: 'application/json' },
-      signal: AbortSignal.timeout(Math.min(timeoutMs, 30000)),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    tree = await res.json();
-  } catch (e) {
-    throw new Error(`拉取 Gitee 文件清单失败（${repo}@${ref}）：${e.message}`);
-  }
-  if (!Array.isArray(tree?.tree) || !tree.tree.length) {
-    throw new Error(`Gitee 上 ${repo}@${ref} 没有文件（仓库是空的？）`);
-  }
-  if (tree.truncated) {
-    // 我们的仓库远没到GitHub 的 10 万条目上限，真出现了说明 ref 指错了东西
-    log.warn(`Gitee trees 被截断（${repo}@${ref}），结果可能不完整`);
-  }
-
-  // 2) 过滤：只要普通文件；only 给了就按前缀收窄
-  const prefixes = Array.isArray(only) && only.length ? only : null;
-  const files = tree.tree.filter((e) => {
-    if (e?.type !== 'blob' || !e.path) return false;
-    if (!prefixes) return true;
-    return prefixes.some((p) => e.path === p || e.path.startsWith(p));
-  });
-  if (!files.length) {
-    throw new Error(`Gitee 上 ${repo}@${ref} 找不到要拉的文件${prefixes ? `（范围 ${prefixes.join(', ')}）` : ''}`);
-  }
-
-  // 3) 并发拉 raw，写盘
-  await fs.mkdir(destDir, { recursive: true });
-  let done = 0;
-  let failed = 0;
-  const failedList = [];
-  let cursor = 0;
-
-  async function worker() {
-    for (;;) {
-      const i = cursor++;
-      if (i >= files.length) return;
-      const f = files[i];
-      const dest = path.resolve(path.join(destDir, f.path));
-      // 防路径穿越：清单来自服务端，仍按不可信处理
-      const base = path.resolve(destDir);
-      if (dest !== base && !dest.startsWith(base + path.sep)) {
-        log.warn(`跳过越界路径：${f.path}`);
-        continue;
-      }
-      try {
-        let res = null;
-        let lastErr = null;
-        for (let attempt = 1; attempt <= FILE_RETRIES; attempt++) {
-          try {
-            res = await netFetch(giteeRawUrl(repo, ref, f.path), {
-              headers: { 'User-Agent': UA },
-              signal: AbortSignal.timeout(timeoutMs),
-            });
-            if (res.ok) break;
-            /**
-             * 451 = Unavailable For Legal Reasons。Gitee 会对个别文件返回它
-             * （内容审查），而同一个文件在 GitHub 上是 200。光写「HTTP 451」
-             * 没人看得懂该去换下载源，所以翻成人话。
-             */
-            lastErr =
-              res.status === 451
-                ? new Error('HTTP 451（Gitee 上这个文件不可用，多半被内容审查挡了）')
-                : new Error(`HTTP ${res.status}`);
-            if (!isRetryable(res, null)) {
-              res = null;
-              break;
-            }
-            res = null;
-          } catch (e) {
-            lastErr = e;
-            res = null;
-            if (!isRetryable(null, e)) break;
-          }
-          if (attempt < FILE_RETRIES) {
-            await sleep(attempt * 1000); // 1s、2s 退避
-          }
-        }
-        if (!res) {
-          // raw 全部失败（常见是 451 内容审查）。tree 条目里带了 sha，
-          // 改走 git blob 接口兜底——blob 走的是 git 对象仓库，不经过被
-          // 审查的 raw CDN，同一份内容在 GitHub 上能下、在 blob 上也能下。
-          // 只有 451 才兜底：404 是文件真没有，blob 也拿不到，直接报错。
-          if (lastErr?.message?.startsWith('HTTP 451') && f.sha) {
-            try {
-              const buf = await fetchBlob(repo, f.sha, token, timeoutMs);
-              await fs.mkdir(path.dirname(dest), { recursive: true });
-              await fs.writeFile(dest, buf);
-              done += 1;
-              onProgress?.(`${done}/${files.length} ${f.path}`);
-              log.info(`451 文件已走 blob 接口补回 ${f.path}`);
-              continue;
-            } catch (e) {
-              throw new Error(`blob 兜底也失败：${e.message}`);
-            }
-          }
-          throw lastErr ?? new Error('未知错误');
-        }
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (!buf.length) throw new Error('内容是空的');
-        await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.writeFile(dest, buf);
-        done += 1;
-        onProgress?.(`${done}/${files.length} ${f.path}`);
-      } catch (e) {
-        failed += 1;
-        failedList.push({ path: f.path, error: e.message });
-        log.warn(`拉取失败 ${f.path}: ${e.message}`);
-      }
+export async function fetchGiteeTree({ repo, ref, destDir, token = '', only = null, timeoutMs = 120000, onProgress, allowPartial = false, }) {
+    if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo))
+        throw new Error(`Gitee 仓库名不合法：${repo}`);
+    if (!ref)
+        throw new Error('Gitee 下载缺少分支/tag');
+    // 1) 列清单（整个下载只用这一次 API）
+    const q = new URLSearchParams({ recursive: '1' });
+    if (token)
+        q.set('access_token', token);
+    const apiUrl = `${API}/repos/${giteeRepoOf(repo)}/git/trees/${encodeURIComponent(ref)}?${q}`;
+    let tree;
+    try {
+        const res = await netFetch(apiUrl, {
+            headers: { 'User-Agent': UA, accept: 'application/json' },
+            signal: AbortSignal.timeout(Math.min(timeoutMs, 30000)),
+        });
+        if (!res.ok)
+            throw new Error(`HTTP ${res.status}`);
+        tree = await res.json();
     }
-  }
-
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, files.length) }, worker));
-
-  if (failed) {
-    // 调用方要自己补拉就不抛 —— 它补完还失败会自己报错，那时信息更全
-    if (allowPartial) return { files: done, skipped: files.length - done, failed: failedList };
-    throw new Error(`Gitee 下载 ${repo}@${ref}：${files.length} 个文件里 ${failed} 个失败，已中止`);
-  }
-  return { files: done, skipped: files.length - done, failed: [] };
+    catch (e) {
+        throw new Error(`拉取 Gitee 文件清单失败（${repo}@${ref}）：${e.message}`);
+    }
+    if (!Array.isArray(tree?.tree) || !tree.tree.length) {
+        throw new Error(`Gitee 上 ${repo}@${ref} 没有文件（仓库是空的？）`);
+    }
+    if (tree.truncated) {
+        // 我们的仓库远没到GitHub 的 10 万条目上限，真出现了说明 ref 指错了东西
+        log.warn(`Gitee trees 被截断（${repo}@${ref}），结果可能不完整`);
+    }
+    // 2) 过滤：只要普通文件；only 给了就按前缀收窄
+    const prefixes = Array.isArray(only) && only.length ? only : null;
+    const files = tree.tree.filter((e) => {
+        if (e?.type !== 'blob' || !e.path)
+            return false;
+        if (!prefixes)
+            return true;
+        return prefixes.some((p) => e.path === p || e.path.startsWith(p));
+    });
+    if (!files.length) {
+        throw new Error(`Gitee 上 ${repo}@${ref} 找不到要拉的文件${prefixes ? `（范围 ${prefixes.join(', ')}）` : ''}`);
+    }
+    // 3) 并发拉 raw，写盘
+    await fs.mkdir(destDir, { recursive: true });
+    let done = 0;
+    let failed = 0;
+    const failedList = [];
+    let cursor = 0;
+    async function worker() {
+        for (;;) {
+            const i = cursor++;
+            if (i >= files.length)
+                return;
+            const f = files[i];
+            const dest = path.resolve(path.join(destDir, f.path));
+            // 防路径穿越：清单来自服务端，仍按不可信处理
+            const base = path.resolve(destDir);
+            if (dest !== base && !dest.startsWith(base + path.sep)) {
+                log.warn(`跳过越界路径：${f.path}`);
+                continue;
+            }
+            try {
+                let res = null;
+                let lastErr = null;
+                for (let attempt = 1; attempt <= FILE_RETRIES; attempt++) {
+                    try {
+                        res = await netFetch(giteeRawUrl(repo, ref, f.path), {
+                            headers: { 'User-Agent': UA },
+                            signal: AbortSignal.timeout(timeoutMs),
+                        });
+                        if (res.ok)
+                            break;
+                        /**
+                         * 451 = Unavailable For Legal Reasons。Gitee 会对个别文件返回它
+                         * （内容审查），而同一个文件在 GitHub 上是 200。光写「HTTP 451」
+                         * 没人看得懂该去换下载源，所以翻成人话。
+                         */
+                        lastErr =
+                            res.status === 451
+                                ? new Error('HTTP 451（Gitee 上这个文件不可用，多半被内容审查挡了）')
+                                : new Error(`HTTP ${res.status}`);
+                        if (!isRetryable(res, null)) {
+                            res = null;
+                            break;
+                        }
+                        res = null;
+                    }
+                    catch (e) {
+                        lastErr = e;
+                        res = null;
+                        if (!isRetryable(null, e))
+                            break;
+                    }
+                    if (attempt < FILE_RETRIES) {
+                        await sleep(attempt * 1000); // 1s、2s 退避
+                    }
+                }
+                if (!res) {
+                    // raw 全部失败（常见是 451 内容审查）。tree 条目里带了 sha，
+                    // 改走 git blob 接口兜底——blob 走的是 git 对象仓库，不经过被
+                    // 审查的 raw CDN，同一份内容在 GitHub 上能下、在 blob 上也能下。
+                    // 只有 451 才兜底：404 是文件真没有，blob 也拿不到，直接报错。
+                    if (lastErr?.message?.startsWith('HTTP 451') && f.sha) {
+                        try {
+                            const buf = await fetchBlob(repo, f.sha, token, timeoutMs);
+                            await fs.mkdir(path.dirname(dest), { recursive: true });
+                            await fs.writeFile(dest, buf);
+                            done += 1;
+                            onProgress?.(`${done}/${files.length} ${f.path}`);
+                            log.info(`451 文件已走 blob 接口补回 ${f.path}`);
+                            continue;
+                        }
+                        catch (e) {
+                            throw new Error(`blob 兜底也失败：${e.message}`);
+                        }
+                    }
+                    throw lastErr ?? new Error('未知错误');
+                }
+                const buf = Buffer.from(await res.arrayBuffer());
+                if (!buf.length)
+                    throw new Error('内容是空的');
+                await fs.mkdir(path.dirname(dest), { recursive: true });
+                await fs.writeFile(dest, buf);
+                done += 1;
+                onProgress?.(`${done}/${files.length} ${f.path}`);
+            }
+            catch (e) {
+                failed += 1;
+                failedList.push({ path: f.path, error: e.message });
+                log.warn(`拉取失败 ${f.path}: ${e.message}`);
+            }
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, files.length) }, worker));
+    if (failed) {
+        // 调用方要自己补拉就不抛 —— 它补完还失败会自己报错，那时信息更全
+        if (allowPartial)
+            return { files: done, skipped: files.length - done, failed: failedList };
+        throw new Error(`Gitee 下载 ${repo}@${ref}：${files.length} 个文件里 ${failed} 个失败，已中止`);
+    }
+    return { files: done, skipped: files.length - done, failed: [] };
 }
-
 /**
  * 猜仓库在 Gitee 上的默认分支：先 master 再 main。
  *
@@ -274,18 +267,20 @@ export async function fetchGiteeTree({
  * @returns {Promise<string>} 分支名
  */
 export async function detectGiteeRef(repo, probe = 'package.json') {
-  const errors = [];
-  for (const ref of ['master', 'main']) {
-    try {
-      const res = await netFetch(giteeRawUrl(repo, ref, probe), {
-        headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (res.ok) return ref;
-      errors.push(`${ref}: HTTP ${res.status}`);
-    } catch (e) {
-      errors.push(`${ref}: ${e.message}`);
+    const errors = [];
+    for (const ref of ['master', 'main']) {
+        try {
+            const res = await netFetch(giteeRawUrl(repo, ref, probe), {
+                headers: { 'User-Agent': UA },
+                signal: AbortSignal.timeout(10000),
+            });
+            if (res.ok)
+                return ref;
+            errors.push(`${ref}: HTTP ${res.status}`);
+        }
+        catch (e) {
+            errors.push(`${ref}: ${e.message}`);
+        }
     }
-  }
-  throw new Error(`Gitee 上找不到 ${repo} 的 master/main 分支（${errors.join('；')}）`);
+    throw new Error(`Gitee 上找不到 ${repo} 的 master/main 分支（${errors.join('；')}）`);
 }

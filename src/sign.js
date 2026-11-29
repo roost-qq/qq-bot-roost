@@ -14,23 +14,22 @@
  * Node 22 内置 `crypto` 就支持 Ed25519，不需要额外依赖。
  */
 import crypto from 'node:crypto';
-
 /** Ed25519 私钥的 PKCS#8 DER 前缀（后面接 32 字节种子） */
 const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
-
 /**
  * 把 AppSecret 规整成 32 字节的 Ed25519 种子。
  * secret 比 32 短就循环拼接，比 32 长就截断——官方就是这么干的。
  */
 export function seedFromSecret(secret) {
-  const s = String(secret ?? '');
-  if (!s) throw new Error('AppSecret 为空，无法签名');
-  const buf = Buffer.from(s, 'utf8');
-  const out = Buffer.alloc(32);
-  for (let i = 0; i < 32; i++) out[i] = buf[i % buf.length];
-  return out;
+    const s = String(secret ?? '');
+    if (!s)
+        throw new Error('AppSecret 为空，无法签名');
+    const buf = Buffer.from(s, 'utf8');
+    const out = Buffer.alloc(32);
+    for (let i = 0; i < 32; i++)
+        out[i] = buf[i % buf.length];
+    return out;
 }
-
 /**
  * 生成回调签名。
  * @param {string} secret   AppSecret
@@ -39,31 +38,30 @@ export function seedFromSecret(secret) {
  * @returns {string} 十六进制签名
  */
 export function signCallback(secret, eventTs, plainToken) {
-  const seed = seedFromSecret(secret);
-  const key = crypto.createPrivateKey({
-    key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]),
-    format: 'der',
-    type: 'pkcs8',
-  });
-  const payload = Buffer.from(`${eventTs}${plainToken}`, 'utf8');
-  return crypto.sign(null, payload, key).toString('hex');
+    const seed = seedFromSecret(secret);
+    const key = crypto.createPrivateKey({
+        key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]),
+        format: 'der',
+        type: 'pkcs8',
+    });
+    const payload = Buffer.from(`${eventTs}${plainToken}`, 'utf8');
+    return crypto.sign(null, payload, key).toString('hex');
 }
-
 /**
  * 处理 `op=13` 验证请求。
  * @returns {{plain_token:string, signature:string}|null} 缺字段时返回 null
  */
 export function verifyRequest(secret, body) {
-  const d = body?.d ?? {};
-  const plainToken = d.plain_token;
-  const eventTs = d.event_ts;
-  if (!plainToken || eventTs === undefined || eventTs === null) return null;
-  return {
-    plain_token: plainToken,
-    signature: signCallback(secret, String(eventTs), String(plainToken)),
-  };
+    const d = body?.d ?? {};
+    const plainToken = d.plain_token;
+    const eventTs = d.event_ts;
+    if (!plainToken || eventTs === undefined || eventTs === null)
+        return null;
+    return {
+        plain_token: plainToken,
+        signature: signCallback(secret, String(eventTs), String(plainToken)),
+    };
 }
-
 /**
  * 给一段事件体签名（自测 / 本地模拟平台推送时用）。
  *
@@ -73,14 +71,13 @@ export function verifyRequest(secret, body) {
  * @returns {string} 十六进制签名
  */
 export function signEventBody(secret, timestamp, rawBody) {
-  const key = crypto.createPrivateKey({
-    key: Buffer.concat([PKCS8_ED25519_PREFIX, seedFromSecret(secret)]),
-    format: 'der',
-    type: 'pkcs8',
-  });
-  return crypto.sign(null, Buffer.from(`${timestamp}${rawBody}`, 'utf8'), key).toString('hex');
+    const key = crypto.createPrivateKey({
+        key: Buffer.concat([PKCS8_ED25519_PREFIX, seedFromSecret(secret)]),
+        format: 'der',
+        type: 'pkcs8',
+    });
+    return crypto.sign(null, Buffer.from(`${timestamp}${rawBody}`, 'utf8'), key).toString('hex');
 }
-
 /**
  * 校验平台推来的事件签名。
  *
@@ -97,34 +94,37 @@ export function signEventBody(secret, timestamp, rawBody) {
  * @returns {{ok:boolean, reason?:string}}
  */
 export function verifyEventSignature(secret, timestamp, rawBody, signatureHex, toleranceSec = 300) {
-  if (!signatureHex || !timestamp) return { ok: false, reason: '缺少签名头' };
-
-  // 防重放：时间戳必须落在窗口内
-  const ts = Number(timestamp);
-  if (!Number.isFinite(ts)) return { ok: false, reason: '时间戳不是数字' };
-  const skew = Math.abs(Date.now() / 1000 - ts);
-  if (skew > toleranceSec) return { ok: false, reason: `时间戳偏差 ${Math.round(skew)} 秒，超出窗口` };
-
-  let sig;
-  try {
-    sig = Buffer.from(String(signatureHex), 'hex');
-  } catch {
-    return { ok: false, reason: '签名不是合法十六进制' };
-  }
-  if (sig.length !== 64) return { ok: false, reason: `签名长度 ${sig.length}，应为 64` };
-
-  try {
-    const priv = crypto.createPrivateKey({
-      key: Buffer.concat([PKCS8_ED25519_PREFIX, seedFromSecret(secret)]),
-      format: 'der',
-      type: 'pkcs8',
-    });
-    const pub = crypto.createPublicKey(priv);
-    const payload = Buffer.from(`${timestamp}${rawBody}`, 'utf8');
-    return crypto.verify(null, payload, pub, sig)
-      ? { ok: true }
-      : { ok: false, reason: '签名不匹配' };
-  } catch (e) {
-    return { ok: false, reason: `验签出错：${e.message}` };
-  }
+    if (!signatureHex || !timestamp)
+        return { ok: false, reason: '缺少签名头' };
+    // 防重放：时间戳必须落在窗口内
+    const ts = Number(timestamp);
+    if (!Number.isFinite(ts))
+        return { ok: false, reason: '时间戳不是数字' };
+    const skew = Math.abs(Date.now() / 1000 - ts);
+    if (skew > toleranceSec)
+        return { ok: false, reason: `时间戳偏差 ${Math.round(skew)} 秒，超出窗口` };
+    let sig;
+    try {
+        sig = Buffer.from(String(signatureHex), 'hex');
+    }
+    catch {
+        return { ok: false, reason: '签名不是合法十六进制' };
+    }
+    if (sig.length !== 64)
+        return { ok: false, reason: `签名长度 ${sig.length}，应为 64` };
+    try {
+        const priv = crypto.createPrivateKey({
+            key: Buffer.concat([PKCS8_ED25519_PREFIX, seedFromSecret(secret)]),
+            format: 'der',
+            type: 'pkcs8',
+        });
+        const pub = crypto.createPublicKey(priv);
+        const payload = Buffer.from(`${timestamp}${rawBody}`, 'utf8');
+        return crypto.verify(null, payload, pub, sig)
+            ? { ok: true }
+            : { ok: false, reason: '签名不匹配' };
+    }
+    catch (e) {
+        return { ok: false, reason: `验签出错：${e.message}` };
+    }
 }

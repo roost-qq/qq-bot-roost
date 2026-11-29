@@ -27,30 +27,26 @@ import { createLogger } from './logger.js';
 import { netFetch } from './proxy.js';
 import { configureRegistry } from './npm-registry.js';
 import { GH_OWNER, GITEE_OWNER } from './repo.js';
-
 const log = createLogger('mirror');
-
 /** 各源的定义。`kind` 决定怎么改写地址 */
 export const PRESETS = [
-  {
-    id: 'auto',
-    name: '自动（直连优先，失败切 Gitee）',
-    kind: 'auto',
-    note: '推荐。GitHub 能用就用，连不上自动换 Gitee 镜像',
-  },
-  { id: 'github', name: 'GitHub 官方', kind: 'none', note: '直连 github.com，最干净' },
-  {
-    id: 'gitee',
-    name: 'Gitee 镜像（作者维护）',
-    kind: 'gitee',
-    note: 'gitee.com/tdcq9594 下的同名镜像仓库，国内直连快',
-  },
-  { id: 'custom', name: '自定义前缀', kind: 'custom', note: '自建 gh 代理，填在下面' },
+    {
+        id: 'auto',
+        name: '自动（直连优先，失败切 Gitee）',
+        kind: 'auto',
+        note: '推荐。GitHub 能用就用，连不上自动换 Gitee 镜像',
+    },
+    { id: 'github', name: 'GitHub 官方', kind: 'none', note: '直连 github.com，最干净' },
+    {
+        id: 'gitee',
+        name: 'Gitee 镜像（作者维护）',
+        kind: 'gitee',
+        note: 'gitee.com/tdcq9594 下的同名镜像仓库，国内直连快',
+    },
+    { id: 'custom', name: '自定义前缀', kind: 'custom', note: '自建 gh 代理，填在下面' },
 ];
-
 /** 直连失败时按这个顺序试（auto 模式用） */
 const FALLBACK_ORDER = ['gitee'];
-
 /**
  * 测速用的固定小文件：框架仓库的 package.json，几百字节。
  *
@@ -60,7 +56,6 @@ const FALLBACK_ORDER = ['gitee'];
  * 这里要跟着改，或者用下面的 PROBE_FALLBACKS 多试几个。
  */
 export const PROBE_URL = 'https://raw.githubusercontent.com/roost-qq/qq-bot-roost/master/package.json';
-
 /**
  * 主探测地址失败时按顺序换分支再试。
  *
@@ -69,91 +64,82 @@ export const PROBE_URL = 'https://raw.githubusercontent.com/roost-qq/qq-bot-roos
  * 所以一个地址 404 时就换下一个，都不行才真的报不通。
  */
 const PROBE_FALLBACKS = [
-  PROBE_URL,
-  PROBE_URL.replace('/master/', '/main/'),
-  'https://raw.githubusercontent.com/roost-qq/qq-bot-roost/master/README.md',
-  'https://raw.githubusercontent.com/roost-qq/qq-bot-roost/main/README.md',
+    PROBE_URL,
+    PROBE_URL.replace('/master/', '/main/'),
+    'https://raw.githubusercontent.com/roost-qq/qq-bot-roost/master/README.md',
+    'https://raw.githubusercontent.com/roost-qq/qq-bot-roost/main/README.md',
 ];
-
 /** 当前配置。由 main / 保存配置 / 配置热加载三处调用 configureMirror() 更新 */
 let current = { id: 'auto', custom: '', giteeToken: '' };
-
 /** auto 模式记住上次成功的源：{ id, at } */
 let autoPick = null;
 const AUTO_TTL = 10 * 60_000;
-
 /**
  * 从全局配置里读下载源设置。
  * @param {object} globalCfg config/bot.json 的内容
  */
 export function configureMirror(globalCfg) {
-  const n = globalCfg?.network ?? {};
-  const id = String(n.mirror ?? 'auto').trim() || 'auto';
-
-  /**
-   * 自定义下载前缀必须是 https。
-   *
-   * 这个值会被直接拼在 tarball 地址前面（见 applyMirror），而这个项目**更新包
-   * 没有内容校验**（updater.js 的 expectSha256 恒为 null）。也就是说：
-   * 填一个 http 地址，等于让链路上的任何人决定你下一版跑什么代码。
-   *
-   * 不合法就退回默认（不用它），而不是抛错 —— 配置文件写错了不该让整个框架起不来。
-   */
-  let custom = String(n.mirrorCustom ?? '').trim();
-  if (custom) {
-    let u = null;
-    try {
-      u = new URL(custom.includes('://') ? custom : `https://${custom}`);
-    } catch {
-      u = null;
+    const n = globalCfg?.network ?? {};
+    const id = String(n.mirror ?? 'auto').trim() || 'auto';
+    /**
+     * 自定义下载前缀必须是 https。
+     *
+     * 这个值会被直接拼在 tarball 地址前面（见 applyMirror），而这个项目**更新包
+     * 没有内容校验**（updater.js 的 expectSha256 恒为 null）。也就是说：
+     * 填一个 http 地址，等于让链路上的任何人决定你下一版跑什么代码。
+     *
+     * 不合法就退回默认（不用它），而不是抛错 —— 配置文件写错了不该让整个框架起不来。
+     */
+    let custom = String(n.mirrorCustom ?? '').trim();
+    if (custom) {
+        let u = null;
+        try {
+            u = new URL(custom.includes('://') ? custom : `https://${custom}`);
+        }
+        catch {
+            u = null;
+        }
+        if (!u || u.protocol !== 'https:') {
+            log.warn(`network.mirrorCustom 必须是 https:// 开头，已忽略：${custom}\n` +
+                '  （自定义下载源会决定你下一版跑什么代码，明文 http 等于把它交给链路上的任何人）');
+            custom = '';
+        }
     }
-    if (!u || u.protocol !== 'https:') {
-      log.warn(
-        `network.mirrorCustom 必须是 https:// 开头，已忽略：${custom}\n` +
-          '  （自定义下载源会决定你下一版跑什么代码，明文 http 等于把它交给链路上的任何人）',
-      );
-      custom = '';
-    }
-  }
-
-  current = {
-    id: PRESETS.some((p) => p.id === id) ? id : 'auto',
-    custom,
-    // Gitee 私人令牌：选填。公开仓库匿名也能用，填了只是把 API 配额提上去
-    giteeToken: String(n.giteeToken ?? '').trim(),
-  };
-  /**
-   * npm 源也跟着这份配置走。
-   *
-   * 挂在这里而不是各自去调：`configureMirror` 是 main / 保存配置 / 配置热加载
-   * **三处**都会走的唯一入口，npm 源如果另开一条调用链，迟早有一处忘掉，
-   * 表现是「面板里改了源，装依赖还是走旧源」。
-   */
-  configureRegistry(globalCfg);
-  // 换了源就把「自动记住的那个」清掉，否则会继续用旧的
-  autoPick = null;
-  return current;
+    current = {
+        id: PRESETS.some((p) => p.id === id) ? id : 'auto',
+        custom,
+        // Gitee 私人令牌：选填。公开仓库匿名也能用，填了只是把 API 配额提上去
+        giteeToken: String(n.giteeToken ?? '').trim(),
+    };
+    /**
+     * npm 源也跟着这份配置走。
+     *
+     * 挂在这里而不是各自去调：`configureMirror` 是 main / 保存配置 / 配置热加载
+     * **三处**都会走的唯一入口，npm 源如果另开一条调用链，迟早有一处忘掉，
+     * 表现是「面板里改了源，装依赖还是走旧源」。
+     */
+    configureRegistry(globalCfg);
+    // 换了源就把「自动记住的那个」清掉，否则会继续用旧的
+    autoPick = null;
+    return current;
 }
-
 /** 当前设置（给面板显示） */
 export function currentMirror() {
-  return { ...current, preset: PRESETS.find((p) => p.id === current.id) ?? PRESETS[0] };
+    return { ...current, preset: PRESETS.find((p) => p.id === current.id) ?? PRESETS[0] };
 }
-
 export function presetOf(id) {
-  return PRESETS.find((p) => p.id === id) ?? null;
+    return PRESETS.find((p) => p.id === id) ?? null;
 }
-
 /** 只改写 GitHub 相关域名，别的地址原样返回（比如自建图床、Gitee 自身） */
 function isGitHubUrl(url) {
-  try {
-    const h = new URL(url).hostname;
-    return /(^|\.)github\.com$/.test(h) || /(^|\.)githubusercontent\.com$/.test(h);
-  } catch {
-    return false;
-  }
+    try {
+        const h = new URL(url).hostname;
+        return /(^|\.)github\.com$/.test(h) || /(^|\.)githubusercontent\.com$/.test(h);
+    }
+    catch {
+        return false;
+    }
 }
-
 /**
  * GitHub raw 地址 → Gitee raw 地址。
  *
@@ -164,22 +150,25 @@ function isGitHubUrl(url) {
  * 原样返回，由调用方走 src/gitee.js 的 trees 下载。
  */
 function toGiteeRaw(url) {
-  try {
-    const u = new URL(url);
-    if (u.hostname !== 'raw.githubusercontent.com') return url;
-    // /{repo}/{ref}/{path...}，repo 固定两段
-    const seg = u.pathname.replace(/^\//, '').split('/');
-    if (seg.length < 4) return url;
-    const [owner, name, ref, ...rest] = seg;
-    if (!owner || !name || !ref || !rest.length) return url;
-    // 两边 owner 不同，统一从 repo.js 取（见文件头）
-    const giteeOwner = owner === GH_OWNER ? GITEE_OWNER : owner;
-    return `https://gitee.com/${giteeOwner}/${name}/raw/${ref}/${rest.join('/')}`;
-  } catch {
-    return url;
-  }
+    try {
+        const u = new URL(url);
+        if (u.hostname !== 'raw.githubusercontent.com')
+            return url;
+        // /{repo}/{ref}/{path...}，repo 固定两段
+        const seg = u.pathname.replace(/^\//, '').split('/');
+        if (seg.length < 4)
+            return url;
+        const [owner, name, ref, ...rest] = seg;
+        if (!owner || !name || !ref || !rest.length)
+            return url;
+        // 两边 owner 不同，统一从 repo.js 取（见文件头）
+        const giteeOwner = owner === GH_OWNER ? GITEE_OWNER : owner;
+        return `https://gitee.com/${giteeOwner}/${name}/raw/${ref}/${rest.join('/')}`;
+    }
+    catch {
+        return url;
+    }
 }
-
 /**
  * 按某个源改写地址。
  * @param {string} url 原始地址
@@ -187,39 +176,41 @@ function toGiteeRaw(url) {
  * @param {string} [custom] 自定义前缀（preset.kind === 'custom' 时用）
  */
 export function applyMirror(url, preset, custom = current.custom) {
-  if (!url || !preset || preset.kind === 'none' || preset.kind === 'auto') return url;
-  if (!isGitHubUrl(url)) return url;
-
-  if (preset.kind === 'gitee') {
-    return toGiteeRaw(url);
-  }
-
-  if (preset.kind === 'prefix' || preset.kind === 'custom') {
-    const base = preset.kind === 'custom' ? custom : preset.base;
-    if (!base) return url;
-    // 允许用户只填域名，自动补协议和结尾斜杠
-    let b = base.trim();
-    if (!/^https?:\/\//i.test(b)) b = `https://${b}`;
-    /**
-     * 自定义前缀必须是 https —— 这里再挡一道。
-     *
-     * configureMirror 已经校验过配置里的值，但 `probeMirrors` 的 custom 是
-     * 面板请求体直接传进来的（「测速」按钮），不经过 configureMirror。
-     * 不合法就**退回原始地址**，不要拼一个 http 前缀上去。
-     */
-    if (preset.kind === 'custom' && !/^https:\/\//i.test(b)) {
-      log.warn(`自定义下载源必须是 https，已忽略：${base}`);
-      return url;
+    if (!url || !preset || preset.kind === 'none' || preset.kind === 'auto')
+        return url;
+    if (!isGitHubUrl(url))
+        return url;
+    if (preset.kind === 'gitee') {
+        return toGiteeRaw(url);
     }
-    if (!b.endsWith('/')) b += '/';
-    // 已经是这个前缀了就别套第二次
-    if (url.startsWith(b)) return url;
-    return b + url;
-  }
-
-  return url;
+    if (preset.kind === 'prefix' || preset.kind === 'custom') {
+        const base = preset.kind === 'custom' ? custom : preset.base;
+        if (!base)
+            return url;
+        // 允许用户只填域名，自动补协议和结尾斜杠
+        let b = base.trim();
+        if (!/^https?:\/\//i.test(b))
+            b = `https://${b}`;
+        /**
+         * 自定义前缀必须是 https —— 这里再挡一道。
+         *
+         * configureMirror 已经校验过配置里的值，但 `probeMirrors` 的 custom 是
+         * 面板请求体直接传进来的（「测速」按钮），不经过 configureMirror。
+         * 不合法就**退回原始地址**，不要拼一个 http 前缀上去。
+         */
+        if (preset.kind === 'custom' && !/^https:\/\//i.test(b)) {
+            log.warn(`自定义下载源必须是 https，已忽略：${base}`);
+            return url;
+        }
+        if (!b.endsWith('/'))
+            b += '/';
+        // 已经是这个前缀了就别套第二次
+        if (url.startsWith(b))
+            return url;
+        return b + url;
+    }
+    return url;
 }
-
 /**
  * 这次请求应该依次尝试哪些地址。
  *
@@ -227,33 +218,34 @@ export function applyMirror(url, preset, custom = current.custom) {
  * @returns {string[]} 按优先级排好的候选地址
  */
 export function mirrorCandidates(url) {
-  if (!url || !isGitHubUrl(url)) return [url];
-
-  const cfg = current;
-  const preset = presetOf(cfg.id);
-
-  // 指定了具体源：只走它（用户明确选择，不要偷偷改回直连）
-  if (preset && preset.kind !== 'auto') {
-    const one = applyMirror(url, preset, cfg.custom);
-    // 自定义前缀没填：退回直连，别把请求发到空地址
-    if (preset.kind === 'custom' && one === url && !cfg.custom) return [url];
-    return one === url ? [url] : [one];
-  }
-
-  // auto：直连 → 记住的那个 → 其余镜像
-  const order = [];
-  if (autoPick && Date.now() - autoPick.at < AUTO_TTL) order.push(autoPick.id);
-  for (const id of FALLBACK_ORDER) if (!order.includes(id)) order.push(id);
-
-  const out = [url];
-  for (const id of order) {
-    const p = presetOf(id);
-    const u = applyMirror(url, p, cfg.custom);
-    if (u !== url && !out.includes(u)) out.push(u);
-  }
-  return out;
+    if (!url || !isGitHubUrl(url))
+        return [url];
+    const cfg = current;
+    const preset = presetOf(cfg.id);
+    // 指定了具体源：只走它（用户明确选择，不要偷偷改回直连）
+    if (preset && preset.kind !== 'auto') {
+        const one = applyMirror(url, preset, cfg.custom);
+        // 自定义前缀没填：退回直连，别把请求发到空地址
+        if (preset.kind === 'custom' && one === url && !cfg.custom)
+            return [url];
+        return one === url ? [url] : [one];
+    }
+    // auto：直连 → 记住的那个 → 其余镜像
+    const order = [];
+    if (autoPick && Date.now() - autoPick.at < AUTO_TTL)
+        order.push(autoPick.id);
+    for (const id of FALLBACK_ORDER)
+        if (!order.includes(id))
+            order.push(id);
+    const out = [url];
+    for (const id of order) {
+        const p = presetOf(id);
+        const u = applyMirror(url, p, cfg.custom);
+        if (u !== url && !out.includes(u))
+            out.push(u);
+    }
+    return out;
 }
-
 /**
  * 带镜像兜底的 fetch。
  *
@@ -286,74 +278,78 @@ export function mirrorCandidates(url) {
  * @returns {Promise<Response>}
  */
 export async function fetchViaMirror(url, init = {}, opts = {}) {
-  const candidates = mirrorCandidates(url);
-  const retry4xx = opts.retry4xx === true;
-  let lastErr = null;
-  /** 第一个 4xx 响应：候选全灭时原样交给调用方 */
-  let clientErr = null;
-
-  for (let i = 0; i < candidates.length; i++) {
-    const target = candidates[i];
-    try {
-      /**
-       * 走 netFetch 而不是原生 fetch：Node 的 fetch 永远直连，而浏览器走系统代理。
-       * 不接管这一层，就会出现「浏览器能打开 raw、框架说连不上」——
-       * 见 src/proxy.js 开头那段实测记录。
-       */
-      const res = await netFetch(target, init);
-      // 3xx：调用方多半在等 Location，不能当失败
-      if (res.ok || (res.status >= 300 && res.status < 400)) {
-        // 成功了，记一下是哪个源（只有 auto 且不是直连时才记）
-        if (res.ok && i > 0) rememberPick(target, url);
-        // 之前攒下的 4xx 不要了，放掉连接
-        await discard(clientErr);
-        clientErr = null;
-        return res;
-      }
-
-      lastErr = new Error(`HTTP ${res.status}`);
-      const isClientErr = res.status >= 400 && res.status < 500 && res.status !== 403;
-      if (isClientErr && !retry4xx) return res; // 老行为：地址问题，不折腾
-      if (isClientErr) {
-        // 留着第一个，后面的放掉，别攒一堆连接
-        if (!clientErr) clientErr = res;
-        else await discard(res);
-      }
-    } catch (e) {
-      lastErr = e;
+    const candidates = mirrorCandidates(url);
+    const retry4xx = opts.retry4xx === true;
+    let lastErr = null;
+    /** 第一个 4xx 响应：候选全灭时原样交给调用方 */
+    let clientErr = null;
+    for (let i = 0; i < candidates.length; i++) {
+        const target = candidates[i];
+        try {
+            /**
+             * 走 netFetch 而不是原生 fetch：Node 的 fetch 永远直连，而浏览器走系统代理。
+             * 不接管这一层，就会出现「浏览器能打开 raw、框架说连不上」——
+             * 见 src/proxy.js 开头那段实测记录。
+             */
+            const res = await netFetch(target, init);
+            // 3xx：调用方多半在等 Location，不能当失败
+            if (res.ok || (res.status >= 300 && res.status < 400)) {
+                // 成功了，记一下是哪个源（只有 auto 且不是直连时才记）
+                if (res.ok && i > 0)
+                    rememberPick(target, url);
+                // 之前攒下的 4xx 不要了，放掉连接
+                await discard(clientErr);
+                clientErr = null;
+                return res;
+            }
+            lastErr = new Error(`HTTP ${res.status}`);
+            const isClientErr = res.status >= 400 && res.status < 500 && res.status !== 403;
+            if (isClientErr && !retry4xx)
+                return res; // 老行为：地址问题，不折腾
+            if (isClientErr) {
+                // 留着第一个，后面的放掉，别攒一堆连接
+                if (!clientErr)
+                    clientErr = res;
+                else
+                    await discard(res);
+            }
+        }
+        catch (e) {
+            lastErr = e;
+        }
+        if (i < candidates.length - 1) {
+            log.debug(`下载源 ${i + 1}/${candidates.length} 失败（${lastErr?.message}），换下一个`);
+        }
     }
-    if (i < candidates.length - 1) {
-      log.debug(`下载源 ${i + 1}/${candidates.length} 失败（${lastErr?.message}），换下一个`);
-    }
-  }
-
-  if (clientErr) return clientErr;
-  throw lastErr ?? new Error('所有下载源都失败了');
+    if (clientErr)
+        return clientErr;
+    throw lastErr ?? new Error('所有下载源都失败了');
 }
-
 /** 把不要的响应体放掉，别占着连接 */
 async function discard(res) {
-  if (!res) return;
-  try {
-    await res.body?.cancel();
-  } catch {
-    /* 已经关了 */
-  }
+    if (!res)
+        return;
+    try {
+        await res.body?.cancel();
+    }
+    catch {
+        /* 已经关了 */
+    }
 }
-
 /** 从成功的地址反推是哪个源，记下来下次优先 */
 function rememberPick(target, origin) {
-  if (current.id !== 'auto') return;
-  for (const id of FALLBACK_ORDER) {
-    const p = presetOf(id);
-    if (applyMirror(origin, p, current.custom) === target) {
-      if (autoPick?.id !== id) log.info(`自动下载源已切换到 ${p.name}`);
-      autoPick = { id, at: Date.now() };
-      return;
+    if (current.id !== 'auto')
+        return;
+    for (const id of FALLBACK_ORDER) {
+        const p = presetOf(id);
+        if (applyMirror(origin, p, current.custom) === target) {
+            if (autoPick?.id !== id)
+                log.info(`自动下载源已切换到 ${p.name}`);
+            autoPick = { id, at: Date.now() };
+            return;
+        }
     }
-  }
 }
-
 /**
  * 并发测速。面板上「测速」按钮用它，让用户按自己网络实际情况选。
  *
@@ -361,41 +357,39 @@ function rememberPick(target, origin) {
  * @returns {Promise<Array<{id:string, name:string, ok:boolean, ms:number, error?:string}>>}
  */
 export async function probeMirrors({ timeoutMs = 6000, custom = current.custom } = {}) {
-  const list = PRESETS.filter((p) => p.id !== 'auto');
-  return Promise.all(
-    list.map(async (p) => {
-      const started = Date.now();
-      let lastErr = null;
-
-      // 逐个探测地址试：404 说明这个分支不对，换下一个，别直接判「源不通」
-      for (const probe of PROBE_FALLBACKS) {
-        const target = applyMirror(probe, p, custom);
-        try {
-          const res = await netFetch(target, {
-            signal: AbortSignal.timeout(timeoutMs),
-            headers: { 'User-Agent': 'qq-bot-roost' },
-          });
-          if (res.ok) {
-            await res.arrayBuffer(); // 读完再算耗时，否则只测到首字节
-            return { id: p.id, name: p.name, ok: true, ms: Date.now() - started };
-          }
-          lastErr = `HTTP ${res.status}`;
-          // 404 是地址问题，值得换分支再试；其它状态码说明源活着，不用试了
-          if (res.status !== 404) break;
-        } catch (e) {
-          lastErr = e?.name === 'TimeoutError' ? '超时' : e.message;
-          // 超时/网络错是源的问题，换分支也没用
-          break;
+    const list = PRESETS.filter((p) => p.id !== 'auto');
+    return Promise.all(list.map(async (p) => {
+        const started = Date.now();
+        let lastErr = null;
+        // 逐个探测地址试：404 说明这个分支不对，换下一个，别直接判「源不通」
+        for (const probe of PROBE_FALLBACKS) {
+            const target = applyMirror(probe, p, custom);
+            try {
+                const res = await netFetch(target, {
+                    signal: AbortSignal.timeout(timeoutMs),
+                    headers: { 'User-Agent': 'qq-bot-roost' },
+                });
+                if (res.ok) {
+                    await res.arrayBuffer(); // 读完再算耗时，否则只测到首字节
+                    return { id: p.id, name: p.name, ok: true, ms: Date.now() - started };
+                }
+                lastErr = `HTTP ${res.status}`;
+                // 404 是地址问题，值得换分支再试；其它状态码说明源活着，不用试了
+                if (res.status !== 404)
+                    break;
+            }
+            catch (e) {
+                lastErr = e?.name === 'TimeoutError' ? '超时' : e.message;
+                // 超时/网络错是源的问题，换分支也没用
+                break;
+            }
         }
-      }
-
-      return {
-        id: p.id,
-        name: p.name,
-        ok: false,
-        ms: Date.now() - started,
-        error: lastErr ?? '未知错误',
-      };
-    }),
-  );
+        return {
+            id: p.id,
+            name: p.name,
+            ok: false,
+            ms: Date.now() - started,
+            error: lastErr ?? '未知错误',
+        };
+    }));
 }

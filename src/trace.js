@@ -13,16 +13,14 @@
  * 碰撞概率：同一毫秒内 1/1677 万，对一个群聊机器人足够。
  */
 import crypto from 'node:crypto';
-
 /**
  * @returns {string} 形如 `m3k9x2a1f3c4`
  */
 export function newTraceId() {
-  return `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+    return `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
 }
-
 /** 日志前缀：统一成 `[trace:xxxx]`，方便 grep */
 export function traceTag(id) {
-  const t = String(id ?? '').trim();
-  return t ? `[trace:${t}]` : '';
+    const t = String(id ?? '').trim();
+    return t ? `[trace:${t}]` : '';
 }

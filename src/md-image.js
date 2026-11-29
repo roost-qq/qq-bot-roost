@@ -31,7 +31,6 @@
  * 能读的四种（png / jpeg / gif / webp）正好是 `IMAGE_CONTENT_TYPES`
  * 白名单的全部，正常流程里不会走到这个分支。
  */
-
 /**
  * 从字节里读宽高。
  *
@@ -39,42 +38,48 @@
  * @returns {{w:number,h:number}} 读不出时两项都是 0
  */
 export function dimsOf(buf) {
-  if (!buf || buf.length < 24) return { w: 0, h: 0 };
-  /** PNG：89 50 4E 47，IHDR 的宽高在 16 / 20，大端 */
-  if (buf[0] === 0x89 && buf[1] === 0x50) {
-    return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
-  }
-  /** GIF：GIF8，逻辑屏幕描述符在 6 / 8，小端 */
-  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
-    return { w: buf.readUInt16LE(6), h: buf.readUInt16LE(8) };
-  }
-  /** JPEG：扫到 SOF0/SOF2 才拿到宽高（段里高在前、宽在后） */
-  if (buf[0] === 0xff && buf[1] === 0xd8) {
-    let i = 2;
-    while (i < buf.length - 9) {
-      if (buf[i] !== 0xff) { i++; continue; }
-      const m = buf[i + 1];
-      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
-        return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
-      }
-      const len = buf.readUInt16BE(i + 2);
-      if (len < 2) break;
-      i += 2 + len;
+    if (!buf || buf.length < 24)
+        return { w: 0, h: 0 };
+    /** PNG：89 50 4E 47，IHDR 的宽高在 16 / 20，大端 */
+    if (buf[0] === 0x89 && buf[1] === 0x50) {
+        return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
     }
-  }
-  /** WebP：RIFF....WEBP + 变体标记 */
-  if (buf.length >= 30 && buf[0] === 0x52 && buf[1] === 0x49 && buf[8] === 0x57) {
-    const fmt = buf.toString('ascii', 12, 16);
-    if (fmt === 'VP8X') return { w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
-    if (fmt === 'VP8 ') return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
-    if (fmt === 'VP8L') {
-      const b = buf.readUInt32LE(21);
-      return { w: (b & 0x3fff) + 1, h: ((b >>> 14) & 0x3fff) + 1 };
+    /** GIF：GIF8，逻辑屏幕描述符在 6 / 8，小端 */
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+        return { w: buf.readUInt16LE(6), h: buf.readUInt16LE(8) };
     }
-  }
-  return { w: 0, h: 0 };
+    /** JPEG：扫到 SOF0/SOF2 才拿到宽高（段里高在前、宽在后） */
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+        let i = 2;
+        while (i < buf.length - 9) {
+            if (buf[i] !== 0xff) {
+                i++;
+                continue;
+            }
+            const m = buf[i + 1];
+            if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+                return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+            }
+            const len = buf.readUInt16BE(i + 2);
+            if (len < 2)
+                break;
+            i += 2 + len;
+        }
+    }
+    /** WebP：RIFF....WEBP + 变体标记 */
+    if (buf.length >= 30 && buf[0] === 0x52 && buf[1] === 0x49 && buf[8] === 0x57) {
+        const fmt = buf.toString('ascii', 12, 16);
+        if (fmt === 'VP8X')
+            return { w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
+        if (fmt === 'VP8 ')
+            return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
+        if (fmt === 'VP8L') {
+            const b = buf.readUInt32LE(21);
+            return { w: (b & 0x3fff) + 1, h: ((b >>> 14) & 0x3fff) + 1 };
+        }
+    }
+    return { w: 0, h: 0 };
 }
-
 /**
  * 正文里最多写多宽。
  *
@@ -82,7 +87,6 @@ export function dimsOf(buf) {
  * 缩到 480 宽既看得清又不喧宾夺主；比 480 小的图走 `Math.min`，不会被放大。
  */
 export const INLINE_MAX_WIDTH = 480;
-
 /**
  * 拼尺寸后缀：` #480px #270px`。
  *
@@ -90,14 +94,14 @@ export const INLINE_MAX_WIDTH = 480;
  * @returns {string} 读不出宽高时是空串
  */
 export function sizeSuffix(d) {
-  const w0 = Math.floor(Number(d?.w) || 0);
-  const h0 = Math.floor(Number(d?.h) || 0);
-  if (w0 <= 0 || h0 <= 0) return '';
-  const w = Math.min(w0, INLINE_MAX_WIDTH);
-  const h = Math.max(1, Math.round((h0 * w) / w0));
-  return ` #${w}px #${h}px`;
+    const w0 = Math.floor(Number(d?.w) || 0);
+    const h0 = Math.floor(Number(d?.h) || 0);
+    if (w0 <= 0 || h0 <= 0)
+        return '';
+    const w = Math.min(w0, INLINE_MAX_WIDTH);
+    const h = Math.max(1, Math.round((h0 * w) / w0));
+    return ` #${w}px #${h}px`;
 }
-
 /**
  * 图片语法的 alt 位里，已经写了几个合法的 `#数字px`。
  *
@@ -110,7 +114,6 @@ const SIZE_TOKEN = /#\s*\d{1,5}\s*px/g;
 const MD_IMAGE = /!\[([^\]\n]*)\]\(([^)\s]+)\)/g;
 /** 代码块原样保留：里面的 `![]()` 是要给人看的语法，补尺寸反而改坏了 */
 const FENCE = /(```[\s\S]*?```)/g;
-
 /**
  * 把一段正文按行内代码切开：`{code:true}` 的片段原样放过。
  *
@@ -126,33 +129,49 @@ const FENCE = /(```[\s\S]*?```)/g;
  * @returns {Array<{code:boolean, text:string}>}
  */
 function splitInlineCode(seg) {
-  const parts = [];
-  let i = 0;
-  let from = 0;
-  while (i < seg.length) {
-    if (seg[i] !== '`') { i += 1; continue; }
-    let n = 0;
-    while (seg[i + n] === '`') n += 1;
-    let j = i + n;
-    let close = -1;
-    while (j < seg.length) {
-      if (seg[j] === '\n') break;
-      if (seg[j] !== '`') { j += 1; continue; }
-      let m = 0;
-      while (seg[j + m] === '`') m += 1;
-      if (m === n) { close = j; break; }
-      j += m;
+    const parts = [];
+    let i = 0;
+    let from = 0;
+    while (i < seg.length) {
+        if (seg[i] !== '`') {
+            i += 1;
+            continue;
+        }
+        let n = 0;
+        while (seg[i + n] === '`')
+            n += 1;
+        let j = i + n;
+        let close = -1;
+        while (j < seg.length) {
+            if (seg[j] === '\n')
+                break;
+            if (seg[j] !== '`') {
+                j += 1;
+                continue;
+            }
+            let m = 0;
+            while (seg[j + m] === '`')
+                m += 1;
+            if (m === n) {
+                close = j;
+                break;
+            }
+            j += m;
+        }
+        if (close < 0) {
+            i += n;
+            continue;
+        }
+        if (from < i)
+            parts.push({ code: false, text: seg.slice(from, i) });
+        parts.push({ code: true, text: seg.slice(i, close + n) });
+        i = close + n;
+        from = i;
     }
-    if (close < 0) { i += n; continue; }
-    if (from < i) parts.push({ code: false, text: seg.slice(from, i) });
-    parts.push({ code: true, text: seg.slice(i, close + n) });
-    i = close + n;
-    from = i;
-  }
-  if (from < seg.length) parts.push({ code: false, text: seg.slice(from) });
-  return parts;
+    if (from < seg.length)
+        parts.push({ code: false, text: seg.slice(from) });
+    return parts;
 }
-
 /**
  * 给正文里缺尺寸的 markdown 图片补上 `#宽px #高px`。
  *
@@ -172,37 +191,43 @@ function splitInlineCode(seg) {
  * @returns {string}
  */
 export function normalizeMarkdownImages(text, lookup) {
-  if (typeof text !== 'string' || !text.includes('![') || typeof lookup !== 'function') return text;
-  const fill = (seg) => seg.replace(MD_IMAGE, (m, alt, url) => {
-    const had = String(alt).match(SIZE_TOKEN) ?? [];
-    if (had.length >= 2) return m;
-    const real = lookup(url);
-    const w = Math.floor(Number(real?.w) || 0);
-    const h = Math.floor(Number(real?.h) || 0);
-    if (w <= 0 || h <= 0) return m;
-    /**
-     * 只写了一个尺寸位：作者写的不改写，按真实比例补上另一个。
-     * QQ 语法是 `#宽px #高px`，补的当高紧跟在后面，说明文字仍留在原处。
-     * 作者写 0 这种无效值不猜，原样放过。
-     */
-    if (had.length === 1) {
-      const given = Math.floor(Number(had[0].replace(/[^\d]/g, '')) || 0);
-      if (given <= 0) return m;
-      const other = Math.max(1, Math.round((h * given) / w));
-      const filled = String(alt).replace(SIZE_TOKEN, (tok) => `${tok} #${other}px`);
-      return `![${filled}](${url})`;
-    }
-    const suffix = sizeSuffix({ w, h });
-    if (!suffix) return m;
-    const name = String(alt).trim() || '图片';
-    return `![${name}${suffix}](${url})`;
-  });
-  return String(text)
-    .split(FENCE)
-    .map((seg, i) => {
-      /** split 带捕获组：奇数下标是代码块 */
-      if (i % 2) return seg;
-      return splitInlineCode(seg).map((p) => (p.code ? p.text : fill(p.text))).join('');
+    if (typeof text !== 'string' || !text.includes('![') || typeof lookup !== 'function')
+        return text;
+    const fill = (seg) => seg.replace(MD_IMAGE, (m, alt, url) => {
+        const had = String(alt).match(SIZE_TOKEN) ?? [];
+        if (had.length >= 2)
+            return m;
+        const real = lookup(url);
+        const w = Math.floor(Number(real?.w) || 0);
+        const h = Math.floor(Number(real?.h) || 0);
+        if (w <= 0 || h <= 0)
+            return m;
+        /**
+         * 只写了一个尺寸位：作者写的不改写，按真实比例补上另一个。
+         * QQ 语法是 `#宽px #高px`，补的当高紧跟在后面，说明文字仍留在原处。
+         * 作者写 0 这种无效值不猜，原样放过。
+         */
+        if (had.length === 1) {
+            const given = Math.floor(Number(had[0].replace(/[^\d]/g, '')) || 0);
+            if (given <= 0)
+                return m;
+            const other = Math.max(1, Math.round((h * given) / w));
+            const filled = String(alt).replace(SIZE_TOKEN, (tok) => `${tok} #${other}px`);
+            return `![${filled}](${url})`;
+        }
+        const suffix = sizeSuffix({ w, h });
+        if (!suffix)
+            return m;
+        const name = String(alt).trim() || '图片';
+        return `![${name}${suffix}](${url})`;
+    });
+    return String(text)
+        .split(FENCE)
+        .map((seg, i) => {
+        /** split 带捕获组：奇数下标是代码块 */
+        if (i % 2)
+            return seg;
+        return splitInlineCode(seg).map((p) => (p.code ? p.text : fill(p.text))).join('');
     })
-    .join('');
+        .join('');
 }

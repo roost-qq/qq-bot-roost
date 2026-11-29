@@ -14,15 +14,14 @@
  * 改这个清单要连带重跑 `npm run sums`，否则已发布的指纹会全部失配。
  */
 export const CODE_ENTRIES = [
-  'src',
-  'web',
-  'test',
-  'docs',
-  'package.json',
-  'README.md',
-  'LICENSE',
-  'start.bat',
+    'src',
+    'web',
+    'test',
+    'docs',
+    'package.json',
+    'README.md',
+    'LICENSE',
+    'start.bat',
 ];
-
 /** 绝对不能删/覆盖的目录（双保险） */
 export const PROTECTED_ENTRIES = new Set(['config', 'data', 'logs', 'plugins', 'node_modules', '.git']);

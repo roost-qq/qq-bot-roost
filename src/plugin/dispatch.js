@@ -5,7 +5,6 @@
  * 这两条规则错了，表现是「两个插件同时回答同一句话」或者
  * 「该说话的那个被前一个插件挡掉了」，都是很难复现的那种 bug。
  */
-
 /**
  * 按插件优先级排序：**高的先跑**，同优先级保持注册顺序。
  *
@@ -17,13 +16,12 @@
  * @param {(pluginId:string) => object|undefined} metaOf
  * @returns {Array} 排好序的新数组（不改原数组）
  */
-export function orderListeners(listeners, metaOf = () => undefined) {
-  return (listeners ?? [])
-    .map((l, i) => ({ l, i, p: Number(metaOf(l.pluginId)?.priority) || 0 }))
-    .sort((a, b) => b.p - a.p || a.i - b.i)
-    .map((x) => x.l);
+export function orderListeners(listeners, metaOf = (() => undefined)) {
+    return (listeners ?? [])
+        .map((l, i) => ({ l, i, p: Number(metaOf(l.pluginId)?.priority) || 0 }))
+        .sort((a, b) => b.p - a.p || a.i - b.i)
+        .map((x) => x.l);
 }
-
 /**
  * 这条消息已经被别人认领了，当前插件要不要跳过。
  *
@@ -39,7 +37,9 @@ export function orderListeners(listeners, metaOf = () => undefined) {
  * @returns {boolean}
  */
 export function skipBecauseClaimed(msg, pluginId, meta) {
-  if (!msg?.claimedBy) return false;
-  if (msg.claimedBy === pluginId) return false;
-  return meta?.seeClaimed !== true;
+    if (!msg?.claimedBy)
+        return false;
+    if (msg.claimedBy === pluginId)
+        return false;
+    return meta?.seeClaimed !== true;
 }

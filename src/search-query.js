@@ -14,7 +14,6 @@
  * 和那边的差别：这边没有 FTS 的 bm25，排序统一按时间倒序（`seq DESC`）。
  * 查询页要的是「筛出相关内容」，相关性用「多词全中」保证就够了。
  */
-
 /**
  * 疑问 / 语气 / 客套词，**只在查询侧**换成空格。
  *
@@ -23,65 +22,67 @@
  * 的一部分（「我的世界」把「的」剥掉就变成两个废词）。
  */
 const QUERY_NOISE = [
-  '什么时候',
-  '什么样',
-  '为什么',
-  '怎么样',
-  '是不是',
-  '有没有',
-  '能不能',
-  '可不可以',
-  '还记得',
-  '记不记得',
-  '告诉我',
-  '我想知道',
-  '帮我查',
-  '帮我找',
-  '帮我看看',
-  '请问',
-  '如何',
-  '怎么',
-  '什么',
-  '哪些',
-  '哪个',
-  '哪里',
-  '多少',
-  '多久',
-  '几点',
-  '是谁',
-  '谁说',
-  '在哪',
-  '吗',
-  '呢',
-  '吧',
-  '呀',
-  '哦',
-  '嗯',
+    '什么时候',
+    '什么样',
+    '为什么',
+    '怎么样',
+    '是不是',
+    '有没有',
+    '能不能',
+    '可不可以',
+    '还记得',
+    '记不记得',
+    '告诉我',
+    '我想知道',
+    '帮我查',
+    '帮我找',
+    '帮我看看',
+    '请问',
+    '如何',
+    '怎么',
+    '什么',
+    '哪些',
+    '哪个',
+    '哪里',
+    '多少',
+    '多久',
+    '几点',
+    '是谁',
+    '谁说',
+    '在哪',
+    '吗',
+    '呢',
+    '吧',
+    '呀',
+    '哦',
+    '嗯',
 ];
-
 /** 全角标点与常见分隔符都当断点 */
 const SEPARATORS = /[\s,，、;；:：!！?？。.·|/\\()（）[\]【】"'“”‘’<>《》]+/;
-
 /**
  * 把用户输入拆成检索词。
  *
- * @param {string} raw
- * @param {number} [max] 最多几个词（SQL 参数别无限膨胀）
- * @returns {string[]} 去重后的词，按出现顺序
+ * @param raw
+ * @param max 最多几个词（SQL 参数别无限膨胀）
+ * @returns 去重后的词，按出现顺序
  */
 export function splitQuery(raw, max = 6) {
-  let text = String(raw ?? '').replace(/\u3000/g, ' ');
-  /** 剥疑问词：替换成空格而不是删除——删除会凭空造出「骨获」这种不存在的词 */
-  for (const w of QUERY_NOISE) text = text.split(w).join(' ');
-
-  const out = [];
-  for (const piece of text.split(SEPARATORS)) {
-    const t = piece.trim();
-    if (!t) continue;
-    /** 单字几乎必然过宽（搜「我」等于搜全库），直接丢；数字和字母除外 */
-    if (t.length < 2 && !/^[a-z0-9]$/i.test(t)) continue;
-    if (!out.includes(t)) out.push(t);
-    if (out.length >= max) break;
-  }
-  return out;
+    let text = String(raw ?? '').replace(/\u3000/g, ' ');
+    /** 剥疑问词：替换成空格而不是删除——删除会凭空造出「骨获」这种不存在的词 */
+    for (const w of QUERY_NOISE)
+        text = text.split(w).join(' ');
+    const out = [];
+    for (const piece of text.split(SEPARATORS)) {
+        const t = piece.trim();
+        if (!t)
+            continue;
+        /** 单字几乎必然过宽（搜「我」等于搜全库），直接丢；数字和字母除外 */
+        if (t.length < 2 && !/^[a-z0-9]$/i.test(t))
+            continue;
+        if (!out.includes(t))
+            out.push(t);
+        if (out.length >= max)
+            break;
+    }
+    return out;
 }

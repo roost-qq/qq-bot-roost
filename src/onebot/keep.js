@@ -14,14 +14,12 @@
  * 而改宽的后果（群里冒菜单）在测试里看不出来，只能靠用例钉住。
  */
 export const ONEBOT_KEEP_COMMANDS = Object.freeze([
-  '绑定qq',
-  'qq验证码',
-  '绑定群号',
-  '绑定成员',
+    '绑定qq',
+    'qq验证码',
+    '绑定群号',
+    '绑定成员',
 ]);
-
 const KEEP = new Set(ONEBOT_KEEP_COMMANDS);
-
 /**
  * 这条内核命令在独占模式下该不该执行。
  *
@@ -29,5 +27,5 @@ const KEEP = new Set(ONEBOT_KEEP_COMMANDS);
  * 统一 trim + 小写再比，`绑定QQ` 和 `绑定qq` 是同一个命令。
  */
 export function onebotAllowsCore(name) {
-  return KEEP.has(String(name ?? '').trim().toLowerCase());
+    return KEEP.has(String(name ?? '').trim().toLowerCase());
 }
