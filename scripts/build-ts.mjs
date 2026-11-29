@@ -39,7 +39,8 @@ function walk(dir, ext, out = []) {
   for (const name of readdirSync(dir)) {
     const p = path.join(dir, name);
     if (statSync(p).isDirectory()) walk(p, ext, out);
-    else if (p.endsWith(ext)) out.push(path.relative(TS_SRC, p));
+    // 统一用正斜杠：清单要跨平台可比（Windows 生成、Linux CI 校验）。
+    else if (p.endsWith(ext)) out.push(path.relative(TS_SRC, p).split(path.sep).join('/'));
   }
   return out;
 }
