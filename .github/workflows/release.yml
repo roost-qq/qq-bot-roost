@@ -56,6 +56,13 @@ on:
     # master / main：带 release 标签的 PR 合并后发正式版。
     branches: [master, main, beta]
   workflow_dispatch:
+    inputs:
+      action:
+        description: '维护操作（默认走正常发版判定）'
+        required: false
+        default: 'none'
+        type: choice
+        options: [none, remove-npm-beta-tag]
 
 # 同一分支的连续 push 串行处理，避免两个发版 run 同时抢着建同一个 tag。
 concurrency:
@@ -73,6 +80,9 @@ jobs:
       version: ${{ steps.decide.outputs.version }}
       mode: ${{ steps.decide.outputs.mode }}
       title: ${{ steps.decide.outputs.title }}
+      # 曾漏声明这一项：needs.check.outputs.channel 恒为空，beta 合并被当成正式版
+      # （Release 没标 prerelease、npm 步骤照跑）。必须与 decide 步骤的输出对齐。
+      channel: ${{ steps.decide.outputs.channel }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -495,3 +505,36 @@ jobs:
             esac
           done
           echo "OK：beta prerelease $tag 与签名附件齐全；releases/latest 仍指向正式版"
+
+  # 一次性维护入口：清掉历史遗留的 npm beta dist-tag（beta 现在只发 GitHub）。
+  # 本地 npm 令牌没有 dist-tag 写权限，只能靠 OIDC trusted publishing。
+  # 仅管理员可 workflow_dispatch；日常发版不会触发。
+  remove-npm-beta-tag:
+    name: 删除遗留的 npm beta 标签
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'remove-npm-beta-tag'
+    runs-on: ubuntu-latest
+    environment: Release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: 升级 npm（OIDC 改 dist-tag 要 >= 11.21.0）
+        shell: bash
+        run: npm i -g npm@^11.21.0
+      - name: 删除 dist-tag beta
+        shell: bash
+        run: |
+          pkg="qq-bot-roost"
+          beta=$(npm view "$pkg" dist-tags.beta 2>/dev/null || true)
+          if [ -z "$beta" ]; then
+            echo "包 $pkg 已无 beta 标签，无需删除"
+            exit 0
+          fi
+          echo "删除前：beta=$beta"
+          npm dist-tag rm "$pkg" beta
+          echo "删除后：$(npm view "$pkg" dist-tags --json)"
