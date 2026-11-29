@@ -404,12 +404,21 @@ export class PluginManager {
          * 踩坑的人不少。这里复用同一套安装逻辑：有 package.json 就装到插件目录，
          * 没有就什么都不做（绝大多数内建插件是零依赖的）。
          */
+        /**
+         * 共享目录先建好再交给插件。
+         *
+         * 外部插件那条路（`subprocess.js`）在 init 之前会自动 mkdir；内建插件
+         * 拿到的 `ctx.sharedDir` 只是个字符串，如果这里不建，插件第一次写入
+         * 就会因为「父目录不存在」失败——两边行为不一致，踩到时很难归因。
+         */
+        await fs.mkdir(this.paths.sharedDataDirFor(id), { recursive: true }).catch(() => { });
         if (await fs.access(path.join(dir, 'package.json')).then(() => true).catch(() => false)) {
             await ensurePluginDeps({
                 dir,
                 manifest: {},
                 log,
                 enabled: this.cfg?.plugins?.autoInstallDeps !== false,
+                strict: this.cfg?.plugins?.depsStrict !== false,
             });
         }
         /**
@@ -550,6 +559,7 @@ export class PluginManager {
             manifest: raw,
             log,
             enabled: this.cfg.plugins?.autoInstallDeps !== false,
+            strict: this.cfg.plugins?.depsStrict !== false,
         });
         for (const w of deps.warnings)
             log.warn(`插件 ${id}: ${w}`);
@@ -601,6 +611,8 @@ export class PluginManager {
             botId: this.paths.id,
             // 外部插件没有 storage 协议，给它一个专属目录自己存
             dataDir: this.paths.pluginDataDirFor(meta.id),
+            // 跨机器人共享目录：与内建插件的 ctx.sharedDir 同义
+            sharedDir: this.paths.sharedDataDirFor(meta.id),
             // 有 venv 就用 venv 里的解释器，没有就用探测到的系统解释器
             pythonPath: deps.python ?? null,
             goPath: this.goBin,

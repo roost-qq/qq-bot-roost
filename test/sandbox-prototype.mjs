@@ -72,8 +72,16 @@ try {
   server.stdout.on('data', (d) => (out += d.toString()));
   server.stderr.on('data', (d) => (out += d.toString()));
 
+  /**
+   * 等就绪最多 20 秒（原来是 40 × 250ms = 10 秒）。
+   *
+   * 10 秒是按「插件少」时的启动时间定的。现在 `plugins/` 里有 douluo 这类
+   * 首次要导入数据的插件，本机实测 10.7–12.3 秒，CI 只会更慢——窗口贴着上界，
+   * 表现成随机失败（master 上同样会超）。放宽不改变被测行为（仍然断言「能起来」），
+   * 只是别让机器慢一点就报红。
+   */
   let ready = false;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 80; i++) {
     await sleep(250);
     try {
       const r = await fetch(`${BASE}/api/status`);

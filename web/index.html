@@ -1716,6 +1716,31 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
       <div class="hint" id="onebotDepsCheck" style="margin-top:6px" hidden></div>
     </div>
 
+    <!--
+      插件依赖：属于插件自己的 package.json / requirements.txt，跟上面那张卡是两回事。
+      走共用 store —— 多个插件声明同一个包时，磁盘上只有一份内容（pnpm 硬链接）。
+    -->
+    <div class="box">
+      <div class="box-hd">
+        <h3>插件依赖（共享存储）</h3>
+        <div class="btn-row" style="margin:0;align-items:center">
+          <button class="btn small" id="btnPluginDepsCheck">检查全部</button>
+          <button class="btn small" id="btnPluginDepsReload">刷新</button>
+        </div>
+      </div>
+      <div class="hint" id="pluginDepsSummary" style="margin-bottom:8px">正在读取…</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>插件</th><th>依赖</th><th>状态</th><th>说明</th><th>操作</th></tr>
+          </thead>
+          <tbody id="pluginDepsBody">
+            <tr><td colspan="5" class="empty">正在读取…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="box" style="border-style:dashed">
       <div class="box-hd">
         <h3>下面这一段是 OneBot v11 兼容层</h3>

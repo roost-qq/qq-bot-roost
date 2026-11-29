@@ -3938,7 +3938,9 @@ function fmtBytes(n) {
   const v = Number(n) || 0;
   if (v < 1024) return `${v} B`;
   if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
-  return `${(v / 1024 / 1024).toFixed(1)} MB`;
+  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
+  // 依赖 store 可能到 GB 级，只到 MB 会显示成「3120.0 MB」
+  return `${(v / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 function fmtWhen(ts) {
@@ -6739,6 +6741,109 @@ async function loadOnebot() {
     const hint = $('#hostConnHint');
     if (hint) hint.innerHTML = `<b>${escapeHtml(e.message)}</b>`;
   }
+  /**
+   * 插件依赖单独取数、单独兜错：它挂了不该连累上面两张卡，
+   * 反过来也一样（`loadPluginDeps` 内部自己 try）。
+   */
+  await loadPluginDeps();
+}
+
+/**
+ * 插件依赖卡：数据来自 `/api/deps/plugins`（每个插件自己的 package.json）。
+ *
+ * 与上面「两条出口共用」那张卡是两回事：
+ *   · 那张卡是框架自己的 ws / silk-wasm / ffmpeg，装到 `data/deps/ext`；
+ *   · 这张卡是插件各自的依赖，走共用 store（同版本的包全机只存一份）。
+ */
+async function loadPluginDeps() {
+  const body = $('#pluginDepsBody');
+  if (!body) return;
+  try {
+    const [list, ov] = await Promise.all([
+      api('/api/deps/plugins'),
+      api('/api/deps/overview').catch(() => null),
+    ]);
+    renderPluginDeps(list, ov);
+  } catch (e) {
+    body.innerHTML = `<tr><td colspan="5" class="empty">加载失败: ${escapeHtml(e.message)}</td></tr>`;
+    const summary = $('#pluginDepsSummary');
+    if (summary) summary.textContent = '';
+  }
+}
+
+/** 带 `≥` 的大小：条目数超上限时后端只给下限，不假装精确 */
+function fmtBytesMaybe(n, truncated) {
+  return `${truncated ? '≥' : ''}${fmtBytes(n)}`;
+}
+
+function renderPluginDeps(d, ov) {
+  const body = $('#pluginDepsBody');
+  const summary = $('#pluginDepsSummary');
+  if (!body) return;
+  const rows = Array.isArray(d?.plugins) ? d.plugins : [];
+
+  if (summary) {
+    const sizes = ov?.sizes ?? {};
+    const kind = ov?.installer?.label ?? '未找到 npm / pnpm';
+    const mode = ov?.strict === false ? '兼容（hoisted，可蹭传递依赖）' : '严格（isolated）';
+    const storeSize = sizes.store ? fmtBytesMaybe(sizes.store.bytes, sizes.store.truncated) : '—';
+    const npmSize = sizes.npmCache ? fmtBytesMaybe(sizes.npmCache.bytes, sizes.npmCache.truncated) : '—';
+    summary.innerHTML =
+      `安装器：<code>${escapeHtml(kind)}</code>　依赖解析：${escapeHtml(mode)}` +
+      `<br>共享存储 <code>${escapeHtml(ov?.dirs?.store ?? '')}</code> 占用 ${storeSize}` +
+      `　npm 缓存 ${npmSize}（缓存可随时清，清了只影响下次下载速度）`;
+  }
+
+  body.innerHTML = rows.length
+    ? rows.map((p) => {
+      const badge = p.ok
+        ? '<span class="badge on">正常</span>'
+        : '<span class="badge off">有问题</span>';
+      const what = p.hasVenv ? 'Python（.venv）' : `${p.checked} 个包`;
+      const detail = Array.isArray(p.problems) && p.problems.length
+        ? p.problems.map((x) => escapeHtml(x)).join('<br>')
+        : (p.hasNodeModules ? '已装在插件目录' : '尚未安装（首次加载时会自动装）');
+      const action = p.ok
+        ? `<button class="btn small" data-dep-check="${escapeHtml(p.id)}">检查</button>`
+        : `<button class="btn small primary" data-dep-repair="${escapeHtml(p.id)}">重装</button>`;
+      return `<tr>
+        <td class="mono">${escapeHtml(p.name || p.id)}<div class="hint">${escapeHtml(p.version || '')}</div></td>
+        <td>${escapeHtml(what)}</td>
+        <td>${badge}</td>
+        <td class="hint">${detail}</td>
+        <td>${action}</td>
+      </tr>`;
+    }).join('')
+    : '<tr><td colspan="5" class="empty">没有插件声明依赖</td></tr>';
+}
+
+/**
+ * 单个插件的检查 / 重装。
+ *
+ * 重装走的是与加载时同一条 `ensurePluginDeps`：同样的 store、同样的
+ * `--ignore-scripts`。装完接口里会带回新的检查结论，直接重绘即可。
+ */
+async function pluginDepsAction(kind, id, btn) {
+  const old = btn?.textContent;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = kind === 'repair' ? '重装中…' : '检查中…';
+  }
+  try {
+    await api(kind === 'repair' ? '/api/deps/repair' : '/api/deps/check', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    });
+  } catch (e) {
+    const summary = $('#pluginDepsSummary');
+    if (summary) summary.innerHTML = `<b>${escapeHtml(e.message)}</b>`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+    await loadPluginDeps();
+  }
 }
 
 /** 宿主协议那半边：配置表单 + 运行状态 + 方法表 */
@@ -7357,6 +7462,34 @@ $('#onebotDepsBody')?.addEventListener('click', (e) => {
   const rem = e.target.closest('[data-remove]');
   if (ins) onebotDepsAction('install', ins.dataset.install, ins);
   else if (rem) onebotDepsAction('remove', rem.dataset.remove, rem);
+});
+
+/* ---------------- 插件依赖（共享存储） ---------------- */
+
+$('#btnPluginDepsReload')?.addEventListener('click', () => loadPluginDeps());
+
+$('#btnPluginDepsCheck')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '检查中…';
+  try {
+    await api('/api/deps/check', { method: 'POST', body: JSON.stringify({}) });
+  } catch (err) {
+    const summary = $('#pluginDepsSummary');
+    if (summary) summary.innerHTML = `<b>${escapeHtml(err.message)}</b>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+    await loadPluginDeps();
+  }
+});
+
+$('#pluginDepsBody')?.addEventListener('click', (e) => {
+  const chk = e.target.closest('[data-dep-check]');
+  const rep = e.target.closest('[data-dep-repair]');
+  if (chk) pluginDepsAction('check', chk.dataset.depCheck, chk);
+  else if (rep) pluginDepsAction('repair', rep.dataset.depRepair, rep);
 });
 
 /* ---------------- 宿主协议：表单与按钮 ---------------- */

@@ -259,6 +259,13 @@ declare interface RoostCtx {
   ext: RoostExtView;
   /** 插件自己的文件目录：data/bots/<机器人>/plugins/<插件id>/ */
   dataDir: string;
+  /**
+   * 插件自己的共享目录：data/shared/<插件id>/，**跨机器人同一份**。
+   *
+   * `dataDir` 跟机器人走（openid / 群号 / 授权状态），`sharedDir` 跟实例走
+   * （可重建的缓存、下载的运行时、模型文件）。写入要原子，且不能存唯一副本。
+   */
+  sharedDir: string;
   /** 权限等级的名字查询 */
   levelName(level: RoostLevel): string;
 

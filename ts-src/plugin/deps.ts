@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { rel } from '../paths.js';
+import { rel, pnpmStoreDir, npmCacheDir, pipCacheDir } from '../paths.js';
 import { buildPluginEnv } from './env.js';
 import { registryArgs, resolveRegistry } from '../npm-registry.js';
+import { satisfies } from '../semver.js';
 
 /**
  * 插件依赖自动安装 + 运行时探测。
@@ -25,6 +26,17 @@ import { registryArgs, resolveRegistry } from '../npm-registry.js';
 
 const INSTALL_TIMEOUT = 180_000;
 const MARKER = '.deps.json';
+
+/**
+ * 依赖布局版本。
+ *
+ * 写进 `.deps.json`，与当前值不一致时视为需要重装一次。只在布局真的不兼容时
+ * 才改这个值——改一次等于让全机插件各重装一遍。
+ *
+ * `shared-v1`：pnpm 走 `--store-dir`（isolated，内容在 store 里共享），
+ * npm 走共用缓存目录。两者都比旧的扁平 `hoisted` 布局更省磁盘。
+ */
+const STRATEGY = 'shared-v1';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -86,24 +98,47 @@ const NPM_ARGS = ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-
 /**
  * pnpm 的安装参数。
  *
- * `--config.node-linker=hoisted`：默认的 pnpm 用软链把 `node_modules` 指到全局
- * store，插件是被人手动丢进 `plugins/` 的，不归 pnpm 管；store 一清，
- * `import` 就断。hoisted 给的是跟 npm 一样的扁平目录，行为最可预期。
+ * **不再强制 `--config.node-linker=hoisted`**。hoisted 会把 pnpm 退化成跟 npm
+ * 一样的扁平解压，store 的内容共享完全用不上；去掉之后（默认 isolated），
+ * 同一版本的包在全机只有一份内容，各插件的 `node_modules` 通过硬链接引用——
+ * 这才是「其他插件装过就不用重下」的实现方式。
+ *
+ * 原注释担心的两件事仍然成立，处理方式改了：
+ *   - 「store 一清 import 就断」：store 放在 `<HOME>/data/deps/pnpm-store`，
+ *     跟数据走、不随升级清理，面板也不提供 `store prune`。
+ *   - 「插件是手动丢进 plugins/ 的，不归 pnpm 管」：`--store-dir` 显式指定，
+ *     不依赖全局 pnpm 配置，插件目录搬走也能用（`node_modules` 内部是相对链接）。
  *
  * `--ignore-workspace`：插件目录万一落在某个 pnpm workspace 里面（用户把
  * Roost 放在自己项目里就会），pnpm 会拒绝安装并让你去 workspace 根装。
  */
-const PNPM_ARGS = ['install', '--prod', '--ignore-scripts', '--config.node-linker=hoisted', '--ignore-workspace'];
+const PNPM_ARGS = ['install', '--prod', '--ignore-scripts', '--ignore-workspace'];
 
 /**
- * 安装参数 + 当前 registry。
+ * 安装参数 + 当前 registry + 共用缓存目录。
  *
  * **在调用时拼，不在探测时拼**：`detectRuntimes()` 带模块级缓存，而用户
  * 可能在面板里换源之后马上点安装——缓存里的参数会还是旧源。
- * `registryArgs()` 解析到官方源时返回空数组，参数与以前完全一致。
+ *
+ * 缓存/存储目录同理，随 `ROOST_HOME` 变，也不能在模块加载时算死：
+ *   - pnpm：`--store-dir` 指向 `data/deps/pnpm-store`，内容按哈希存放，
+ *     各插件 node_modules 用硬链接引用，同一版本全机只有一份。
+ *   - npm：`--cache` 指向 `data/deps/npm-cache`。npm 没有内容共享能力，
+ *     这一步只保证下载不重复、缓存可整体清理，磁盘仍是各占一份。
+ *
+ * `strict = false` 时给 pnpm 加回 `node-linker=hoisted`：isolated 布局下
+ * 插件无法 require 未在 package.json 声明的传递依赖，写坏的插件会因此
+ * 加载失败。这是给兼容留的退路，默认走 isolated。
  */
-function withRegistryArgs(args = []) {
-  return [...args, ...registryArgs()];
+function installerArgs(installer, { strict = true } = {}) {
+  const args = [...(installer.args ?? []), ...registryArgs()];
+  if (installer.kind === 'pnpm' || installer.kind === 'dsh-pnpm') {
+    args.push('--store-dir', pnpmStoreDir());
+    if (!strict) args.push('--config.node-linker=hoisted');
+  } else {
+    args.push('--cache', npmCacheDir());
+  }
+  return args;
 }
 
 /**
@@ -115,35 +150,89 @@ function withRegistryArgs(args = []) {
  * 一份磁盘）。以前只看 `dir/node_modules` 在不在，于是「明明机器上有」
  * 也会被当成缺依赖重新下一遍。
  *
- * 只在**全部**依赖都能解析时才算数：缺一个就老老实实装，避免装到一半的
- * 状态。返回里带上解析到哪了，日志里能看出「复用的是谁那份」。
+ * 只在**全部**依赖都能解析、**且版本满足**时才算数：缺一个就老老实实装，
+ * 避免装到一半的状态。返回里带上解析到哪了，日志里能看出「复用的是谁那份」。
+ *
+ * 版本校验是 2026-11-29 补的。此前只判断「能不能解析到路径」，于是上层
+ * `node_modules` 里有 `sharp@0.33`、插件要 `^0.32` 时会被判成「已满足」
+ * 跳过安装，运行时按不兼容的 API 跑——报错位置离原因很远，很难查。
+ * 依赖走 store 之后池里会同时存在多个版本，范围匹配更不能省。
  *
  * @param {string} dir 插件目录
- * @param {string[]} names 依赖名
- * @returns {{all: boolean, where: string, miss: string[]}}
+ * @param {Record<string,string>} ranges 依赖名 → 版本范围（空串表示不校验）
+ * @returns {{all: boolean, where: string, miss: string[], mismatch: string[]}}
  */
-function resolveExternally(dir, names) {
+/**
+ * 从解析到的入口文件反推所属包的 package.json。
+ *
+ * 入口不一定在包根：`exports` 可以指向 `dist/index.js`，scoped 包还多一层
+ * `@scope/name`。所以从入口目录向上最多走 4 层，优先取**名字对得上**的那份，
+ * 名字对不上时退回第一个带 version 的（别名安装、包名与 import 名不一致时）。
+ */
+function pkgJsonOfEntry(entry, name) {
+  let dir = path.dirname(entry);
+  let fallback = null;
+  for (let i = 0; i < 4; i++) {
+    const file = path.join(dir, 'package.json');
+    if (existsSync(file)) {
+      try {
+        const j = JSON.parse(readFileSync(file, 'utf8'));
+        if (j?.version) {
+          if (name && j.name === name) return j;
+          fallback ??= j;
+        }
+      } catch {
+        /* 坏文件继续向上找 */
+      }
+    }
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return fallback;
+}
+
+function resolveExternally(dir, ranges) {
+  const names = Object.keys(ranges ?? {});
   let req = null;
   try {
     req = createRequire(path.join(dir, 'package.json'));
   } catch {
-    return { all: false, where: '', miss: names };
+    return { all: false, where: '', miss: names, mismatch: [] };
   }
   const miss = [];
+  const mismatch = [];
   let where = '';
   for (const n of names) {
+    let entry = '';
     try {
-      const p = req.resolve(n);
-      if (!where) {
-        /** `.../node_modules/<pkg>/<entry>` → `.../node_modules` */
-        const i = p.lastIndexOf(`${path.sep}node_modules${path.sep}`);
-        where = i > 0 ? p.slice(0, i + `${path.sep}node_modules`.length) : path.dirname(p);
-      }
+      entry = req.resolve(n);
     } catch {
       miss.push(n);
+      continue;
     }
+    if (!where) {
+      /** `.../node_modules/<pkg>/<entry>` → `.../node_modules` */
+      const i = entry.lastIndexOf(`${path.sep}node_modules${path.sep}`);
+      where = i > 0 ? entry.slice(0, i + `${path.sep}node_modules`.length) : path.dirname(entry);
+    }
+    const range = ranges[n];
+    if (!range) continue;
+    const version = String(pkgJsonOfEntry(entry, n)?.version ?? '');
+    if (!version) {
+      mismatch.push(`${n}（读不到版本号）`);
+      continue;
+    }
+    let okVer;
+    try {
+      okVer = satisfies(version, range);
+    } catch {
+      // 范围写法不合法：按不满足处理，让安装去解决，别在这里抛
+      okVer = false;
+    }
+    if (!okVer) mismatch.push(`${n}@${version} 不满足 ${range}`);
   }
-  return { all: miss.length === 0, where, miss };
+  return { all: miss.length === 0 && mismatch.length === 0, where, miss, mismatch };
 }
 
 /**
@@ -359,7 +448,7 @@ export function checkRequirements(requirements) {
  *   只能靠伪造 PATH / HOME，会把别的测试带歪。
  * @returns {Promise<{python?:string, installed:string[], skipped:string[], warnings:string[]}>}
  */
-export async function ensurePluginDeps({ dir, manifest = {} as any, log = null, enabled = true, runtimes = null }) {
+export async function ensurePluginDeps({ dir, manifest = {} as any, log = null, enabled = true, strict = true, runtimes = null }) {
   const result = { python: null, installed: [], skipped: [], warnings: [] };
   // 统一转绝对路径：下面给 pip / npm 传的路径和 cwd 都以它为准，避免相对路径被拼两次
   dir = path.resolve(dir);
@@ -440,7 +529,8 @@ export async function ensurePluginDeps({ dir, manifest = {} as any, log = null, 
         }
       }
 
-      const pip = await run(py, ['-m', 'pip', 'install', '--disable-pip-version-check', '-r', reqFile], {
+      const pip = await run(py, ['-m', 'pip', 'install', '--disable-pip-version-check',
+        '--cache-dir', pipCacheDir(), '-r', reqFile], {
         cwd: dir,
       }) as any;
       if (!pip.ok) {
@@ -482,30 +572,48 @@ export async function ensurePluginDeps({ dir, manifest = {} as any, log = null, 
         .access(path.join(dir, 'node_modules'))
         .then(() => true)
         .catch(() => false);
-      const needInstall = !hasModules || marker.packageJson !== wantPkg;
+      /**
+       * 策略变了要重装一次。
+       *
+       * 2026-11-29 起依赖改走共享 store，布局与旧的扁平 `hoisted` 不同。
+       * 老用户升级上来时 `node_modules` 还是旧布局，不重装就是「新代码 +
+       * 旧布局」。用标记里的 strategy 判定，只在真正需要时付这一次代价
+       * （没有 Node 依赖的插件压根不进这段）。
+       */
+      const strategyChanged = marker.strategy !== STRATEGY;
+      const needInstall = !hasModules || marker.packageJson !== wantPkg || strategyChanged;
 
       /**
        * 「插件目录里没有」≠「加载不到」。
        *
        * Node 的解析会向上找 `node_modules`、也会走 `NODE_PATH`——monorepo、
-       * pnpm hoisted、用户全局装过的包都在那条路上。全部依赖都能解析到时
-       * 就不用再往插件目录里放一份（省一次联网和一份磁盘）。
+       * pnpm store、用户全局装过的包都在那条路上。全部依赖都能解析到
+       * **且版本满足**时就不用再往插件目录里放一份（省一次联网和一份磁盘）。
        * 只在 `needInstall` 为真时才算，没变化的情况不付这个探测成本。
        */
+      const ranges = {} as any;
+      for (const n of all) ranges[n] = String(pkg?.dependencies?.[n] ?? pkg?.optionalDependencies?.[n] ?? '');
       const external = needInstall
-        ? resolveExternally(dir, all)
-        : { all: false, where: '', miss: [] };
+        ? resolveExternally(dir, ranges)
+        : { all: false, where: '', miss: [], mismatch: [] };
 
       if (!needInstall) {
         result.skipped.push('Node 依赖（未变化）');
       } else if (external.all) {
         result.skipped.push('Node 依赖（已从外部目录解析到，不再重复安装）');
         log?.debug(`Node 依赖全部可外部解析：${external.where || '未知目录'}`);
+        // 外部可用即视为已就绪：记下策略，别为了迁移再空装一遍
+        marker.packageJson = wantPkg;
+        marker.strategy = STRATEGY;
+        await writeMarker(dir, marker);
       } else if (!enabled) {
         result.warnings.push(
           '检测到 package.json 依赖需要安装，但 config 里 plugins.autoInstallDeps = false，已跳过',
         );
       } else {
+        if (external.mismatch?.length) {
+          log?.info(`外部解析到的依赖版本不满足，改用插件自己的：${external.mismatch.join('、')}`);
+        }
         const rt = await getRt();
         if (!rt.installer) {
           // 必装缺工具才算致命；可选缺工具只丢功能，不能让插件起不来
@@ -527,7 +635,7 @@ export async function ensurePluginDeps({ dir, manifest = {} as any, log = null, 
           );
           // --ignore-scripts：依赖的 postinstall 就是任意代码执行入口，
           // 装依赖不该顺带跑别人的安装脚本
-          const r: any = await run(rt.installer.cmd, withRegistryArgs(rt.installer.args), { cwd: dir });
+          const r: any = await run(rt.installer.cmd, installerArgs(rt.installer, { strict }), { cwd: dir });
           const detail = `${r.reason || (r.err || r.out).slice(-600)}\n`
             + `可以手动执行：cd ${rel(dir)} && ${rt.installer.label} install`;
           if (!r.ok) {
@@ -540,6 +648,7 @@ export async function ensurePluginDeps({ dir, manifest = {} as any, log = null, 
           // 装过就记账（成不成功都记）。**不能靠它拦住重试**——
           // 失败时 node_modules 仍然不存在，上面 `!hasModules` 会让下次加载再试一遍
           marker.packageJson = wantPkg;
+          marker.strategy = STRATEGY;
           await writeMarker(dir, marker);
         }
       }
@@ -549,4 +658,77 @@ export async function ensurePluginDeps({ dir, manifest = {} as any, log = null, 
   // 给个喘息机会，避免连续装多个插件时把机器打满
   if (result.installed.length) await sleep(50);
   return result;
+}
+
+/**
+ * 依赖健康检查。
+ *
+ * 只回答「这个插件现在能不能加载它的依赖」，不修、不装。面板的「检查」按钮
+ * 与「加载失败后重试」都走这里；实际修复由调用方决定（一般是重装一次）。
+ *
+ * 为什么需要它：依赖改走共享 store 之后，`node_modules` 里是一堆指向
+ * `.pnpm` 的链接。store 被清理、杀毒软件隔离文件、整个插件目录拷到别的
+ * 机器，都会出现「目录在、包加载不了」的半坏状态——只看 `node_modules`
+ * 存不存在是查不出来的。
+ *
+ * 可选依赖缺了只丢功能，不算不健康，与 `ensurePluginDeps` 的判定保持一致。
+ *
+ * @param {string} dir 插件目录
+ * @returns {Promise<{ok:boolean, dir:string, checked:number, problems:string[]}>}
+ */
+export async function verifyDeps(dir) {
+  dir = path.resolve(dir);
+  const problems = [] as string[];
+  let checked = 0;
+
+  /* ---------- Node ---------- */
+  const pkgText = await readIfExists(path.join(dir, 'package.json'));
+  if (pkgText) {
+    let pkg = null;
+    try {
+      pkg = JSON.parse(pkgText);
+    } catch {
+      problems.push('package.json 不是合法 JSON，依赖无法安装');
+    }
+    if (pkg) {
+      /**
+       * 只看 `dependencies`：可选依赖缺了只丢功能，与 `ensurePluginDeps`
+       * 的「可选失败只警告」保持一致，不在健康检查里报红。
+       */
+      const required = {} as any;
+      for (const [n, r] of Object.entries(pkg.dependencies ?? {})) required[n] = String(r ?? '');
+      const names = Object.keys(required);
+      checked = names.length;
+      if (names.length) {
+        const r = resolveExternally(dir, required);
+        for (const n of r.miss) problems.push(`缺少依赖：${n}`);
+        for (const m of r.mismatch) problems.push(`版本不满足：${m}`);
+      }
+    }
+  }
+
+  /*
+   * isolated 布局的虚拟目录抽样：能列出来才算真的可读。
+   * 只抽 3 个——面板随时可能调，全量遍历大插件的 `.pnpm` 要好几百毫秒。
+   */
+  const pnpmDir = path.join(dir, 'node_modules', '.pnpm');
+  if (existsSync(pnpmDir)) {
+    try {
+      const entries = readdirSync(pnpmDir).slice(0, 3);
+      for (const e of entries) readdirSync(path.join(pnpmDir, e));
+      checked += entries.length;
+    } catch (e: any) {
+      problems.push(`isolated 布局损坏（node_modules/.pnpm）：${e.message}`);
+    }
+  }
+
+  /* ---------- Python ---------- */
+  const requirements = await readIfExists(path.join(dir, 'requirements.txt'));
+  if (requirements !== null) {
+    if (!existsSync(venvPython(path.join(dir, '.venv'))))
+      problems.push('requirements.txt 存在但 .venv 还没建好（或解释器已丢失）');
+    else checked += 1;
+  }
+
+  return { ok: problems.length === 0, dir, checked, problems };
 }
