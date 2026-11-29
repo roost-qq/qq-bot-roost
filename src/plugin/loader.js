@@ -270,7 +270,16 @@ export class PluginManager {
             log.debug(`插件 ${id} 没有声明 provides，跳过预检（老插件正常加载）`);
             return;
         }
-        const conflicts = this.decl.claim(id, m.provides);
+        const conflicts = this.decl.claim(id, m.provides, {
+            /** 内核命令在插件扫描之前就注册好了，必须算「被占」，否则 decl 与 registry 判据漂移 */
+            isTaken: (n) => Boolean(this.registry?.commands?.has(n.toLowerCase())),
+        });
+        const ren = this.decl.lastRenames;
+        if (ren?.pluginId === id && ren.renames.length) {
+            log.info(`插件 ${id} 的命令重名，已自动改名：${ren.renames
+                .map((r) => `/${r.from}→/${r.to}`)
+                .join('；')}`);
+        }
         if (!conflicts.length)
             return;
         const label = { commands: '命令', tools: '工具名', hooks: '钩子' };
@@ -467,6 +476,14 @@ export class PluginManager {
             extBridge: this.hostBridge?.extBridge ?? null,
         });
         await meta.setup(ctx);
+        /**
+         * 命令名以 registry 实际注册为准回写声明表：claim 与 setup 之间隔着若干 await，
+         * 外接协议可能在期间 register 进同名命令，导致预检算的名字和注册的名字不同。
+         * 不回写的话面板「资源占用」显示的就不是用户真正能用的命令。
+         */
+        this.decl.resyncCommands(meta.id, [...this.registry.commands.values()]
+            .filter((e) => e.pluginId === meta.id)
+            .map((e) => e.name));
         const menuMissing = !this.registry.hasMenu(meta.id);
         if (menuMissing) {
             log.warn(`插件 ${meta.id} 没有提供任何指令菜单：既没注册命令，也没调用 ctx.menu()。` +

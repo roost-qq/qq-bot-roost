@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { LEVEL } from '../src/roles.js';
 import { commandDenyReason, needsPermissionCheck } from '../src/command-perm.js';
 import { Registry } from '../src/plugin/context.js';
+import { Declarations } from '../src/plugin/manifest.js';
 import { pluginAllowedIn } from '../src/bot.js';
 
 // ---------------------------------------------------------------- 权限判定
@@ -89,6 +90,60 @@ test('重名不覆盖：后注册的抛错，原来那条还在', () => {
   assert.throws(() => r.addCommand('ext:x', 'model', { pattern: 'model' }, () => 'x'), /已被插件/);
   assert.equal(r.commands.get('model').pluginId, 'ext:dsh');
   assert.equal(r.commands.get('model').handler, first);
+});
+
+// ---------------------------------------------------------------- 本地插件自动改名
+
+test('本地插件撞本地插件：自动改名注册，原命令不被覆盖', () => {
+  const r = new Registry();
+  r.addCommand('dice', 'reset', { pattern: 'reset <目标>', usage: '/reset <目标>', desc: '重置骰点' }, () => 'dice');
+  const got = r.addCommandAuto('douluo', 'reset', {
+    pattern: 'reset <目标>', usage: '/reset <目标>', desc: '重置角色',
+  }, () => 'douluo');
+  assert.deepEqual(got, { name: 'douluo-reset', from: 'reset' });
+  assert.equal(r.commands.get('reset').pluginId, 'dice', '原命令不能被覆盖');
+  assert.equal(r.commands.get('douluo-reset').pluginId, 'douluo');
+  assert.equal(r.commands.get('douluo-reset').handler(), 'douluo');
+  // usage / pattern / 菜单 desc 跟着实际名走
+  assert.equal(r.commands.get('douluo-reset').usage, '/douluo-reset <目标>');
+  assert.equal(r.commands.get('douluo-reset').pattern, 'douluo-reset <目标>');
+  assert.match(r.commands.get('douluo-reset').desc, /原名 \/reset，与已有命令重名.*重置角色/);
+  const texts = r.menus.get('douluo').sections.flatMap((s) => s.items.map((i) => i.text));
+  assert.deepEqual(texts, ['douluo-reset <目标>']);
+});
+
+test('本地插件撞 ext 伪插件（本次报错场景）：dice 能加载，命令变 dice-reset', () => {
+  const r = new Registry();
+  r.addCommand('ext:dsh', 'reset', { pattern: 'reset', plugin: 'dsh', ownerOnly: true }, () => 'dsh');
+  const got = r.addCommandAuto('dice', 'reset', { pattern: 'reset', plugin: '掷骰子' }, () => 'dice');
+  assert.deepEqual(got, { name: 'dice-reset', from: 'reset' });
+  assert.equal(r.commands.get('reset').pluginId, 'ext:dsh', '不能抢外接命令');
+  assert.equal(r.commands.get('dice-reset').pluginId, 'dice');
+});
+
+test('本地插件撞内核 __core：内核不让路，插件改名', () => {
+  const r = new Registry();
+  r.addCommand('__core', 'help', { pattern: 'help', plugin: '框架' }, () => 'core');
+  const got = r.addCommandAuto('dice', 'help', { pattern: 'help', plugin: '掷骰子' }, () => 'dice');
+  assert.deepEqual(got, { name: 'dice-help', from: 'help' });
+  assert.equal(r.commands.get('help').pluginId, '__core');
+  assert.equal(r.commands.get('dice-help').pluginId, 'dice');
+});
+
+test('本地插件互相撞名，decl 改名与 registry 改名一致（同一函数同一判据）', () => {
+  const r = new Registry();
+  const d = new Declarations();
+  d.claim('dice', { commands: ['roll', 'reset'] });
+  d.claim('douluo', { commands: ['roll', 'reset'] });
+  // 按 decl 认领的实际名注册
+  for (const entry of d.map.values()) {
+    if (entry.kind !== 'commands') continue;
+    r.addCommandAuto(entry.pluginId, entry.name, { pattern: entry.name }, () => entry.pluginId);
+  }
+  // 没改名冲突：decl 里 roll→roll/douluo-roll，registry 里也必须是这两条
+  assert.deepEqual([...r.commands.keys()].sort(), ['douluo-reset', 'douluo-roll', 'reset', 'roll']);
+  const claimed = [...d.map.values()].filter((e) => e.kind === 'commands').map((e) => e.name).sort();
+  assert.deepEqual(claimed, [...r.commands.keys()].sort());
 });
 
 test('clearPlugin 按伪插件整组摘命令（断线 / 扩展卸载）', () => {

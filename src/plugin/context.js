@@ -8,6 +8,7 @@ import { createToolCaller } from './tools.js';
 import { createMailApi, sharedMail } from '../mail/service.js';
 import { wrapApiForLedger } from './api-record.js';
 import { getDevPlatform } from '../host/dev.js';
+import { resolveCommandName } from './manifest.js';
 /**
  * 给插件的账本视图：**只有读方法**。
  *
@@ -193,6 +194,36 @@ export class Registry {
     hasMenu(pluginId) {
         const m = this.menus.get(pluginId);
         return Boolean(m && m.sections.some((s) => s.items.length));
+    }
+    /**
+     * 本地插件注册命令：撞名自动改名（与 decl 预检共用 resolveCommandName）。
+     *
+     * 严格路径 `addCommand()` 仍保留——内核命令、外接命令的定制注册都走它，
+     * 它们要么必须硬占位（内核），要么自带更细的 namespace/desc 逻辑（ext）。
+     * 只有插件的 `ctx.command()` 走这条自动避让路径。
+     *
+     * @returns {{name:string, from:string}} 实际注册名与原名（没改名时 from 为空）
+     */
+    addCommandAuto(pluginId, name, meta, handler) {
+        const r = resolveCommandName(pluginId, name, (n) => this.commands.has(n));
+        if (!r)
+            throw new Error(`命令 "${name}" 与已有命令冲突，自动改名也失败（试到 -99 仍被占）`);
+        /** usage / pattern / desc 跟着实际名走，否则菜单显示原名、用户照着发就撞回旧命令 */
+        const m = { ...(meta ?? {}) };
+        if (r.from) {
+            /** usage 形如 `/reset [目标]`：保留头上的命令前缀（/ 或 !），参数部分原样接上 */
+            const original = String(m.usage ?? '').trim();
+            const prefix = original.match(/^[^/!\p{L}\p{N}]*[/!]?/u)?.[0] || '/';
+            const rest = original.replace(/^[^/!\p{L}\p{N}]*\S+\s*/u, '');
+            m.usage = `${prefix}${r.name}${rest ? ` ${rest}` : ''}`.slice(0, 120);
+            /** pattern 形如 `reset <目标...>`：只换第一个词，保留参数提示 */
+            const parts = String(m.pattern ?? r.name).trim().split(/\s+/);
+            m.pattern = [r.name, ...parts.slice(1)].join(' ');
+            const note = `原名 /${r.from}，与已有命令重名`;
+            m.desc = (m.desc ? `${note} · ${m.desc}` : note).slice(0, 120);
+        }
+        this.addCommand(pluginId, r.name, m, handler);
+        return r;
     }
     addCommand(pluginId, name, meta, handler) {
         const key = name.toLowerCase();
@@ -656,7 +687,7 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
                 handler = meta2;
                 meta2 = {};
             }
-            registry.addCommand(id, String(name).trim().split(/\s+/)[0], {
+            return registry.addCommandAuto(id, String(name).trim().split(/\s+/)[0], {
                 desc: meta2?.desc ?? '',
                 usage: meta2?.usage ?? `${cfg.commandPrefix}${name}`,
                 pattern: String(name).trim(),
