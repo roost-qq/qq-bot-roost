@@ -2830,7 +2830,11 @@ html[data-bg="image"] .tab-menu:not(.app-nav .tab-menu) {
 /**
  * 插件页 iframe 也走玻璃：iframe 是独立文档，插件内的 backdrop-filter
  * 模糊不到父页底图，所以必须在父页这一层做。模糊的是 iframe **背后**的
- * 背景图，不会虚化插件自己的内容；--panel 在玻璃模式下已是半透明。
+ * 背景图，不会虚化插件自己的内容。
+ *
+ * 底色只铺一层：父页 iframe 用 --panel（玻璃态下约 82% 不透明）兼作玻璃
+ * 蒙层，iframe 内的 body 保持透明。两层都铺 --panel 会叠到 96% 以上变成
+ * 实心块；两层都透明则没有蒙层，文字直接压在底图上读不清。
  * 这样插件作者一行 CSS 都不用写就有玻璃，跟掷骰子页手动写的透明底等效。
  */
 html[data-bg="image"] .plugin-page {

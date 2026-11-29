@@ -37,8 +37,8 @@ const { DEFAULT_INDEX_URL, normalizeMarketUrl, isOfficialSource, fetchIndex } = 
 );
 const { loadGlobalConfig, PATHS } = await import('../src/config.js');
 
-/** 老版本的官方索引地址（迁移后应被识别并换掉） */
-const LEGACY = 'https://raw.githubusercontent.com/roost-qq/qq-bot-roost-plugins/main/index.json';
+/** 老版本的官方索引地址（组织迁移前，个人号 tdcq9594；加载时应被换成当前官方地址） */
+const LEGACY = 'https://raw.githubusercontent.com/tdcq9594/qq-bot-roost-plugins/main/index.json';
 const GITEE = 'https://gitee.com/tdcq9594/qq-bot-roost-plugins/raw/main/index.json';
 
 test.after(async () => {
@@ -86,8 +86,8 @@ test('normalizeMarketUrl：历史官方地址 → 当前官方地址（幂等）
 });
 
 /**
- * 迁移前 `LEGACY` 和 `DEFAULT` 是同一个字符串，上面那条断言其实没跑替换逻辑。
- * 这里用一对假地址把「旧 → 新」真正跑一遍——否则第一次执行要等到迁移当天。
+ * 另外用一对假地址把「旧 → 新」的通用逻辑单独跑一遍，不依赖真实常量——
+ * 这样即便将来官方地址再迁移，替换逻辑本身仍有测试兜底。
  */
 test('normalizeMarketUrl：替换逻辑本身（注入假地址，不依赖当前常量）', () => {
   const opts = {
@@ -204,8 +204,8 @@ test('loadGlobalConfig：落盘的历史官方地址在加载时换成当前地�
 });
 
 /**
- * 上面那条在迁移前是空转（`LEGACY === DEFAULT`）。这里写一个**不等于默认值**的
- * 脏值进去，证明 `loadGlobalConfig` 真的调了规范化（而不是靠 deepMerge 的默认值蒙对）。
+ * 再写一个**不等于默认值也不等于历史地址**的脏值进去，证明 `loadGlobalConfig`
+ * 真的调了规范化（而不是靠 deepMerge 的默认值或历史地址匹配蒙对）。
  */
 test('loadGlobalConfig：脏值/空值会被规范化，证明这条链路没断', async () => {
   await fs.writeFile(PATHS.globalConfig, JSON.stringify({ plugins: { marketUrl: '   ' } }), 'utf8');

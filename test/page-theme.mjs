@@ -126,9 +126,17 @@ check('面板 head 引入公共变量文件，且顺序在 style.css 之前', ()
   assert.ok(s > v, 'theme-vars.css 必须在 style.css 之前');
 });
 
-check('插件页 iframe 在玻璃模式下有 backdrop-filter', () => {
+check('玻璃模式下底色只铺一层：iframe 留蒙层，内部 body 透明', () => {
   const css = read('web/style.css');
-  assert.ok(/html\[data-bg="image"\] \.plugin-page\s*\{[^}]*backdrop-filter/s.test(css));
+  const rule = css.match(/html\[data-bg="image"\] \.plugin-page\s*\{([^}]*)\}/s);
+  assert.ok(rule, '找不到 iframe 玻璃规则');
+  assert.match(rule[1], /backdrop-filter/, '父页 iframe 要负责模糊底图');
+  assert.match(rule[1], /background:\s*var\(--panel\)/, '父页这一层要留半透明蒙层压住底图');
+  const injected = buildPageTheme(q('glass=1'));
+  assert.ok(injected.includes('html[data-bg="image"] body{background:transparent}'),
+    'iframe 内的 body 不能再叠第二层 --panel');
+  assert.ok(buildPageTheme(q('theme=dark')).includes('background:var(--panel)'),
+    '非玻璃模式仍要给插件一个可读底色');
 });
 
 check('外观变化时重载 iframe，且背景图异步加载后补重载', () => {
