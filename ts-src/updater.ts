@@ -126,15 +126,34 @@ async function updatedButNotRestarted(pkgPath = path.join(ROOT, 'package.json'))
  * @param {string} [version] 目标版本；传了就优先试它的 Release 附件
  * @returns {Promise<{map: Map<string,string>, trust: object}>} 版本号 → 64 位十六进制，以及验签结论
  */
-async function fetchSums(version) {
+/**
+ * 指纹清单的候选源，按可信度排序。抽成纯函数便于单测覆盖 beta 分支。
+ *
+ * 预发布版只会写进 beta 分支的 SHA256SUMS，master 上可能还没有它
+ * （beta 尚未合并时尤其明显）。因此按预发布版本号加两组 beta 源，
+ * 否则 Gitee 订阅 beta 的用户会永远拿到「没有指纹 → 拒绝更新」。
+ */
+export function sumsGroups(version) {
   const v = String(version ?? '').replace(/^v/i, '');
-  const groups = [];
+  const groups: Array<{ sums: string; sig: string; label: string }> = [];
 
   if (v) {
     groups.push({
       sums: `https://github.com/${REPO}/releases/download/v${v}/SHA256SUMS`,
       sig: `https://github.com/${REPO}/releases/download/v${v}/SHA256SUMS.sig`,
       label: `Release v${v}`,
+    });
+  }
+  if (/-/.test(v)) {
+    groups.push({
+      sums: `https://raw.githubusercontent.com/${REPO}/beta/SHA256SUMS`,
+      sig: `https://raw.githubusercontent.com/${REPO}/beta/SHA256SUMS.sig`,
+      label: 'GitHub beta',
+    });
+    groups.push({
+      sums: `https://gitee.com/${giteeRepoOf(REPO)}/raw/beta/SHA256SUMS`,
+      sig: `https://gitee.com/${giteeRepoOf(REPO)}/raw/beta/SHA256SUMS.sig`,
+      label: 'Gitee beta',
     });
   }
   groups.push({
@@ -147,6 +166,12 @@ async function fetchSums(version) {
     sig: `https://gitee.com/${giteeRepoOf(REPO)}/raw/master/SHA256SUMS.sig`,
     label: 'Gitee master',
   });
+  return groups;
+}
+
+async function fetchSums(version) {
+  const v = String(version ?? '').replace(/^v/i, '');
+  const groups = sumsGroups(v);
 
   for (const g of groups) {
     try {
@@ -238,8 +263,102 @@ export async function checkUpdate({ pkgPath } = {} as any) {
   return { ...r, needsRestart };
 }
 
+/**
+ * beta 渠道：取包含预发布的版本列表，两条源都支持。
+ *
+ * - GitHub / custom：读公开的 `releases.atom`。`/releases/latest` 只给正式版，
+ *   `/releases` API 吃匿名配额；Atom 同时列出正式版与 prerelease，且不受配额限制。
+ * - Gitee：读镜像的 `beta` 分支 package.json。实测
+ *   https://gitee.com/tdcq9594/qq-bot-roost/raw/beta/package.json 可用。
+ *   注意 Gitee **没有同步 beta tag**（tags 接口里查不到任何 `-beta.*`），
+ *   所以下载阶段必须按 `beta` 分支拉树，不能依赖 tag。
+ * - auto：优先 GitHub，连不上再回退 Gitee beta 分支，与稳定渠道的承诺一致。
+ *
+ * 两种来源都带 `giteeRef: 'beta'`，这样 auto 模式下 GitHub 下载失败切到 Gitee
+ * 时，拉的是 beta 分支而不是默认分支的正式版。
+ *
+ * `deps` 只给单测注入用，避免测试真的访问网络或改动全局镜像配置。
+ */
+export async function checkBeta(cur: string, deps: any = {}) {
+  const mirror = String(deps.mirrorId ?? currentMirror().id);
+  const fetchText = deps.fetchText ?? netFetch;
+
+  if (mirror === 'gitee') {
+    try {
+      return await checkBetaViaGitee(cur, fetchText);
+    } catch (e: any) {
+      return { ok: false, current: cur, error: `Gitee beta 分支读不到版本：${e.message}` };
+    }
+  }
+
+  let xml = '';
+  let lastErr: any = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1200));
+    try {
+      const res = await fetchText(`https://github.com/${REPO}/releases.atom`, {
+        headers: { 'User-Agent': 'qq-bot-roost-updater' },
+        signal: AbortSignal.timeout(10000),
+      }) as any;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      xml = await res.text();
+      break;
+    } catch (e: any) {
+      lastErr = e;
+    }
+  }
+  if (!xml) {
+    if (mirror === 'auto') {
+      try {
+        return await checkBetaViaGitee(cur, fetchText);
+      } catch (e: any) {
+        log.warn(`Gitee beta 检查也失败：${e.message}`);
+      }
+    }
+    return { ok: false, current: cur, error: `连不上 GitHub 发布列表：${lastErr?.message ?? '未知错误'}` };
+  }
+
+  // Atom 每条形如：<link rel="alternate" type="text/html" href=".../releases/tag/vX"/>
+  const tags: string[] = [];
+  for (const m of xml.matchAll(/\/releases\/tag\/(v[\w.-]+)/g)) {
+    if (!tags.includes(m[1])) tags.push(m[1]);
+  }
+  if (!tags.length) {
+    return { ok: true, current: cur, latest: cur, hasUpdate: false, note: '仓库还没有发布版本' };
+  }
+
+  // Atom 按发布时间倒序，不是按版本号；必须自己取语义最高的那个。
+  let best = tags[0] as string;
+  for (const t of tags.slice(1)) {
+    if (compareVersion(t, best) > 0) best = t;
+  }
+  return buildResult(cur, best, { source: 'github-beta', channel: 'beta', giteeRef: 'beta' });
+}
+
+/** 从 Gitee 镜像的 beta 分支读版本；分支存在但 tag 不存在，按分支拉树才拿得到代码。 */
+async function checkBetaViaGitee(cur: string, fetchText: any) {
+  const res = await fetchText(giteeRawUrl(REPO, 'beta', 'package.json'), {
+    headers: { 'User-Agent': 'qq-bot-roost-updater' },
+    signal: AbortSignal.timeout(10000),
+  }) as any;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const pkg = await res.json().catch(() => null) as any;
+  const v = String(pkg?.version ?? '').trim();
+  // 防止 beta 分支被误写成正式版号，导致订阅用户被"升级"到正式渠道
+  if (!/^\d+\.\d+\.\d+-beta\./.test(v)) throw new Error(`beta 分支版本号异常：${v || '空'}`);
+  return buildResult(cur, `v${v}`, {
+    source: 'gitee-beta',
+    channel: 'beta',
+    giteeRef: 'beta',
+    htmlUrl: `https://gitee.com/${giteeRepoOf(REPO)}/tree/beta`,
+  });
+}
+
 async function checkUpdateCore() {
   const cur = await currentVersion();
+  const cfg = await loadGlobalConfig().catch(() => ({} as any));
+  const channel = (cfg as any)?.update?.channel === 'beta' ? 'beta' : 'stable';
+  if (channel === 'beta') return checkBeta(cur);
 
   // 明确选了 Gitee 就别浪费时间去问 GitHub
   if (currentMirror().id === 'gitee') return checkViaGitee(cur);
@@ -288,8 +407,9 @@ async function checkUpdateCore() {
   }
 
   // 302 → Location: https://github.com/OWNER/REPO/releases/tag/v0.5.1
+  // 正则要允许 beta 后缀（v1.2.2-beta.1），否则会截成 v1.2.2 指向不存在的版本。
   const loc = res.headers.get('location') || '';
-  const m = loc.match(/\/releases\/tag\/(v?[\d.]+)/);
+  const m = loc.match(/\/releases\/tag\/(v?\d[\w.-]*)/);
 
   if (!m) {
     // 真的没有 release 时 GitHub 返回 404
@@ -368,6 +488,7 @@ function buildResult(cur, tag, extra = {} as any) {
     ok: true,
     current: cur,
     latest,
+    channel: extra.channel ?? 'stable',
     hasUpdate: compareVersion(cur, latest) < 0,
     tag,
     htmlUrl: `https://github.com/${REPO}/releases/tag/${tag}`,

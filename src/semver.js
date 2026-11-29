@@ -50,7 +50,29 @@ export function compareVersion(a, b) {
         return 1;
     if (!pb.pre)
         return -1;
-    return pa.pre > pb.pre ? 1 : -1;
+    // 预发行号按段比较，数字段按数值：beta.2 < beta.10。
+    // 直接比字符串会把 beta.10 判成比 beta.2 旧，beta 订阅用户会卡在旧版。
+    const xa = pa.pre.split('.');
+    const xb = pb.pre.split('.');
+    for (let i = 0; i < Math.max(xa.length, xb.length); i++) {
+        const a = xa[i];
+        const b = xb[i];
+        if (a === undefined)
+            return -1;
+        if (b === undefined)
+            return 1;
+        if (a === b)
+            continue;
+        const na = /^\d+$/.test(a);
+        const nb = /^\d+$/.test(b);
+        if (na && nb)
+            return Number(a) > Number(b) ? 1 : -1;
+        // 数字段优先于非数字段（简化版 semver：beta.2 < beta.rc）
+        if (na !== nb)
+            return na ? -1 : 1;
+        return a > b ? 1 : -1;
+    }
+    return 0;
 }
 /** 通配写法 `0.5.x` / `0.x` / `*` 能不能匹配这个版本 */
 function matchWildcard(version, token) {

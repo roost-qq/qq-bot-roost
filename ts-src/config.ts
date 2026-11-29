@@ -181,6 +181,11 @@ export const GLOBAL_DEFAULTS = {
     autoCheck: true,
     autoApply: false,
     intervalHours: 6,
+    /**
+     * 检查更新时看哪个渠道：stable（默认，只看正式版）/ beta（含 GitHub prerelease）。
+     * beta 版本只在 GitHub 发，不发 npm；beta 版本的更新照常走签名与指纹校验。
+     */
+    channel: 'stable',
   },
 
     plugins: {

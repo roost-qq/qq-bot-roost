@@ -1837,6 +1837,34 @@ async function loadServices() {
 
 let pendingUpdate = null;
 
+/** beta 订阅开关：即改即存（和发图兼容一样，纯配置、不影响连接） */
+async function loadUpdateChannel() {
+  const box = $('#updChannelBeta');
+  if (!box) return;
+  try {
+    const cfg = await api('/api/config');
+    box.checked = cfg?.update?.channel === 'beta';
+  } catch {
+    // 读不到就按默认 stable 显示，不打断面板
+  }
+}
+
+$('#updChannelBeta')?.addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  try {
+    await api('/api/config', {
+      method: 'PUT',
+      body: JSON.stringify({ update: { channel: on ? 'beta' : 'stable' } }),
+    });
+    // 切完渠道立刻重查一次，让用户马上看到差异
+    checkFrameworkUpdate();
+  } catch (err) {
+    e.target.checked = !on;
+    const msg = $('#updMsg');
+    if (msg) msg.textContent = '渠道切换失败：' + err.message;
+  }
+});
+
 async function checkFrameworkUpdate() {
   const btn = $('#btnCheckUpdate');
   const msg = $('#updMsg');
@@ -1870,6 +1898,7 @@ async function checkFrameworkUpdate() {
     pendingUpdate = d;
     msg.innerHTML =
       `发现新版本 <b>v${escapeHtml(d.latest)}</b>` +
+      (d.channel === 'beta' ? ' <span class="beta-tag">Beta</span>' : '') +
       (d.publishedAt ? `（${escapeHtml(d.publishedAt.slice(0, 10))}）` : '') +
       '<br>更新只替换代码目录，配置 / 存档 / 日志 / 插件都不会动。';
     $('#btnApplyUpdate').hidden = false;
@@ -7893,6 +7922,7 @@ function connectStream() {
   setInterval(pollStatus, 5000);
   bindIntentsUI();
   loadConfig();
+  loadUpdateChannel();
   loadGroups();
   // 后台服务状态：detail 会变（内存、下次重启时间），30 秒刷一次够了
   loadServices();
