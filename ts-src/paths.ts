@@ -69,6 +69,27 @@ export const DIRS = {
    * 不能保证不丢更新（两只鸟同时改，后写的覆盖先写的）。
    */
   gate: path.join(HOME, 'data', 'gate'),
+  /**
+   * 跨机器人共享的插件数据根：`data/shared/<插件id>/`。
+   *
+   * 与 `botsData` 的分工是这套目录设计的第二条轴：
+   *   - `data/bots/<id>/plugins/<插件id>/` 按机器人隔离。凡与 openid、群号、
+   *     该机器人的授权状态绑定的内容必须放这里——openid 换机器人就变。
+   *   - `data/shared/<插件id>/` 跨机器人共用。凡可重建的缓存、下载的运行时、
+   *     模型文件放这里，不必为每只鸟存一份。
+   *
+   * 以前没有这一层，需要共用的插件只能从自己的 `dataDir` 上溯几层去猜 HOME，
+   * 一改目录就失效，外部插件（没有路径工具）更是完全做不到。
+   */
+  shared: path.join(HOME, 'data', 'shared'),
+  /**
+   * 依赖层根：缓存、内容存储（store）、共享包池。
+   *
+   * **不放 `ROOT/node_modules`**：那是 devDependencies 的地盘，`npm ci` 会按
+   * package.json prune 掉插件塞进去的东西，`git clean -xdf` 也会删；而且
+   * 「框架零依赖」是产品承诺，不能自相矛盾（见 `ext-deps.js` 的三条硬原则）。
+   */
+  deps: path.join(HOME, 'data', 'deps'),
 };
 
 export const PATHS = {
@@ -161,11 +182,32 @@ export function botPaths(id) {
      * 给它一个目录，想用 JSON / SQLite / 自己的格式都行。
      */
     pluginDataDirFor: (pluginId) => path.join(base, 'plugins', pluginId),
+    /**
+     * 该插件的**共享**数据目录（不是文件），跨机器人同一份。
+     *
+     * 与 `pluginDataDirFor` 的分工见 `DIRS.shared` 的注释：跟机器人走的东西
+     * 放那边，可重建的缓存放这边。id 会被拼进路径，所以同样要过越界校验。
+     */
+    sharedDataDirFor: (pluginId) => {
+      const p = path.join(DIRS.shared, pluginId);
+      assertInside(DIRS.shared, p, '插件共享目录');
+      return p;
+    },
   };
 }
 
 /** 插件代码目录（全局共享） */
 export const pluginDir = (pluginId) => path.join(DIRS.plugins, pluginId);
+/** pnpm 内容寻址存储：同一版本的包全机只有一份内容，各插件用硬链接引用 */
+export const pnpmStoreDir = () => path.join(DIRS.deps, 'pnpm-store');
+/** npm 的 `_cacache`：只影响下载，不影响磁盘占用，可随时删 */
+export const npmCacheDir = () => path.join(DIRS.deps, 'npm-cache');
+/** pip 的 wheel 缓存：同上 */
+export const pipCacheDir = () => path.join(DIRS.deps, 'pip-cache');
+/** 显式共享包池（`sharedDeps` 声明用），按 `<name>/<version>` 分目录 */
+export const sharedPoolDir = () => path.join(DIRS.deps, 'pool');
+/** 依赖健康检查的最近一次结果 */
+export const depsHealthFile = () => path.join(DIRS.deps, 'health.json');
 
 /** 目录不存在就建。首次启动时由 main 调一次 */
 export async function ensureDirs(botId = null) {
@@ -177,6 +219,13 @@ export async function ensureDirs(botId = null) {
     DIRS.botsConfig,
     DIRS.botsData,
     DIRS.botsLogs,
+    // 共享数据与依赖层：空目录，几十字节，一次建好省得各调用方自己判断
+    DIRS.shared,
+    DIRS.deps,
+    pnpmStoreDir(),
+    npmCacheDir(),
+    pipCacheDir(),
+    sharedPoolDir(),
   ];
   if (botId) {
     const p = botPaths(botId);

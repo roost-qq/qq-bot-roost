@@ -69,7 +69,7 @@ function fakeLogger(quiet) {
  * 造一个够用的 ctx。
  * @param {object} [opts]
  */
-export function makeCtx({ id = 'test', config = {}, quiet = true, dataDir = null, registry = null, isOwner: isOwnerFn = null, can: canFn = null, } = {}) {
+export function makeCtx({ id = 'test', config = {}, quiet = true, dataDir = null, sharedDir = null, registry = null, isOwner: isOwnerFn = null, can: canFn = null, } = {}) {
     const commands = new Map();
     const menus = [];
     const listeners = new Map();
@@ -96,6 +96,8 @@ export function makeCtx({ id = 'test', config = {}, quiet = true, dataDir = null
         storage: memoryStorage(),
         // 插件要落文件（图片缓存之类）时用；不传就给个临时目录
         dataDir: dataDir ?? path.join(os.tmpdir(), `roost-plugin-${id}-${process.pid}`),
+        // 跨机器人共享目录；不传时给个临时目录，插件读它不会拿到 undefined
+        sharedDir: sharedDir ?? path.join(os.tmpdir(), `roost-shared-${id}-${process.pid}`),
         logger: fakeLogger(quiet),
         md: {
             cmdInput: (cmd, text) => `<qqbot-cmd-input cmd="${cmd}" show="${text}" />`,

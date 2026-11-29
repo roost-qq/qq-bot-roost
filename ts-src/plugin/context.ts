@@ -575,6 +575,19 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
      */
     dataDir: paths.pluginDataDirFor(id),
     /**
+     * 插件自己的**共享**目录：data/shared/<插件id>/，跨机器人同一份。
+     *
+     * 与 `dataDir` 的分工（选错了会留下很难查的 bug）：
+     *   - `dataDir`   按机器人隔离。跟 openid / 群号 / 这只鸟的授权状态绑定的
+     *                 东西放这里——openid 换机器人就变，共用等于全部对不上。
+     *   - `sharedDir` 跨机器人共用。可重建的渲染缓存、下载的运行时、
+     *                 模型文件放这里，不必每只鸟存一份。
+     *
+     * 写入约定：同一插件的多只鸟可能并发跑，共享目录里的写入必须原子
+     * （写临时文件后 rename），且**不得存唯一副本**——这一层被要求能整个删掉重建。
+     */
+    sharedDir: paths.sharedDataDirFor(id),
+    /**
      * Markdown 与消息内交互标签的构造工具。
      *   ctx.md.cmdInput('/签到', '签到')  → 点了把 /签到 插进输入框（群聊可用）
      *   ctx.md.cmdEnter('/签到')         → 点了直接发（群聊不支持）

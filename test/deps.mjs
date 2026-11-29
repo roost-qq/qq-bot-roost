@@ -14,10 +14,11 @@
  */
 
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { bundledRuntimeRoots, detectRuntimes, ensurePluginDeps } from '../src/plugin/deps.js';
+import { npmCacheDir, pnpmStoreDir } from '../src/paths.js';
 
 let pass = 0;
 const fails = [];
@@ -48,9 +49,15 @@ const clean = (dir) => {
 /** 完全没有运行时（既没 npm 也没 pnpm，也没有 DSH 自带那份） */
 const NO_RUNTIME = { python: null, installer: null, bundled: {} };
 
-/** 假安装器：用当前 node 跑一段脚本，不联网也能验调用链 */
+/**
+ * 假安装器：用当前 node 跑一段脚本，不联网也能验调用链。
+ *
+ * 末尾的 `--` 是必须的：框架会往安装参数后面追加 `--cache <dir>` /
+ * `--store-dir <dir>`，没有分隔符时 node 会把它们当成自己的选项并报
+ * `bad option`，测试就成了「验证框架挂了」的假失败。
+ */
 function fakeInstaller(script) {
-  return { kind: 'npm', cmd: process.execPath, args: ['-e', script], label: '假 npm' };
+  return { kind: 'npm', cmd: process.execPath, args: ['-e', script, '--'], label: '假 npm' };
 }
 
 /* ---------------- 自带运行时探测 ---------------- */
@@ -195,6 +202,78 @@ await ok('没有 package.json：什么都不做，也不炸', async () => {
     assert.deepEqual(r.warnings, []);
   } finally {
     clean(dir);
+  }
+});
+
+/* ---------------- 安装参数：共用缓存 / 存储 ---------------- */
+
+/**
+ * 假安装器：把最终参数写进文件。
+ *
+ * 与 `fakeInstaller` 同一个 `--` 约定；`kind` 决定框架追加哪一组参数
+ * （npm 走 `--cache`，pnpm 走 `--store-dir`）。
+ */
+function argvRecorder(file, kind) {
+  const script = `require('fs').writeFileSync(${JSON.stringify(file)}, process.argv.slice(1).join('\\n'))`;
+  return { kind, cmd: process.execPath, args: ['-e', script, '--'], label: `假 ${kind}` };
+}
+
+await ok('npm：参数里带共用缓存目录', async () => {
+  const dir = pluginDir({ name: 'x', dependencies: { a: '^1.0.0' } });
+  const tmp = mkdtempSync(path.join(tmpdir(), 'roost-argv-'));
+  const file = path.join(tmp, 'argv.txt');
+  try {
+    await ensurePluginDeps({
+      dir,
+      manifest: {},
+      runtimes: { python: null, installer: argvRecorder(file, 'npm') },
+    });
+    const argv = readFileSync(file, 'utf8');
+    assert.match(argv, /--cache/);
+    assert.ok(argv.includes(npmCacheDir()), `应指向 ${npmCacheDir()}，实际：${argv}`);
+  } finally {
+    clean(dir);
+    clean(tmp);
+  }
+});
+
+await ok('pnpm：带 --store-dir，且默认不是 hoisted', async () => {
+  const dir = pluginDir({ name: 'x', dependencies: { a: '^1.0.0' } });
+  const tmp = mkdtempSync(path.join(tmpdir(), 'roost-argv-'));
+  const file = path.join(tmp, 'argv.txt');
+  try {
+    await ensurePluginDeps({
+      dir,
+      manifest: {},
+      runtimes: { python: null, installer: argvRecorder(file, 'pnpm') },
+    });
+    const argv = readFileSync(file, 'utf8');
+    assert.match(argv, /--store-dir/);
+    assert.ok(argv.includes(pnpmStoreDir()), `应指向 ${pnpmStoreDir()}，实际：${argv}`);
+    assert.doesNotMatch(argv, /node-linker=hoisted/, '默认必须 isolated，否则 store 的内容共享用不上');
+  } finally {
+    clean(dir);
+    clean(tmp);
+  }
+});
+
+await ok('pnpm + strict=false：退回 hoisted，作为写坏插件的退路', async () => {
+  const dir = pluginDir({ name: 'x', dependencies: { a: '^1.0.0' } });
+  const tmp = mkdtempSync(path.join(tmpdir(), 'roost-argv-'));
+  const file = path.join(tmp, 'argv.txt');
+  try {
+    await ensurePluginDeps({
+      dir,
+      manifest: {},
+      strict: false,
+      runtimes: { python: null, installer: argvRecorder(file, 'pnpm') },
+    });
+    const argv = readFileSync(file, 'utf8');
+    assert.match(argv, /node-linker=hoisted/);
+    assert.match(argv, /--store-dir/, '退回 hoisted 也不该丢掉共用 store');
+  } finally {
+    clean(dir);
+    clean(tmp);
   }
 });
 

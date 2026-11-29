@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
@@ -6,6 +7,36 @@ import { PROTOCOL_VERSION, DEFAULTS, serializeMessage, parseLine } from './proto
 import { ExternalBridge, normalizeCapabilities } from './bridge.js';
 import { scopeOf, LEVEL, NO_PERM } from '../roles.js';
 import { inheritedEnv } from './env.js';
+/**
+ * 本地图路径校验（v2 协议的 `imagePath`）。
+ *
+ * 规则：解析后的**真实**路径必须落在给定某个根之内。必须比 realpath ——
+ * Windows 上插件目录里出现 junction 是常态（`repairModuleLinks()` 就是靠它
+ * 修 `file:` 依赖），只比字面路径的话，插件建一个指向外部的链接就能读到任意文件。
+ *
+ * 目标文件不存在时按字面路径判断：它本来就发不出去，不必为「不存在」单独报越界。
+ *
+ * 抽成模块级函数是为了可测：`#imageFrame` 是私有方法，端到端测它要起子进程，
+ * 而这里的分支（越界 / junction 逃逸 / 相对路径）用纯函数几行就能钉住。
+ *
+ * @param {string} imagePath 插件给的路径（相对路径按第一个根解析）
+ * @param {string[]} roots 允许的根（调用方应已取过 realpath）
+ * @returns {string|null} 合规返回 resolve 后的路径，越界返回 null
+ */
+export function checkLocalImagePath(imagePath, roots) {
+    if (!Array.isArray(roots) || !roots.length)
+        return null;
+    const resolved = path.resolve(roots[0], String(imagePath));
+    let real = resolved;
+    try {
+        real = realpathSync(resolved);
+    }
+    catch {
+        // 不存在：按字面路径判，后面的读盘会自然失败
+    }
+    const inside = roots.some((r) => real === r || real.startsWith(r + path.sep));
+    return inside ? resolved : null;
+}
 /**
  * 传给插件子进程的环境变量白名单，见 ./env.js —— 与依赖安装共用同一份，
  * 避免两处漂移。密钥、面板访问口令、webhook 配置一概不给。
@@ -22,13 +53,15 @@ import { inheritedEnv } from './env.js';
  *   - 进程崩溃时结束所有挂起请求，并按次数上限自动重启
  */
 export class SubprocessPlugin {
-    constructor({ dir, manifest, pythonPath = null, goPath = null, botId = '-', dataDir = null, allocation, cfg, roles, isOwner, ctx = null }) {
+    constructor({ dir, manifest, pythonPath = null, goPath = null, botId = '-', dataDir = null, sharedDir = null, allocation, cfg, roles, isOwner, ctx = null }) {
         this.dir = dir;
         this.manifest = manifest;
         this.id = manifest.id;
         this.botId = botId;
         // 该插件专属的数据目录，插件想怎么存都行（JSON / SQLite / 自定义格式）
         this.dataDir = dataDir ?? null;
+        // 跨机器人共享的数据目录（data/shared/<id>），可重建的缓存放这里
+        this.sharedDir = sharedDir ?? null;
         // 依赖安装器解析出的解释器（可能是插件目录里的 .venv），没有就用系统默认
         this.pythonPath = pythonPath;
         this.goPath = goPath;
@@ -144,12 +177,14 @@ export class SubprocessPlugin {
             },
         });
         // 先把数据目录建好再 init，插件收到就能直接写
-        if (this.dataDir) {
+        for (const dir of [this.dataDir, this.sharedDir]) {
+            if (!dir)
+                continue;
             try {
-                await fs.mkdir(this.dataDir, { recursive: true });
+                await fs.mkdir(dir, { recursive: true });
             }
             catch (e) {
-                this.log.warn(`创建数据目录失败: ${e.message}`);
+                this.log.warn(`创建数据目录失败（${dir}）：${e.message}`);
             }
         }
         this.#send({
@@ -162,9 +197,11 @@ export class SubprocessPlugin {
             prefix: this.cfg.commandPrefix || '/',
             // 外部插件没有 storage 协议，给它一个专属目录自己存
             dataDir: this.dataDir,
+            // 跨机器人共享目录：可重建的缓存 / 下载的运行时放这里，不必每只鸟一份
+            sharedDir: this.sharedDir,
             // v2：能力声明 + 通用 call/invoke 通道；v1 插件忽略这些字段即可
             capabilities: this.bridge?.caps ?? {},
-            features: ['rpc', 'localImage', 'send', 'schedule', 'events'],
+            features: ['rpc', 'localImage', 'send', 'schedule', 'events', 'sharedData'],
         });
         try {
             await this.readyPromise;
@@ -413,8 +450,31 @@ export class SubprocessPlugin {
         }
     }
     /**
+     * 本地图允许的根：按机器人的 dataDir 与跨机器人的 sharedDir。
+     *
+     * 两个根都先取 realpath 再比较：Windows 上插件目录里出现 junction 是常态
+     * （`repairModuleLinks()` 就是靠它修 `file:` 依赖），只比字面路径的话，
+     * 插件建一个指向外部的链接就能读到任意文件。
+     */
+    #localImageRoots() {
+        const roots = [];
+        for (const dir of [this.dataDir, this.sharedDir]) {
+            if (!dir)
+                continue;
+            let real = path.resolve(dir);
+            try {
+                real = realpathSync(real);
+            }
+            catch {
+                // 目录还没建出来时按字面路径算，后面读盘自然会失败
+            }
+            roots.push(real);
+        }
+        return roots;
+    }
+    /**
      * 处理 v2 的本地图 / 内存图帧。
-     * 本地路径必须落在插件自己的 dataDir 内，否则等于把任意文件读权限送给插件。
+     * 本地路径必须落在插件的 dataDir 或 sharedDir 内，否则等于把任意文件读权限送给插件。
      */
     #imageFrame(o) {
         if (!o.imagePath && !o.imageBase64)
@@ -427,15 +487,14 @@ export class SubprocessPlugin {
             return {};
         }
         if (o.imagePath) {
-            const root = this.dataDir ? path.resolve(this.dataDir) : null;
-            if (!root)
+            const roots = this.#localImageRoots();
+            if (!roots.length)
                 return { text: '' };
-            const resolved = path.resolve(root, String(o.imagePath));
-            const inside = resolved === root || resolved.startsWith(root + path.sep);
-            if (!inside) {
+            const resolved = checkLocalImagePath(o.imagePath, roots);
+            if (!resolved) {
                 this.#send({
                     t: 'res', seq: o.seq, ok: false, action: 'reply',
-                    error: 'imagePath 超出插件 dataDir，已拒绝', code: 'PATH_DENIED',
+                    error: 'imagePath 超出插件 dataDir / sharedDir，已拒绝', code: 'PATH_DENIED',
                 });
                 return {};
             }
