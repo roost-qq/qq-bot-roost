@@ -2152,6 +2152,13 @@ async function startWebServerInstance({
               loginPasswordSet: Boolean(globalCfg.webui?.loginPassword),
             },
             logLevel: globalCfg.logLevel ?? 'info',
+            // 框架自更新渠道（全局）。stable 只看正式版，beta 连 GitHub 预发布一起看。
+            update: {
+              channel: (globalCfg as any)?.update?.channel === 'beta' ? 'beta' : 'stable',
+              autoCheck: (globalCfg as any)?.update?.autoCheck !== false,
+              autoApply: (globalCfg as any)?.update?.autoApply === true,
+              intervalHours: Number((globalCfg as any)?.update?.intervalHours) || 6,
+            },
             /**
              * 自更新签名校验（全局设置；字段仍是 security.trust.*）。只回「开没开」和「有没有公钥」——
              * 公钥本身是公开的，但配置里可能是整段 PEM，回显没意义还占地方。
@@ -2242,6 +2249,18 @@ async function startWebServerInstance({
               ...(globalCfg.security ?? {}),
               trust: { ...(globalCfg.security?.trust ?? {}), enforce: body.security.trust.enforce },
             };
+            await saveGlobalConfig?.(globalCfg).catch(() => {});
+          }
+          /**
+           * 自更新渠道（全局）。只接受 stable / beta 两个字面量：
+           * 写错值落盘会让用户永远检查不到更新，且面板看不出哪里错。
+           * 切渠道后下次检查立即生效（updater 每次现读全局配置）。
+           */
+          if (body.update && ['stable', 'beta'].includes(body.update.channel)) {
+            globalCfg.update = {
+              ...((globalCfg as any).update ?? {}),
+              channel: body.update.channel,
+            } as any;
             await saveGlobalConfig?.(globalCfg).catch(() => {});
           }
           if (body.whitelist && typeof body.whitelist === 'object') {

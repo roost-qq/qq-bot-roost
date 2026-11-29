@@ -632,6 +632,16 @@
       <div class="hint" id="updMsg">
         从 GitHub 检查新版本。更新只替换代码目录，<strong>配置、存档、日志、插件都不会动</strong>，更新后需重启程序。
       </div>
+      <label class="switch" style="margin-top:10px">
+        <input type="checkbox" id="updChannelBeta">
+        订阅 beta 版（检查更新时包含 beta 分支版本）
+        <span class="beta-tag" title="beta 版按分支发布，不建 Release、不发 npm；风险高于正式版">Beta</span>
+      </label>
+      <div class="hint">
+        beta 版会先合入 <code>beta</code> 分支验证，确认稳定后才发正式版。开启后检查更新会提示最新的 beta 版，
+        更新同样经过签名与内容指纹校验；<b>不自动安装</b>。GitHub 与 Gitee 镜像都从
+        <code>beta</code> 分支读取版本与指纹。
+      </div>
     </div>
 
     <div class="box">
