@@ -233,8 +233,70 @@ export async function checkUpdate({ pkgPath } = {}) {
     }
     return { ...r, needsRestart };
 }
+/**
+ * beta 渠道：从 GitHub 的 releases.atom 取包含预发布的版本列表。
+ *
+ * 为什么用 Atom 而不是 API：
+ *   - `/releases/latest` 只返回正式版，看不到 beta；
+ *   - `/releases` API 会消耗匿名 60 次/小时配额，与「尽量不用 API」的既有原则冲突；
+ *   - Atom 是公开静态源，正式版与预发布版都在里面，且不带配额限制。
+ *
+ * beta 只在 GitHub 发布（不发 npm），所以这里固定走 GitHub 源；
+ * 用户选了 Gitee 镜像时明确告知不支持，而不是拿默认分支的正式版冒充 beta。
+ */
+async function checkBeta(cur) {
+    if (currentMirror().id === 'gitee') {
+        return {
+            ok: false,
+            current: cur,
+            error: 'beta 渠道只支持 GitHub 源（beta 版本只在 GitHub 发布），请把下载源切回 GitHub / 自动',
+        };
+    }
+    let xml = '';
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0)
+            await new Promise((r) => setTimeout(r, 1200));
+        try {
+            const res = await netFetch(`https://github.com/${REPO}/releases.atom`, {
+                headers: { 'User-Agent': 'qq-bot-roost-updater' },
+                signal: AbortSignal.timeout(10000),
+            });
+            if (!res.ok)
+                throw new Error(`HTTP ${res.status}`);
+            xml = await res.text();
+            break;
+        }
+        catch (e) {
+            lastErr = e;
+        }
+    }
+    if (!xml) {
+        return { ok: false, current: cur, error: `连不上 GitHub 发布列表：${lastErr?.message ?? '未知错误'}` };
+    }
+    // Atom 每条形如：<link rel="alternate" type="text/html" href=".../releases/tag/vX"/>
+    const tags = [];
+    for (const m of xml.matchAll(/\/releases\/tag\/(v[\w.-]+)/g)) {
+        if (!tags.includes(m[1]))
+            tags.push(m[1]);
+    }
+    if (!tags.length) {
+        return { ok: true, current: cur, latest: cur, hasUpdate: false, note: '仓库还没有发布版本' };
+    }
+    // Atom 按发布时间倒序，不是按版本号；必须自己取语义最高的那个。
+    let best = tags[0];
+    for (const t of tags.slice(1)) {
+        if (compareVersion(t, best) > 0)
+            best = t;
+    }
+    return buildResult(cur, best, { source: 'github-beta', channel: 'beta' });
+}
 async function checkUpdateCore() {
     const cur = await currentVersion();
+    const cfg = await loadGlobalConfig().catch(() => ({}));
+    const channel = cfg?.update?.channel === 'beta' ? 'beta' : 'stable';
+    if (channel === 'beta')
+        return checkBeta(cur);
     // 明确选了 Gitee 就别浪费时间去问 GitHub
     if (currentMirror().id === 'gitee')
         return checkViaGitee(cur);
@@ -284,8 +346,9 @@ async function checkUpdateCore() {
         }
     }
     // 302 → Location: https://github.com/OWNER/REPO/releases/tag/v0.5.1
+    // 正则要允许 beta 后缀（v1.2.2-beta.1），否则会截成 v1.2.2 指向不存在的版本。
     const loc = res.headers.get('location') || '';
-    const m = loc.match(/\/releases\/tag\/(v?[\d.]+)/);
+    const m = loc.match(/\/releases\/tag\/(v?\d[\w.-]*)/);
     if (!m) {
         // 真的没有 release 时 GitHub 返回 404
         if (res.status === 404) {
@@ -364,6 +427,7 @@ function buildResult(cur, tag, extra = {}) {
         ok: true,
         current: cur,
         latest,
+        channel: extra.channel ?? 'stable',
         hasUpdate: compareVersion(cur, latest) < 0,
         tag,
         htmlUrl: `https://github.com/${REPO}/releases/tag/${tag}`,

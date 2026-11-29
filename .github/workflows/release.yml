@@ -52,7 +52,9 @@ name: 发版
 
 on:
   push:
-    branches: [master, main]
+    # beta 分支：每次合并都发 GitHub prerelease（不发 npm），供订阅 beta 的用户验证。
+    # master / main：带 release 标签的 PR 合并后发正式版。
+    branches: [master, main, beta]
   workflow_dispatch:
 
 # 同一分支的连续 push 串行处理，避免两个发版 run 同时抢着建同一个 tag。
@@ -90,6 +92,36 @@ jobs:
         run: |
           ver=$(node -p "require('./package.json').version")
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+          # beta 分支：只发 GitHub prerelease，不发 npm，也不需要 release 标签
+          # （合并进 beta 本身即显式意图：这批改动要给用户先测）。
+          if [ "$GITHUB_REF_NAME" = "beta" ]; then
+            if [[ "$ver" != *-beta.* ]]; then
+              echo "::error::beta 分支的版本必须带 -beta.N 后缀（当前 $ver）" >&2
+              exit 1
+            fi
+            if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null 2>&1; then
+              tag_sha=$(git rev-list -n 1 "v$ver")
+              if [ "$tag_sha" = "$GITHUB_SHA" ]; then mode=beta_resume; else mode=skip; fi
+            else
+              mode=beta_release
+            fi
+            echo "beta 分支模式：$mode（只发 GitHub prerelease，不发 npm）"
+            echo "mode=$mode" >> "$GITHUB_OUTPUT"
+            echo "no_label=0" >> "$GITHUB_OUTPUT"
+            echo "channel=beta" >> "$GITHUB_OUTPUT"
+            # beta 也要求 notes 顶部段版本一致，便于面板显示对应说明
+            head_line=$(grep -m1 '^## v' RELEASE_NOTES.md || true)
+            notes_ver=$(printf '%s' "$head_line" | sed -nE 's/^## v([0-9][0-9A-Za-z.-]*).*/\1/p')
+            if [ "$notes_ver" != "$ver" ]; then
+              echo "::error::RELEASE_NOTES 顶部段是 v$notes_ver，package.json 是 v$ver" >&2
+              exit 1
+            fi
+            title=$(printf '%s' "$head_line" | sed -E 's/^## (v[0-9][0-9A-Za-z.-]*)：/\1 — /')
+            echo "title=$title" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "channel=stable" >> "$GITHUB_OUTPUT"
 
           # 三段式判定：看当前版本的 tag 在不在、指向哪。
           # 递增校验在下面的独立块做，这里只认「这个版本的 tag 建没建」，不重复比大小。
@@ -330,7 +362,7 @@ jobs:
         run: awk '/^## v/{n++} n==1' RELEASE_NOTES.md > "$RUNNER_TEMP/release-body.md"
 
       - name: 建 tag（已存在则跳过 · 指向本次发布的提交）
-        if: needs.check.outputs.mode == 'release'
+        if: needs.check.outputs.mode == 'release' || needs.check.outputs.mode == 'beta_release'
         shell: bash
         run: |
           ver="${{ needs.check.outputs.version }}"
@@ -354,7 +386,10 @@ jobs:
             echo "Release $tag 已存在，跳过（不覆盖人工内容）"
             exit 0
           fi
-          gh release create "$tag" --title "${{ needs.check.outputs.title }}" --notes-file "$RUNNER_TEMP/release-body.md"
+          # beta 标为 prerelease：releases/latest 仍指向正式版，稳定渠道用户不受影响
+          prerelease=''
+          if [ "${{ needs.check.outputs.channel }}" = "beta" ]; then prerelease='--prerelease'; fi
+          gh release create "$tag" --title "${{ needs.check.outputs.title }}" --notes-file "$RUNNER_TEMP/release-body.md" $prerelease
 
       # 清单和签名**成对**挂在 Release 上，updater 优先从这里拉（见 src/updater.js 的 fetchSums）。
       #
@@ -372,7 +407,8 @@ jobs:
           gh release upload "$tag" SHA256SUMS SHA256SUMS.sig --clobber
           echo "已上传 SHA256SUMS 与 SHA256SUMS.sig 到 $tag"
 
-      - name: 发 npm（OIDC trusted publishing · 已发布则跳过）
+      - name: 发 npm（OIDC trusted publishing · 仅正式版）
+        if: needs.check.outputs.channel != 'beta'
         shell: bash
         env:
           VER: ${{ needs.check.outputs.version }}
@@ -392,7 +428,8 @@ jobs:
             exit 1
           fi
 
-      - name: 发后自检：Release + npm 版本都指向新版本
+      - name: 发后自检：Release + npm 版本都指向新版本（正式版）
+        if: needs.check.outputs.channel != 'beta'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -431,26 +468,30 @@ jobs:
           done
           echo "OK：Release 附件齐全（$assets）"
 
-      - name: beta 标签对齐（OIDC dist-tag · 幂等）
+      - name: beta 自检：prerelease 存在、附件齐全、正式渠道不受影响
+        if: needs.check.outputs.channel == 'beta'
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pkg="qq-bot-roost"
-          beta=$(npm view "$pkg" dist-tags.beta 2>/dev/null || true)
-          latest=$(npm view "$pkg" dist-tags.latest 2>/dev/null || true)
-          if [ -z "$beta" ]; then
-            echo "该包没有 beta 标签，跳过对齐"
-            exit 0
+          ver="${{ needs.check.outputs.version }}"
+          tag="v$ver"
+          info=$(gh release view "$tag" --json isPrerelease,tagName,assets --jq '[.isPrerelease,.tagName,([.assets[].name]|join(","))]|@tsv' 2>/dev/null || true)
+          if [ -z "$info" ]; then
+            echo "::error::beta Release $tag 不存在" >&2
+            exit 1
           fi
-          if [ "$beta" = "$latest" ]; then
-            echo "beta 已等于 latest=$latest，无需对齐"
-            exit 0
+          pre=$(printf '%s' "$info" | cut -f1)
+          got_tag=$(printf '%s' "$info" | cut -f2)
+          assets=$(printf '%s' "$info" | cut -f3)
+          if [ "$pre" != "true" ] || [ "$got_tag" != "$tag" ]; then
+            echo "::error::$tag 必须是 prerelease（isPrerelease=$pre）" >&2
+            exit 1
           fi
-          # 规则：正式版高于 beta 就把 beta 指到最新版；beta 更高就保留测试通道不动。
-          # 预发布号（1.2.3-beta.1）按 sort -V 也比正式版大，正好落入「不动」。
-          bigger=$(printf '%s\n%s\n' "$beta" "$latest" | sort -V | tail -1)
-          if [ "$bigger" = "$beta" ]; then
-            echo "beta=$beta 不低于 latest=$latest，保留测试通道不动"
-            exit 0
-          fi
-          npm dist-tag add "$pkg@$latest" beta
-          echo "beta 已从 $beta 对齐到 $latest"
+          for need in SHA256SUMS SHA256SUMS.sig; do
+            case ",$assets," in
+              *",$need,"*) ;;
+              *) echo "::error::beta Release 缺附件 $need" >&2; exit 1 ;;
+            esac
+          done
+          echo "OK：beta prerelease $tag 与签名附件齐全；releases/latest 仍指向正式版"
