@@ -102,19 +102,15 @@ test('beta 分支版本号不是预发布时拒绝，不用正式版冒充 beta'
   assert.match(r.error, /beta 分支版本号异常/);
 });
 
-test('GitHub Atom 的 beta 结果也带 giteeRef=beta，供下载回退用', async () => {
-  const xml = [
-    '<feed>',
-    '<entry><link rel="alternate" href="https://github.com/roost-qq/qq-bot-roost/releases/tag/v1.2.1"/></entry>',
-    '<entry><link rel="alternate" href="https://github.com/roost-qq/qq-bot-roost/releases/tag/v1.2.2-beta.3"/></entry>',
-    '</feed>',
-  ].join('');
+test('GitHub beta 分支结果带 giteeRef=beta，供下载回退用', async () => {
   const r = await checkBeta('1.2.1', {
     mirrorId: 'auto',
-    fetchText: fakeFetch({ 'releases.atom': xml }),
+    fetchText: fakeFetch({
+      'raw.githubusercontent.com/': JSON.stringify({ version: '1.2.2-beta.4' }),
+    }),
   });
   assert.equal(r.ok, true);
-  assert.equal(r.latest, '1.2.2-beta.3');
+  assert.equal(r.latest, '1.2.2-beta.4');
   assert.equal(r.source, 'github-beta');
   assert.equal(r.giteeRef, 'beta');
   assert.equal(r.hasUpdate, true);

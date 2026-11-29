@@ -52,17 +52,12 @@ name: 发版
 
 on:
   push:
-    # beta 分支：每次合并都发 GitHub prerelease（不发 npm），供订阅 beta 的用户验证。
-    # master / main：带 release 标签的 PR 合并后发正式版。
+    # beta 分支：合并 PR 并升版本号即算发版——只校验版本号后缀与指纹，
+    # 不建 tag、不建 Release、不发 npm；订阅 beta 的用户从 beta 分支的
+    # package.json 读版本号，指纹也从该分支取。
+    # master / main：带 release 标签的 PR 合并后发正式版（tag + Release + npm）。
     branches: [master, main, beta]
   workflow_dispatch:
-    inputs:
-      action:
-        description: '维护操作（默认走正常发版判定）'
-        required: false
-        default: 'none'
-        type: choice
-        options: [none, remove-npm-beta-tag]
 
 # 同一分支的连续 push 串行处理，避免两个发版 run 同时抢着建同一个 tag。
 concurrency:
@@ -103,24 +98,17 @@ jobs:
           ver=$(node -p "require('./package.json').version")
           echo "version=$ver" >> "$GITHUB_OUTPUT"
 
-          # beta 分支：只发 GitHub prerelease，不发 npm，也不需要 release 标签
-          # （合并进 beta 本身即显式意图：这批改动要给用户先测）。
+          # beta 分支：合并 PR 并升版本号即完成"发版"，不建 tag、不建 Release、
+          # 不发 npm。用户侧从 beta 分支的 package.json 读版本号，指纹也从该分支取。
           if [ "$GITHUB_REF_NAME" = "beta" ]; then
             if [[ "$ver" != *-beta.* ]]; then
               echo "::error::beta 分支的版本必须带 -beta.N 后缀（当前 $ver）" >&2
               exit 1
             fi
-            if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null 2>&1; then
-              tag_sha=$(git rev-list -n 1 "v$ver")
-              if [ "$tag_sha" = "$GITHUB_SHA" ]; then mode=beta_resume; else mode=skip; fi
-            else
-              mode=beta_release
-            fi
-            echo "beta 分支模式：$mode（只发 GitHub prerelease，不发 npm）"
-            echo "mode=$mode" >> "$GITHUB_OUTPUT"
+            echo "beta 分支模式：beta_norelease（只校验版本号与指纹，不建 tag / Release / npm）"
+            echo "mode=beta_norelease" >> "$GITHUB_OUTPUT"
             echo "no_label=0" >> "$GITHUB_OUTPUT"
             echo "channel=beta" >> "$GITHUB_OUTPUT"
-            # beta 也要求 notes 顶部段版本一致，便于面板显示对应说明
             head_line=$(grep -m1 '^## v' RELEASE_NOTES.md || true)
             notes_ver=$(printf '%s' "$head_line" | sed -nE 's/^## v([0-9][0-9A-Za-z.-]*).*/\1/p')
             if [ "$notes_ver" != "$ver" ]; then
@@ -244,7 +232,7 @@ jobs:
   release:
     name: 建 tag / 验签 / Release / 发 npm / 发后自检
     needs: check
-    if: needs.check.outputs.mode != 'skip'
+    if: needs.check.outputs.mode == 'release' || needs.check.outputs.mode == 'resume'
     runs-on: ubuntu-latest
     environment: Release       # required reviewers = 主人；合并后仍需人工点批准才发
     permissions:
@@ -372,7 +360,7 @@ jobs:
         run: awk '/^## v/{n++} n==1' RELEASE_NOTES.md > "$RUNNER_TEMP/release-body.md"
 
       - name: 建 tag（已存在则跳过 · 指向本次发布的提交）
-        if: needs.check.outputs.mode == 'release' || needs.check.outputs.mode == 'beta_release'
+        if: needs.check.outputs.mode == 'release' || needs.check.outputs.mode == 'resume'
         shell: bash
         run: |
           ver="${{ needs.check.outputs.version }}"
@@ -396,10 +384,7 @@ jobs:
             echo "Release $tag 已存在，跳过（不覆盖人工内容）"
             exit 0
           fi
-          # beta 标为 prerelease：releases/latest 仍指向正式版，稳定渠道用户不受影响
-          prerelease=''
-          if [ "${{ needs.check.outputs.channel }}" = "beta" ]; then prerelease='--prerelease'; fi
-          gh release create "$tag" --title "${{ needs.check.outputs.title }}" --notes-file "$RUNNER_TEMP/release-body.md" $prerelease
+          gh release create "$tag" --title "${{ needs.check.outputs.title }}" --notes-file "$RUNNER_TEMP/release-body.md"
 
       # 清单和签名**成对**挂在 Release 上，updater 优先从这里拉（见 src/updater.js 的 fetchSums）。
       #
@@ -477,64 +462,3 @@ jobs:
             esac
           done
           echo "OK：Release 附件齐全（$assets）"
-
-      - name: beta 自检：prerelease 存在、附件齐全、正式渠道不受影响
-        if: needs.check.outputs.channel == 'beta'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ver="${{ needs.check.outputs.version }}"
-          tag="v$ver"
-          info=$(gh release view "$tag" --json isPrerelease,tagName,assets --jq '[.isPrerelease,.tagName,([.assets[].name]|join(","))]|@tsv' 2>/dev/null || true)
-          if [ -z "$info" ]; then
-            echo "::error::beta Release $tag 不存在" >&2
-            exit 1
-          fi
-          pre=$(printf '%s' "$info" | cut -f1)
-          got_tag=$(printf '%s' "$info" | cut -f2)
-          assets=$(printf '%s' "$info" | cut -f3)
-          if [ "$pre" != "true" ] || [ "$got_tag" != "$tag" ]; then
-            echo "::error::$tag 必须是 prerelease（isPrerelease=$pre）" >&2
-            exit 1
-          fi
-          for need in SHA256SUMS SHA256SUMS.sig; do
-            case ",$assets," in
-              *",$need,"*) ;;
-              *) echo "::error::beta Release 缺附件 $need" >&2; exit 1 ;;
-            esac
-          done
-          echo "OK：beta prerelease $tag 与签名附件齐全；releases/latest 仍指向正式版"
-
-  # 一次性维护入口：清掉历史遗留的 npm beta dist-tag（beta 现在只发 GitHub）。
-  # 本地 npm 令牌没有 dist-tag 写权限，只能靠 OIDC trusted publishing。
-  # 仅管理员可 workflow_dispatch；日常发版不会触发。
-  remove-npm-beta-tag:
-    name: 删除遗留的 npm beta 标签
-    if: github.event_name == 'workflow_dispatch' && inputs.action == 'remove-npm-beta-tag'
-    runs-on: ubuntu-latest
-    environment: Release
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
-          package-manager-cache: false
-      - name: 升级 npm（OIDC 改 dist-tag 要 >= 11.21.0）
-        shell: bash
-        run: npm i -g npm@^11.21.0
-      - name: 删除 dist-tag beta
-        shell: bash
-        run: |
-          pkg="qq-bot-roost"
-          beta=$(npm view "$pkg" dist-tags.beta 2>/dev/null || true)
-          if [ -z "$beta" ]; then
-            echo "包 $pkg 已无 beta 标签，无需删除"
-            exit 0
-          fi
-          echo "删除前：beta=$beta"
-          npm dist-tag rm "$pkg" beta
-          echo "删除后：$(npm view "$pkg" dist-tags --json)"

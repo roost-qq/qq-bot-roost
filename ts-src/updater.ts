@@ -266,78 +266,45 @@ export async function checkUpdate({ pkgPath } = {} as any) {
 /**
  * beta 渠道：取包含预发布的版本列表，两条源都支持。
  *
- * - GitHub / custom：读公开的 `releases.atom`。`/releases/latest` 只给正式版，
- *   `/releases` API 吃匿名配额；Atom 同时列出正式版与 prerelease，且不受配额限制。
- * - Gitee：读镜像的 `beta` 分支 package.json。实测
- *   https://gitee.com/tdcq9594/qq-bot-roost/raw/beta/package.json 可用。
- *   注意 Gitee **没有同步 beta tag**（tags 接口里查不到任何 `-beta.*`），
- *   所以下载阶段必须按 `beta` 分支拉树，不能依赖 tag。
- * - auto：优先 GitHub，连不上再回退 Gitee beta 分支，与稳定渠道的承诺一致。
+ * beta 不建 tag / Release（合并 PR 并升版本号即完成发布），所以不存在可查的
+ * 发布列表；**分支就是唯一版本源**，两个镜像都直接读 `beta/package.json`：
  *
- * 两种来源都带 `giteeRef: 'beta'`，这样 auto 模式下 GitHub 下载失败切到 Gitee
- * 时，拉的是 beta 分支而不是默认分支的正式版。
+ * - GitHub / custom：`raw.githubusercontent.com/<repo>/beta/package.json`
+ * - Gitee：`gitee.com/<mirror>/raw/beta/package.json`（实测可用，见 tdcq9594 镜像）
+ * - auto：优先 GitHub，连不上再回退 Gitee，与稳定渠道的承诺一致。
+ *
+ * 两种来源都带 `giteeRef: 'beta'`：Gitee 没有 beta tag，下载阶段必须按分支拉树，
+ * 否则 auto 模式切源时会拿到默认分支的正式版。
  *
  * `deps` 只给单测注入用，避免测试真的访问网络或改动全局镜像配置。
  */
 export async function checkBeta(cur: string, deps: any = {}) {
   const mirror = String(deps.mirrorId ?? currentMirror().id);
-  const fetchText = deps.fetchText ?? netFetch;
+  const fetchText = deps.fetchText ?? fetchViaMirror;
 
-  if (mirror === 'gitee') {
-    try {
-      return await checkBetaViaGitee(cur, fetchText);
-    } catch (e: any) {
-      return { ok: false, current: cur, error: `Gitee beta 分支读不到版本：${e.message}` };
-    }
-  }
+  const sources = mirror === 'gitee'
+    ? [{ url: giteeRawUrl(REPO, 'beta', 'package.json'), source: 'gitee-beta' }]
+    : [
+        { url: `https://raw.githubusercontent.com/${REPO}/beta/package.json`, source: 'github-beta' },
+        { url: giteeRawUrl(REPO, 'beta', 'package.json'), source: 'gitee-beta' },
+      ];
 
-  let xml = '';
   let lastErr: any = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 1200));
+  for (const s of sources) {
     try {
-      const res = await fetchText(`https://github.com/${REPO}/releases.atom`, {
-        headers: { 'User-Agent': 'qq-bot-roost-updater' },
-        signal: AbortSignal.timeout(10000),
-      }) as any;
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      xml = await res.text();
-      break;
+      return await checkBetaFromUrl(cur, fetchText, s.url, s.source);
     } catch (e: any) {
       lastErr = e;
+      // 用户明确选了单一源就不要偷偷跨源，避免"选了 GitHub 却从 Gitee 拉"
+      if (mirror !== 'auto') break;
     }
   }
-  if (!xml) {
-    if (mirror === 'auto') {
-      try {
-        return await checkBetaViaGitee(cur, fetchText);
-      } catch (e: any) {
-        log.warn(`Gitee beta 检查也失败：${e.message}`);
-      }
-    }
-    return { ok: false, current: cur, error: `连不上 GitHub 发布列表：${lastErr?.message ?? '未知错误'}` };
-  }
-
-  // Atom 每条形如：<link rel="alternate" type="text/html" href=".../releases/tag/vX"/>
-  const tags: string[] = [];
-  for (const m of xml.matchAll(/\/releases\/tag\/(v[\w.-]+)/g)) {
-    if (!tags.includes(m[1])) tags.push(m[1]);
-  }
-  if (!tags.length) {
-    return { ok: true, current: cur, latest: cur, hasUpdate: false, note: '仓库还没有发布版本' };
-  }
-
-  // Atom 按发布时间倒序，不是按版本号；必须自己取语义最高的那个。
-  let best = tags[0] as string;
-  for (const t of tags.slice(1)) {
-    if (compareVersion(t, best) > 0) best = t;
-  }
-  return buildResult(cur, best, { source: 'github-beta', channel: 'beta', giteeRef: 'beta' });
+  return { ok: false, current: cur, error: `读不到 beta 分支版本号：${lastErr?.message ?? '未知错误'}` };
 }
 
-/** 从 Gitee 镜像的 beta 分支读版本；分支存在但 tag 不存在，按分支拉树才拿得到代码。 */
-async function checkBetaViaGitee(cur: string, fetchText: any) {
-  const res = await fetchText(giteeRawUrl(REPO, 'beta', 'package.json'), {
+/** 读某个镜像的 beta 分支 package.json 并组装更新提示。 */
+async function checkBetaFromUrl(cur: string, fetchText: any, url: string, source: string) {
+  const res = await fetchText(url, {
     headers: { 'User-Agent': 'qq-bot-roost-updater' },
     signal: AbortSignal.timeout(10000),
   }) as any;
@@ -347,10 +314,12 @@ async function checkBetaViaGitee(cur: string, fetchText: any) {
   // 防止 beta 分支被误写成正式版号，导致订阅用户被"升级"到正式渠道
   if (!/^\d+\.\d+\.\d+-beta\./.test(v)) throw new Error(`beta 分支版本号异常：${v || '空'}`);
   return buildResult(cur, `v${v}`, {
-    source: 'gitee-beta',
+    source,
     channel: 'beta',
     giteeRef: 'beta',
-    htmlUrl: `https://gitee.com/${giteeRepoOf(REPO)}/tree/beta`,
+    htmlUrl: source === 'gitee-beta'
+      ? `https://gitee.com/${giteeRepoOf(REPO)}/tree/beta`
+      : `https://github.com/${REPO}/tree/beta`,
   });
 }
 
