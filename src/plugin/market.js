@@ -51,9 +51,13 @@ export const DEFAULT_INDEX_URL =
  *
  * **迁移当天只需要做两件事**：改上面的 `DEFAULT_INDEX_URL`、把旧值挪进这个数组。
  * 注意 Gitee 镜像仓库仍挂在老 owner 下，所以这里**不**替换 gitee 地址。
+ *
+ * 2026-11-29 修正：此前这里误填成了「新地址自己」，等于什么都没迁移——
+ * 组织迁移前落盘的 `tdcq9594/qq-bot-roost-plugins` 旧地址永远匹配不上，
+ * 老用户一直从停更的个人 fork 拉索引（demo-x 卡在 0.2.1）。现在填入真正的旧地址。
  */
 const LEGACY_INDEX_URLS = [
-  'https://raw.githubusercontent.com/roost-qq/qq-bot-roost-plugins/main/index.json',
+  'https://raw.githubusercontent.com/tdcq9594/qq-bot-roost-plugins/main/index.json',
 ];
 
 /**
