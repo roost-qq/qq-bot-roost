@@ -1,6 +1,26 @@
+## v1.2.2-beta.4：beta 版改为按分支发布，不再建立 Release
+
+> `latest` 仍为 **1.2.1**，`beta` 标签已在 npm 删除。本节记录与 v1.2.2-beta.3 的差异：beta 的「发版」简化为合并 PR 并升版本号，不再产生 tag 与 Release，用户侧改从分支读取版本。
+
+### 一、发布流程简化
+
+- 合并进 `beta` 分支的工作流只做两项校验：版本号须带 `-beta.N` 后缀、`SHA256SUMS` 指纹须与内容一致。**不建 tag、不建 Release、不上传附件、不执行 `npm publish`**，也不改动任何 npm dist-tag。
+- `release.yml` 相应移除 beta 专属的建 tag、建 Release、beta 自检任务，以及 npm `beta` 标签对齐与手工删除标签的手动入口；正式版流程（带 `release` 标签的 PR 合入 master → 签名 → 验签 → tag → Release → npm）保持不变。
+- 版本号升为 `1.2.2-beta.4`，`SHA256SUMS` 追加对应指纹条目。
+
+### 二、版本发现改为读分支
+
+- beta 渠道不再依赖 `releases.atom` 或 Release 列表，改读 `beta` 分支的 `package.json` 版本号：GitHub 走公开 raw 地址，不消耗 API 配额；Gitee 走镜像同名分支，连不上 GitHub 时回退。
+- 分支版本号须匹配 `x.y.z-beta.N` 形式，避免把正式版号误判为 beta 版本；内容指纹同样取自该分支的 `SHA256SUMS`，下载按该分支拉树并校验，签名校验规则不变。
+- 「订阅 beta 版」开关与 `update.channel` 配置语义不变。
+
+### 三、验证
+
+- `test/beta-channel.mjs` 覆盖新的版本源与指纹源选择；完整测试套件、类型检查、TS 产物同步与指纹校验全部通过。
+
 ## v1.2.2-beta.3：新增 beta 订阅渠道，beta 版仅发 GitHub，兼容 Gitee 镜像
 
-> `latest` 仍为 **1.2.1**，本节为待发布版本记录。本版建立 `beta` 分支作为功能集成分支：功能改动先合入 beta 并发布 GitHub prerelease，验证稳定后再由带 `release` 标签的 PR 合入 master 发正式版。用户可在面板勾选「订阅 beta 版」，检查更新时纳入预发布版本。npm 的 `beta` 标签不再维护，beta 版本不再从 npm 分发。
+> 本节为 beta 分支建立时的版本记录。本版建立 `beta` 分支作为功能集成分支：功能改动先合入 beta 并发布 GitHub prerelease，验证稳定后再由带 `release` 标签的 PR 合入 master 发正式版。用户可在面板勾选「订阅 beta 版」，检查更新时纳入预发布版本。npm 的 `beta` 标签不再维护，beta 版本不再从 npm 分发。
 
 ### 一、beta 分支与发布流程
 
