@@ -52,6 +52,10 @@ function clampInt(value, lo, hi, fallback) {
 export const BASE_CSS = `
 body{margin:0;padding:16px;background:var(--panel);color:var(--text);
 font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+/* 玻璃模式下父页 iframe 已铺 --panel 当玻璃蒙层。这里再铺一层会叠成近乎
+   实心，底图透不出来；透明只留父页那一层，文字也有足够对比度。
+   插件作者自己写的 body 背景（未分层、后加载）仍可覆盖这条。 */
+html[data-bg="image"] body{background:transparent}
 a{color:var(--primary)}
 h1,h2,h3{color:var(--text);font-weight:600}
 table{border-collapse:collapse;width:100%}
