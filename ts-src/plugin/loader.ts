@@ -31,7 +31,7 @@ const log = createLogger('plugins');
  */
 export class PluginManager {
   [key: string]: any;
-  constructor({ pluginsDir, paths, registry, api, cfg, goBin, groups, roles, outbound, session, pipeline, isOwner, reach, ledger, gate, delivery, identity, ignoreCompat, host = null }) {
+  constructor({ pluginsDir, paths, registry, api, cfg, goBin, groups, roles, outbound, session, pipeline, isOwner, reach, ledger, gate, delivery, identity, ignoreCompat, host = null, peopleList = null }) {
     this.dir = pluginsDir;
     /** 插件声明的名字占用表（命令/工具/钩子），加载前查冲突、卸载时释放 */
     this.decl = new Declarations();
@@ -60,6 +60,13 @@ export class PluginManager {
     this.isOwner = isOwner;
     /** 外接协议桥（可选，与 `loaded` 里那条 `host?` 不是一回事）：透传给 ctx.ext */
     this.hostBridge = host;
+    /**
+     * 「最近说过话的人」的读取器，由 bot 注入（`() => bot.listRecentPeople(n)`）。
+     *
+     * 不在这里自己存人：这份数据在 bot 的内存里，跟着消息事件更新，
+     * 复制一份过来只会两边不同步。插件拿它补头像和群名片（见 `ctx.people`）。
+     */
+    this.peopleList = peopleList;
     /** 跳过插件声明的 frameworkVersion 校验（作者本地调试用） */
     this.ignoreCompat = Boolean(ignoreCompat);
     this.loaded = new Map(); // id -> { meta, ctx?, host?, dir, kind, menuMissing }
@@ -512,6 +519,7 @@ export class PluginManager {
       pages: this.pages,
       routes: this.routes,
       extBridge: this.hostBridge?.extBridge ?? null,
+      peopleList: this.peopleList,
     });
 
     await meta.setup(ctx);
@@ -647,6 +655,7 @@ export class PluginManager {
       pages: this.pages,
       routes: this.routes,
       extBridge: this.hostBridge?.extBridge ?? null,
+      peopleList: this.peopleList,
     });
 
     const host = new SubprocessPlugin({

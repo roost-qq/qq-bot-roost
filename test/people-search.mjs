@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isUinQuery, isOpenidQuery, filterPeople, sortPeople } from '../src/people-search.js';
+import { isUinQuery, isOpenidQuery, filterPeople, sortPeople, upsertPerson } from '../src/people-search.js';
 
 const PEOPLE = [
   { openid: '8C7419D4B8500528C2248E85360A719D', uin: '2014433751', name: '倦飞之鸟', card: '倦飞之鸟', nickname: '鸟', bound: true },
@@ -75,4 +75,58 @@ test('排序不改原数组', () => {
   const before = PEOPLE.map((p) => p.name);
   sortPeople(PEOPLE);
   assert.deepEqual(PEOPLE.map((p) => p.name), before);
+});
+
+/* ---------------- 三源合并：upsertPerson ---------------- */
+
+test('upsertPerson：先到先得，后来的空值不许把已有值冲掉', () => {
+  const map = new Map();
+  /* ① 绑定表先来：有人工备注名和号码 */
+  const p1 = upsertPerson(map, 'OPENID_A', { uin: '2014433751', name: '人工备注名' }, 'identity');
+  assert.equal(p1.name, '人工备注名');
+  assert.equal(p1.bound, false, 'bound 由调用方单独置位，不靠 patch');
+
+  /* ② 最近说话的人：报文里的昵称和头像，名字是空的 */
+  const p2 = upsertPerson(map, 'OPENID_A', {
+    name: '', card: '群名片', nickname: '报文昵称', avatar: 'https://a/b.png',
+  }, 'recent');
+  assert.equal(p2.name, '人工备注名', '空串不该覆盖人工备注');
+  assert.equal(p2.card, '群名片', '新字段正常写入');
+  assert.equal(p2.avatar, 'https://a/b.png');
+  assert.equal(map.size, 1, '同一个 openid 只有一份档案');
+  assert.deepEqual(p2.sources, ['identity', 'recent']);
+});
+
+test('upsertPerson：来源不同、先到者赢（人工备注 > 报文昵称）', () => {
+  const map = new Map();
+  upsertPerson(map, 'X', { name: '报文给的' }, 'recent');
+  upsertPerson(map, 'X', { name: '人工备注' }, 'identity');
+  assert.equal(map.get('X').name, '报文给的', '顺序由调用方保证，先写入的不被覆盖');
+});
+
+test('upsertPerson：空 openid 直接忽略，不产生垃圾条目', () => {
+  const map = new Map();
+  assert.equal(upsertPerson(map, '', { name: 'x' }), null);
+  assert.equal(upsertPerson(map, '   ', { name: 'x' }), null);
+  assert.equal(map.size, 0);
+});
+
+test('upsertPerson：默认档案字段齐全（面板拿不到名字时显示 openid）', () => {
+  const map = new Map();
+  const p = upsertPerson(map, 'ONLY_ID', {}, 'ledger');
+  for (const k of ['openid', 'uin', 'name', 'card', 'nickname', 'note', 'avatar', 'bound', 'sources']) {
+    assert.ok(k in p, `缺字段 ${k}`);
+  }
+  assert.equal(p.name, '', '没有任何名字时是空串，由 UI 退回显示 openid');
+  assert.deepEqual(p.sources, ['ledger']);
+});
+
+test('合并后能接着 filterPeople / sortPeople 用（端到端）', () => {
+  const map = new Map();
+  upsertPerson(map, '8C7419D4B8500528C2248E85360A719D', { uin: '2014433751', name: '倦飞之鸟' }, 'identity');
+  upsertPerson(map, '600E919B105C1BF86224B78CC17CEEE4', { name: '路人甲', avatar: 'https://a/c.png' }, 'recent');
+  const all = sortPeople([...map.values()]);
+  assert.equal(all.length, 2);
+  assert.equal(filterPeople(all, '倦飞').length, 1);
+  assert.equal(filterPeople(all, '2014').length, 1);
 });

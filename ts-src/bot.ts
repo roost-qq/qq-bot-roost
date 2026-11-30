@@ -394,6 +394,14 @@ export class BotRuntime {
       gate: this.gate,
       /** 身份对照表：插件通过 ctx.identity 只读查询（QQ号 → openid） */
       identity: this.identity,
+      /**
+       * 「最近说过话的人」给插件用（`ctx.people()` 补头像/群名片）。
+       *
+       * 传闭包而不是快照：这份表跟着每条消息变，插件要知道的是**调用那一刻**
+       * 的内容。内存里只留 200 个，重启即清空——这是刻意的，落盘的人名
+       * 属于隐私，长期要留就去面板绑号码（绑定表是落盘的）。
+       */
+      peopleList: (limit = 200) => this.listRecentPeople(limit),
       isOwner: (uid) => cfg.owners.includes(uid),
       /** 外接协议桥：给插件 `ctx.ext.*`，让它能调 DSH 侧已装扩展的能力 */
       host: this.host,

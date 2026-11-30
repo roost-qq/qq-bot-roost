@@ -143,14 +143,90 @@ declare interface RoostMsg {
 
 /** 账本只读视图：记的是「发生过的事实」，插件不能写。默认保留 7 天 */
 declare interface RoostLedgerView {
-  /** 某会话最近 N 条（正序）。`beforeSeq` 用于翻页 */
-  recent(opts?: { chatId?: string; limit?: number; beforeSeq?: number }): Promise<any[]>;
+  /**
+   * 某会话最近 N 条（正序）。
+   *
+   * `withPeople` 会把发言人拆成 `author_nickname` / `author_card` /
+   * `author_avatar` 三列（读报文里的 `payload.author`）——做列表必开，
+   * 否则拿到的只有一串 openid。
+   */
+  recent(opts?: {
+    chatId?: string;
+    limit?: number;
+    beforeSeq?: number;
+    offset?: number;
+    withPeople?: boolean;
+  }): Promise<any[]>;
   /** 以某条为锚点取前后邻文 */
   timeline(opts?: { anchor?: any; before?: number; after?: number }): Promise<any[]>;
+  /** 按官方引用索引 `msg_idx` 查被引用的那条（带 `msgId`） */
+  byMsgIdx(msgIdx: string): Promise<any>;
   /** 按事件 id 取一条完整记录 */
   get(id: string): Promise<any>;
   /** 总量、时间范围、未解析引用数、保留天数 */
   stats(): Promise<any>;
+  /**
+   * 检索。`terms` 是正文关键词（`mode: 'and'|'or'`），`name` 搜发言人，
+   * `openids` 限定人，`chatId` / `kind` 限定会话。`withPeople` 默认开启。
+   */
+  search(opts?: {
+    terms?: string[];
+    mode?: 'and' | 'or';
+    openids?: string[];
+    name?: string;
+    chatId?: string;
+    kind?: string;
+    since?: number;
+    beforeSeq?: number;
+    limit?: number;
+    withPeople?: boolean;
+  }): Promise<any[]>;
+  /** 某个人最近 N 条（不分会话，按时间倒序） */
+  byUser(opts?: { userId?: string; limit?: number }): Promise<any[]>;
+  /** 某会话一共多少条（算总页数用） */
+  countOf(opts?: { chatId?: string }): Promise<number>;
+  /**
+   * 某会话最近 N 条**带原始报文**的历史（旧 → 新），用于模拟历史消息接口。
+   *
+   * `payload.attachments` 能还原图片/语音/引用；只读 `content` 会全丢。
+   */
+  history(opts?: { chatId?: string; limit?: number; beforeSeq?: number }): Promise<any[]>;
+}
+
+/** 人物档案：三源合成的一个人（只读） */
+declare interface RoostPerson {
+  openid: string;
+  /** QQ 号；空串表示这个机器人下没绑过 */
+  uin: string;
+  /** 显示名：绑定表的人工备注优先，其次群名片 */
+  name: string;
+  /** 群名片 */
+  card: string;
+  /** QQ 昵称 */
+  nickname: string;
+  /** 人工备注（只有绑定表能给） */
+  note: string;
+  /** 头像原图 URL */
+  avatar: string;
+  /** 是否在面板绑过号码 */
+  bound: boolean;
+  /** 这份档案由哪几个来源拼成：identity / recent / ledger */
+  sources: string[];
+}
+
+/** 群档案（只读）：落 groups.json，重启不丢 */
+declare interface RoostGroupProfile {
+  groupOpenid: string;
+  /** 群名；没查过群信息就是空串 */
+  name?: string;
+  /** 群人数（群里显示的那个数，不是可逐个点开的名册） */
+  memberNum?: number;
+  fingerMemo?: string;
+  tags?: string[];
+  ownerOpenid?: string;
+  inviterOpenid?: string;
+  lastActiveAt?: number;
+  [key: string]: any;
 }
 
 /** 身份对照只读视图：QQ 号 / 群号 ↔ openid。默认就是「这只鸟」 */
@@ -272,6 +348,15 @@ declare interface RoostCtx {
   dev: any;
   /** 账本只读视图；宿主没启用时为 null */
   ledger: RoostLedgerView | null;
+  /**
+   * 人物档案（只读）：绑定表 + 最近说话的人 + 账本兜底合成一份。
+   *
+   * **不是好友全集**——官方没有好友列表接口，这里给的是「跟机器人互动过的
+   * 人」；`recent` 那一路只留最近 200 人，重启即清空。
+   */
+  people(opts?: { q?: string; limit?: number }): Promise<{ items: RoostPerson[]; q: string; total: number }>;
+  /** 群档案列表（只读）：机器人所在、且有过事件的群 */
+  listGroups(): Promise<RoostGroupProfile[]>;
   /** 主人列表只读快照（通常是 openid）；要 QQ 号用 ctx.identity.uinOf() */
   readonly owners: readonly string[];
   /** 身份对照只读视图；宿主没启用时为 null */
