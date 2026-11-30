@@ -7,6 +7,7 @@ import { DIRS } from './paths.js';
 import { encodeFaces, stripFaceMarks } from './faces/index.js';
 import { dimsOf, normalizeMarkdownImages } from './md-image.js';
 import { mdToPlain } from './markdown.js';
+import { businessCodeOf, traceIdOf, resultError, isAuditResponse } from './qq-result.js';
 /** 路径里的 id 一律编码：openid / 群号是外部数据，含 / 会拼出别的路径 */
 const enc = (v) => encodeURIComponent(String(v ?? ''));
 
@@ -163,6 +164,15 @@ export function buildSendPayload(opts = {} as any, nextSeq = (() => 1) as any) {
     ark,
     messageReference,
   } = opts;
+
+  /**
+   * P0-2 互斥校验：msg_id 与 event_id 二选一（官方被动回复的两种标识）。
+   * is_wakeup 不参与互斥——官方口径是带它时服务端不校验 msg_id 有效期，
+   * 项目既有约定允许 msgId + isWakeup 共存（test/wakeup-payload.mjs 钉着），
+   * 强加三选一会破坏互动召回。这里只挡真正冲突的两个被动标识。
+   */
+  if (msgId && eventId)
+    throw new Error('buildSendPayload：msgId 与 eventId 互斥，被动回复只能选一种标识');
 
   const payload = { msg_type: msgType, content: content ?? '' } as any;
   if (msgId) {
@@ -543,7 +553,12 @@ export class QQApi {
       log.warn('接口返回 401，刷新访问凭证');
       await this.tokens.refresh(stale);
       if (method === 'GET') return this.#request(method, path, body, { retried: true, headers, multipart });
-      throw new Error(`HTTP 401 ${method} ${path}: 凭证已刷新，但写请求不自动重试（避免重复发送）`);
+      /** 401 是平台明确拒绝（确定没发出去）：必须带 status，否则 uncertainOf 会判 unknown 永不重发 */
+      throw resultError({
+        status: 401, method, path,
+        message: '凭证已刷新，但写请求不自动重试（避免重复发送）',
+        traceId: traceIdOf(res),
+      });
     }
 
     if (res.status === 429) {
@@ -565,24 +580,30 @@ export class QQApi {
       data = { raw: text };
     }
 
+    const traceId = traceIdOf(res);
+    /**
+     * QQ 的业务错误码，和 HTTP 状态码是两回事。
+     * 同样是 400，`40054004`（无好友关系）和 `40034006`（内容违规）
+     * 该做的事完全不同：前者要更新可达性状态，后者只能改文案。
+     */
+    const qqCode = businessCodeOf(data);
     if (!res.ok) {
       this.metrics?.bump('errors');
       const msg = data?.message || data?.msg || text.slice(0, 300);
-      const err = new Error(`HTTP ${res.status} ${method} ${path}: ${msg}`) as any;
-      err.status = res.status;
-      err.body = data;
-      /**
-       * QQ 的业务错误码，和 HTTP 状态码是两回事。
-       *
-       * 同样是 400，`40054004`（无好友关系）和 `40034006`（内容违规）
-       * 该做的事完全不同：前者要更新可达性状态，后者只能改文案。
-       * 上层拿不到这个码就只能瞎猜，所以在这里就拆出来。
-       *
-       * 常见值见 `docs/官方接口限制.md` 与 `src/reach.js`。
-       */
-      err.qqCode = Number(data?.code ?? data?.err_code ?? 0) || 0;
-      throw err;
+      throw resultError({ status: res.status, method, path, code: qqCode, message: msg, traceId, body: data });
     }
+    /**
+     * P1-1：HTTP 2xx + 业务错误码 = 失败。
+     * 官方《API 调用指南》要求按 `err_code` 判定，腾讯网关可能以 200 +
+     * `{err_code, message}` 返回失败；以前直接 return data，账本记 SENT，
+     * 消息静默丢失。审核码与 `code:0` 是例外。
+     */
+    if (qqCode && !isAuditResponse(data)) {
+      this.metrics?.bump('errors');
+      const msg = data?.message || data?.msg || '接口返回业务错误';
+      throw resultError({ status: res.status, method, path, code: qqCode, message: msg, traceId, body: data });
+    }
+    if (traceId && data && typeof data === 'object') data.__traceId = traceId;
     return data;
   }
 
@@ -2425,12 +2446,18 @@ export class QQApi {
    * `outbound.js` 会据此自动改发主动消息。这里硬拦会让本来能发的第 6～50 条丢掉。
    */
   #nextSeq(msgId) {
-    const cur = this.seqMap.get(msgId) ?? 0;
-    const next = cur + 1;
-    this.seqMap.set(msgId, next);
-    if (this.seqMap.size > 2000) {
-      this.seqMap.delete(this.seqMap.keys().next().value);
+    /** P3-7：按 60 分钟被动窗口淘汰，不再固定 2000 条 LRU */
+    const now = Date.now();
+    const WINDOW = 60 * 60 * 1000;
+    for (const [id, v] of this.seqMap) {
+      const at = Number((v as any)?.at ?? 0);
+      /** 兼容老数据：没有 at 的纯数字按「刚写入」处理 */
+      if (at && now - at > WINDOW) this.seqMap.delete(id);
     }
+    const hit = this.seqMap.get(msgId) as any;
+    const cur = hit ? Number(hit.seq ?? hit) || 0 : 0;
+    const next = cur + 1;
+    this.seqMap.set(msgId, { seq: next, at: now });
     return next;
   }
 }

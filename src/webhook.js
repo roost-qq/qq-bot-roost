@@ -15,6 +15,7 @@
  */
 import http from 'node:http';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 /**
  * 这里**必须具名导入** `join` / `dirname`，不能 `import path from 'node:path'`。
  * constructor 有个参数就叫 `path`（回调路径），会把模块级的 `path` 遮蔽掉，
@@ -326,6 +327,13 @@ export class WebhookServer {
             }
             st.hits.push(now);
             this.verifyState.set(appId, st);
+            /** event_ts 必须是纯数字（Unix 秒），否则可被拼成事件验签的签名内容（预言机） */
+            const ts = String(payload?.d?.event_ts ?? '');
+            if (!/^\d{1,15}$/.test(ts)) {
+                this.counters.rejected += 1;
+                log.warn(`[${appId}] op=13 的 event_ts 不是纯数字，已拒绝（疑似签名预言机）`);
+                return this.#json(res, 400, { error: 'invalid validation' });
+            }
             const tok = String(payload?.d?.plain_token ?? '');
             if (!tok || tok.length > 128 || /[\s{}"\\]/.test(tok)) {
                 this.counters.rejected += 1;
@@ -383,10 +391,21 @@ export class WebhookServer {
                 this.seenEvents.delete(this.seenEvents.keys().next().value);
             }
         }
-        else if (!this.noIdWarned) {
-            this.noIdWarned = true;
-            log.warn('收到的 Webhook 事件没有 id 字段，无法做重放去重，只能依赖 300 秒时间戳窗口。' +
-                '如果官方后续给事件加了 id，这里会自动生效。');
+        else {
+            /** 无 id 事件：用 rawBody 哈希做 300 秒短时去重兜底，挡住窗口内重放 */
+            const fp = 'raw:' + crypto.createHash('sha256').update(String(raw)).digest('hex');
+            const exp = this.seenEvents.get(fp);
+            if (exp && exp > Date.now())
+                return this.#json(res, 200, {});
+            this.seenEvents.set(fp, Date.now() + 300_000);
+            if (this.seenEvents.size > 10_000) {
+                this.seenEvents.delete(this.seenEvents.keys().next().value);
+            }
+            if (!this.noIdWarned) {
+                this.noIdWarned = true;
+                log.warn('收到的 Webhook 事件没有 id 字段，已用报文哈希做短时去重（300 秒）。' +
+                    '如果官方后续给事件加了 id，这里会自动改用 id 去重。');
+            }
         }
         this.counters.received += 1;
         const eventName = String(payload?.t ?? '');

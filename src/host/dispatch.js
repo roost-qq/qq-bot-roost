@@ -129,7 +129,8 @@ export async function sendOut({ R, log = (() => { }), kind, chatId, payload, rec
                 : await api.sendDmMessage(target, body);
     return {
         id: String(r?.id ?? r?.msgId ?? ''),
-        pending: Number(r?.code) === 304023,
+        /** 304023 主动、304024 被动进入审核，都不是失败（与 outbound.ts 口径一致） */
+        pending: [304023, 304024].includes(Number(r?.code)),
         requestId: rid,
         reused: false,
         raw: r ?? null,
