@@ -10877,3 +10877,507 @@ $('#sandboxSend')?.addEventListener('click', async () => {
 $('#sandboxText')?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') $('#sandboxSend')?.click();
 });
+
+/* ============================================================
+   消息记录（框架原生聊天式视图）
+   ============================================================
+   数据来自本机账本（官方没有历史消息接口），实时增量走 SSE 的
+   `event: message`。按官方 msgId 去重——账本历史那份和 SSE 那份
+   是同一条时只显示一次。所有字段都是后端白名单，不整包 payload。
+   */
+const chat = {
+  kind: 'group',
+  sessions: [],
+  current: null,
+  msgs: [],
+  hasMore: false,
+  follow: true,
+  newTip: false,
+  mode: 'text',
+  quote: null,
+  atList: [],
+  stream: null,
+  unread: new Map(),
+  emojiTab: 'qq',
+};
+
+function chatSessionKey(s) {
+  return `${s?.kind || chat.kind}:${s?.chatId || ''}`;
+}
+
+async function chatLoadSessions() {
+  try {
+    const st = await api('/api/ledger/stats');
+    const raw = Array.isArray(st?.chats) ? st.chats : [];
+    const kw = String($('#chatSearch')?.value || '').trim().toLowerCase();
+    chat.sessions = raw
+      .filter((s) => String(s?.kind || '') === chat.kind || (!s?.kind && chat.kind === 'group'))
+      .filter((s) => !kw || String(s?.name || s?.chatId || '').toLowerCase().includes(kw))
+      .map((s) => ({
+        kind: chat.kind,
+        chatId: String(s?.chatId ?? ''),
+        name: String(s?.name || s?.chatId || '').slice(0, 40),
+        count: Number(s?.count) || 0,
+        last: String(s?.last || '').slice(0, 80),
+        at: Number(s?.lastAt || s?.at || 0),
+        pinned: Boolean(s?.pinned),
+      }))
+      .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.at - a.at));
+    chatPaintSessions();
+  } catch (e) {
+    const box = $('#chatSessions');
+    if (box) box.innerHTML = `<div class="empty">加载失败：${escapeHtml(errText(e))}</div>`;
+  }
+}
+
+function chatPaintSessions() {
+  const box = $('#chatSessions');
+  if (!box) return;
+  if (!chat.sessions.length) {
+    box.innerHTML = '<div class="empty">还没有会话记录</div>';
+    return;
+  }
+  box.innerHTML = chat.sessions.map((s) => {
+    const key = chatSessionKey(s);
+    const unread = Number(chat.unread.get(key) || 0);
+    const active = chat.current && chatSessionKey(chat.current) === key;
+    return `<button type="button" class="chat-session${active ? ' active' : ''}" data-key="${escapeHtml(key)}">
+      <span class="chat-session-title">${s.pinned ? '<span class="chat-session-pin">置顶</span>' : ''}${escapeHtml(s.name)}${unread ? `<span class="chat-unread">${unread > 99 ? '99+' : unread}</span>` : ''}</span>
+      <span class="chat-session-sum">${escapeHtml(s.last || '（无文字）')}</span>
+    </button>`;
+  }).join('');
+  box.querySelectorAll('.chat-session').forEach((el) => {
+    el.addEventListener('click', () => {
+      const s = chat.sessions.find((x) => chatSessionKey(x) === el.dataset.key);
+      if (s) chatOpenSession(s);
+    });
+  });
+}
+
+async function chatOpenSession(s, { keepScroll = false } = {}) {
+  chat.current = s;
+  chat.msgs = [];
+  chat.hasMore = false;
+  chat.quote = null;
+  chat.unread.set(chatSessionKey(s), 0);
+  $('#chatTitle') && ($('#chatTitle').textContent = s.name);
+  $('#chatHead') && ($('#chatHead').hidden = false);
+  $('#chatComposer') && ($('#chatComposer').hidden = false);
+  $('#chatEmpty') && ($('#chatEmpty').hidden = true);
+  $('#chatSide')?.closest('.chat-body')?.classList.add('chat-detail');
+  $('#chatQuote') && ($('#chatQuote').hidden = true);
+  chatPaintSessions();
+  await chatLoadHistory({ reset: true, keepScroll });
+}
+
+async function chatLoadHistory({ reset = false, keepScroll = false } = {}) {
+  if (!chat.current) return;
+  const box = $('#chatMsgs');
+  const prevTop = box?.scrollTop || 0;
+  const prevHeight = box?.scrollHeight || 0;
+  try {
+    const beforeSeq = !reset && chat.msgs.length ? Math.min(...chat.msgs.map((m) => m.seq || 0)) : 0;
+    const d = await api(`/api/ledger/chat?chatId=${encodeURIComponent(chat.current.chatId)}&limit=50${beforeSeq ? `&beforeSeq=${beforeSeq}` : ''}`);
+    const incoming = Array.isArray(d?.items) ? d.items : [];
+    chat.hasMore = Boolean(d?.hasMore);
+    if (reset) chat.msgs = incoming;
+    else {
+      const seen = new Set(chat.msgs.map((m) => m.msgId || m.seq));
+      chat.msgs = [...incoming.filter((m) => !seen.has(m.msgId || m.seq)), ...chat.msgs];
+    }
+    chatPaintMsgs();
+    await new Promise((r) => requestAnimationFrame(r));
+    if (box) {
+      if (reset) box.scrollTop = box.scrollHeight;
+      else if (keepScroll) box.scrollTop = prevTop + (box.scrollHeight - prevHeight);
+    }
+    const notes = $('#chatNotes');
+    if (notes) notes.innerHTML = d?.available === false
+      ? '<p class="hint">账本未开启：到「账本」页打开「消息记录」后才有历史。</p>'
+      : '';
+  } catch (e) {
+    toast(`读取历史失败：${errText(e)}`, 'error');
+  }
+}
+
+function chatMsgKey(m) {
+  return String(m?.msgId || `seq:${m?.seq}`);
+}
+
+function chatDedupe(list) {
+  const seen = new Set();
+  const out = [];
+  for (const m of list) {
+    const k = chatMsgKey(m);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(m);
+  }
+  return out.sort((a, b) => (Number(a?.at) || 0) - (Number(b?.at) || 0));
+}
+
+function chatBubbleHtml(m) {
+  const self = m?.self === true;
+  const name = m?.card || m?.nickname || m?.userName || m?.userId || '?';
+  const parts = [];
+  if (m?.refMsgId || m?.quoted) {
+    parts.push(`<div class="chat-quote-ref">↳ ${escapeHtml(String(m.quoted || m.refMsgId).slice(0, 80))}</div>`);
+  }
+  const text = String(m?.content || '');
+  if (text) parts.push(`<span class="chat-text">${escapeHtml(text)}</span>`);
+  const media = Array.isArray(m?.media) ? m.media : [];
+  for (const a of media) {
+    if (a?.type === 'image' && a.url) parts.push(`<img src="${escapeHtml(a.url)}" alt="图片" loading="lazy">`);
+    else if (a?.file) parts.push(`<span class="chat-file">[${escapeHtml(a.type || '文件')}] ${escapeHtml(a.filename || a.file)}</span>`);
+  }
+  const els = Array.isArray(m?.elements) ? m.elements : [];
+  for (const e of els) {
+    if (e?.type === 'chatRecord') {
+      const n = Array.isArray(e.elements) ? e.elements.length : 0;
+      parts.push(`<div class="chat-forward"><div class="chat-forward-sum">[合并转发 · ${n} 条]</div><div>${escapeHtml(String(e.content || '').slice(0, 100))}</div></div>`);
+    }
+  }
+  if (!parts.length) parts.push('<span class="chat-text">（无文字内容）</span>');
+  const avatar = m?.avatar
+    ? `<img class="chat-avatar" src="${escapeHtml(m.avatar)}" alt="" data-user="${escapeHtml(m?.userId || '')}">`
+    : `<button type="button" class="chat-avatar" data-user="${escapeHtml(m?.userId || '')}">${escapeHtml(String(name).slice(0, 1))}</button>`;
+  return `<div class="chat-msg${self ? ' self' : ''}" data-key="${escapeHtml(chatMsgKey(m))}">
+    ${avatar}
+    <div class="chat-bubble-wrap">
+      <div class="chat-sender">${escapeHtml(name)}</div>
+      <div class="chat-bubble" data-msg="${escapeHtml(chatMsgKey(m))}">${parts.join('')}</div>
+      <div class="chat-msg-time">${m?.at ? new Date(Number(m.at)).toLocaleString('zh-CN') : ''}</div>
+    </div>
+  </div>`;
+}
+
+function chatPaintMsgs() {
+  const box = $('#chatMsgs');
+  if (!box) return;
+  chat.msgs = chatDedupe(chat.msgs);
+  box.innerHTML = chat.hasMore
+    ? `<button type="button" class="btn small" id="chatMore" style="margin:0 auto 12px;display:block">↑ 加载更早的消息</button>` + chat.msgs.map(chatBubbleHtml).join('')
+    : chat.msgs.length ? chat.msgs.map(chatBubbleHtml).join('') : '<div class="empty">这个会话还没有消息</div>';
+  $('#chatMore')?.addEventListener('click', () => chatLoadHistory({ keepScroll: true }));
+  box.querySelectorAll('.chat-bubble').forEach((el) => {
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      chatContextMenu(e, el.dataset.msg);
+    });
+  });
+  box.querySelectorAll('[data-user]').forEach((el) => {
+    el.addEventListener('click', () => chatShowPerson(el.dataset.user));
+  });
+}
+
+/** 右键菜单：用原生 confirm 组合做轻量菜单，避免引入 UI 库 */
+function chatContextMenu(ev, key) {
+  const m = chat.msgs.find((x) => chatMsgKey(x) === key);
+  if (!m) return;
+  const self = m?.self === true;
+  const choices = [
+    ['copy', '复制正文'],
+    ['quote', '引用回复'],
+    ['raw', '查看原始消息'],
+  ];
+  if (m?.msgId) choices.push(['fav', '收藏图片为表情']);
+  if (self && m?.msgId) choices.push(['recall', '撤回']);
+  const label = choices.map((c, i) => `${i + 1}. ${c[1]}`).join('\n');
+  const pick = window.prompt(`消息操作：\n${label}\n\n输入序号：`, '1');
+  const idx = Number(pick) - 1;
+  const action = choices[idx]?.[0];
+  if (!action) return;
+  if (action === 'copy') {
+    const text = String(m?.content || '');
+    navigator.clipboard?.writeText(text).then(() => toast('已复制', 'ok'));
+  } else if (action === 'quote') {
+    chat.quote = { msgId: m?.msgId || '', text: String(m?.content || '').slice(0, 60) };
+    const q = $('#chatQuote');
+    if (q) { q.hidden = false; q.innerHTML = `引用：${escapeHtml(chat.quote.text)} <button type="button" class="btn small" id="chatQuoteClear">取消</button>`; }
+    $('#chatQuoteClear')?.addEventListener('click', () => { chat.quote = null; if (q) q.hidden = true; });
+  } else if (action === 'raw') {
+    const raw = {
+      msgId: m?.msgId || '', msgIdx: m?.msgIdx || '', refMsgIdx: m?.refMsgIdx || '',
+      refMsgId: m?.refMsgId || '', quoted: m?.quoted || '',
+      content: m?.content || '', contentRaw: m?.contentRaw || '',
+      elements: m?.elements || [], attachments: m?.attachments || [],
+      source: m?.source || '', userId: m?.userId || '',
+    };
+    const dlg = $('#chatRawDlg');
+    if (dlg) { $('#chatRawText').textContent = JSON.stringify(raw, null, 2); dlg.showModal?.(); }
+  } else if (action === 'recall') {
+    chatRecall(m);
+  } else if (action === 'fav') {
+    chatFavoriteEmoji(m);
+  }
+}
+
+async function chatRecall(m) {
+  try {
+    const r = await api('/api/ledger/recall', {
+      method: 'POST',
+      body: JSON.stringify({
+        scene: chat.kind,
+        target: chat.current?.chatId,
+        messageId: m?.msgId,
+      }),
+    });
+    if (r?.ok) {
+      m.recalled = true;
+      chatPaintMsgs();
+      toast('已撤回', 'ok');
+    } else {
+      toast(`撤回失败：${r?.error || '未知原因'}`, 'error');
+    }
+  } catch (e) {
+    toast(`撤回失败：${errText(e)}`, 'error');
+  }
+}
+
+async function chatFavoriteEmoji(m) {
+  const first = (Array.isArray(m?.media) ? m.media : []).find((x) => x?.url && String(x?.type || '').includes('image'));
+  if (!first) { toast('这条消息没有可收藏的图片', 'error'); return; }
+  try {
+    const blob = await fetch(first.url).then((r) => r.blob());
+    const dataUrl = await new Promise((resolve) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.readAsDataURL(blob);
+    });
+    const r = await api('/api/ledger/emoji/favorite', {
+      method: 'POST', body: JSON.stringify({ dataUrl, fromMsgId: m?.msgId || '' }),
+    });
+    if (r?.ok) toast('已收藏到表情面板', 'ok');
+    else toast(`收藏失败：${r?.error || '未知原因'}`, 'error');
+  } catch (e) {
+    toast(`收藏失败：${errText(e)}`, 'error');
+  }
+}
+
+async function chatShowPerson(userId) {
+  if (!userId) return;
+  try {
+    const d = await api(`/api/people/search?q=${encodeURIComponent(userId)}&limit=5`);
+    const p = Array.isArray(d?.items) ? d.items[0] : null;
+    if (!p) { toast('没找到这个人的档案', 'error'); return; }
+    const lines = [
+      `名称：${p.name || p.nickname || p.card || '(未绑)'}`,
+      `QQ号：${p.uin || '(未绑)'}`,
+      `群名片：${p.card || '-'}`,
+      `状态：${p.bound ? '已绑定' : '未绑定'}`,
+      `来源：${Array.isArray(p.sources) ? p.sources.join(', ') : '-'}`,
+    ];
+    window.alert(lines.join('\n'));
+  } catch (e) { toast(`查档案失败：${errText(e)}`, 'error'); }
+}
+
+/** 构造 Ark payload（模板 23：描述|链接 列表） */
+function chatBuildArk() {
+  const tpl = Number($('#chatArkTpl')?.value || 23);
+  const title = String($('#chatArkTitle')?.value || '').trim();
+  const list = String($('#chatArkList')?.value || '').split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 12);
+  const lines = list.map((x) => {
+    const [desc, url] = x.split('|').map((s) => String(s || '').trim());
+    return { desc, url };
+  });
+  return { template_id: tpl, kv: [
+    { key: '#TITLE#', value: title },
+    { key: '#LIST#', value: JSON.stringify(lines) },
+  ] };
+}
+
+async function chatSend() {
+  if (!chat.current) return;
+  const btn = $('#chatSend');
+  if (btn) btn.disabled = true;
+  try {
+    const body = {
+      scene: chat.kind,
+      target: chat.current.chatId,
+      requestId: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    };
+    if (chat.mode === 'md') {
+      body.markdown = { content: String($('#chatMd')?.value || '') };
+    } else if (chat.mode === 'ark') {
+      body.ark = chatBuildArk();
+    } else if (chat.mode === 'media') {
+      const file = $('#chatMediaFile')?.files?.[0];
+      if (!file) { toast('先选一个图片文件', 'error'); return; }
+      const dataUrl = await new Promise((resolve) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.readAsDataURL(file);
+      });
+      body.media = { fileType: 1, fileData: dataUrl.split(',')[1], fileName: file.name };
+    } else {
+      body.content = String($('#chatText')?.value || '');
+    }
+    if (!body.content && !body.markdown && !body.ark && !body.media) {
+      toast('先输入内容', 'error');
+      return;
+    }
+    if ($('#chatPassive')?.checked && chat.current?.lastMsgId) body.msgId = chat.current.lastMsgId;
+    if (chat.quote?.msgId) body.messageReference = { message_id: chat.quote.msgId };
+    const r = await api('/api/send', { method: 'POST', body: JSON.stringify(body) });
+    if (r?.ok) {
+      if ($('#chatText')) $('#chatText').value = '';
+      if ($('#chatMd')) $('#chatMd').value = '';
+      if ($('#chatMediaFile')) $('#chatMediaFile').value = '';
+      chat.quote = null;
+      if ($('#chatQuote')) $('#chatQuote').hidden = true;
+      toast(r?.pending ? '已发出（审核中）' : '已发送', 'ok');
+      await chatLoadHistory({ reset: true });
+    } else {
+      toast(`发送失败：${r?.error || '未知原因'}`, 'error');
+    }
+  } catch (e) {
+    toast(`发送失败：${errText(e)}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/** 消息模式切换：只显示对应输入区 */
+function chatSetMode(mode) {
+  chat.mode = mode;
+  $$('.chat-mode').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  $('#chatTextRow') && ($('#chatTextRow').hidden = mode !== 'text');
+  $('#chatMdRow') && ($('#chatMdRow').hidden = mode !== 'md');
+  $('#chatArkRow') && ($('#chatArkRow').hidden = mode !== 'ark');
+  $('#chatMediaRow') && ($('#chatMediaRow').hidden = mode !== 'media');
+}
+
+/** 表情面板：QQ 自带表情（face id）+ 本地收藏图 */
+const QQ_FACES = ['微笑', '撇嘴', '色', '发呆', '得意', '流泪', '害羞', '闭嘴', '睡', '大哭', '尴尬', '发怒', '调皮', '笑哭', '捂脸', '奸笑'];
+async function chatToggleEmoji() {
+  const panel = $('#chatEmojiPanel');
+  if (!panel) return;
+  panel.hidden = !panel.hidden;
+  if (panel.hidden) return;
+  await chatPaintEmoji();
+}
+async function chatPaintEmoji() {
+  const box = $('#chatEmojiList');
+  if (!box) return;
+  if (chat.emojiTab === 'qq') {
+    box.innerHTML = QQ_FACES.map((f, i) => `<button type="button" class="chat-emoji-item" data-face="${i + 1}" title="${escapeHtml(f)}">${escapeHtml(f.slice(0, 1))}</button>`).join('');
+    box.querySelectorAll('[data-face]').forEach((el) => el.addEventListener('click', () => {
+      const ta = $('#chatText');
+      if (ta) { ta.value += `[face:${el.dataset.face}]`; ta.focus(); }
+      panelHidden();
+    }));
+  } else {
+    try {
+      const d = await api('/api/ledger/emoji');
+      const items = Array.isArray(d?.items) ? d.items : [];
+      box.innerHTML = items.length
+        ? items.map((x) => `<button type="button" class="chat-emoji-item" data-file="${escapeHtml(x.id)}" title="收藏表情"><img src="${escapeHtml(x.url)}" alt=""></button>`).join('')
+        : '<span class="hint">还没有收藏，右键消息里的图片收藏</span>';
+      box.querySelectorAll('[data-file]').forEach((el) => el.addEventListener('click', () => {
+        const img = box.querySelector(`[data-file="${el.dataset.file}"] img`);
+        const src = img?.getAttribute('src');
+        if (src && $('#chatText')) { $('#chatText').value += `[img:${src}]`; $('#chatText').focus(); }
+        panelHidden();
+      }));
+    } catch (e) { box.innerHTML = `<span class="hint">加载失败：${escapeHtml(errText(e))}</span>`; }
+  }
+  function panelHidden() { const p = $('#chatEmojiPanel'); if (p) p.hidden = true; }
+}
+
+/** SSE 实时增量：只订 message 事件，和面板已有的 status/log 订阅互不干扰 */
+function chatConnectStream() {
+  chat.stream?.close?.();
+  const sp = new URLSearchParams();
+  if (CURRENT_BOT) sp.set('bot', CURRENT_BOT);
+  const es = new EventSource(`/api/stream?${sp}`);
+  chat.stream = es;
+  es.addEventListener('message', (ev) => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (!chat.current) return;
+      const sameChat = String(m?.chatId || '') === chat.current.chatId && String(m?.kind || '') === chat.kind;
+      if (!sameChat) {
+        chat.unread.set(`${m?.kind || chat.kind}:${m?.chatId}`, (chat.unread.get(`${m?.kind || chat.kind}:${m?.chatId}`) || 0) + 1);
+        chatPaintSessions();
+        return;
+      }
+      const row = {
+        seq: 0, self: false, msgId: String(m?.msgId || m?.id || ''), msgIdx: String(m?.msgIdx || ''),
+        refMsgIdx: String(m?.refMsgIdx || ''), quoted: String(m?.quoted || ''),
+        at: Date.now(), content: String(m?.content || ''),
+        userId: String(m?.userId || ''), userName: String(m?.userName || ''),
+        attachments: Array.isArray(m?.attachments) ? m.attachments : [],
+        elements: Array.isArray(m?.elements) ? m.elements : [],
+        media: (Array.isArray(m?.attachments) ? m.attachments : []).filter((a) => a?.type === 'image' && a?.url).map((a) => ({ type: 'image', url: a.url })),
+      };
+      chat.msgs = chatDedupe([...chat.msgs, row]);
+      chatPaintMsgs();
+      const box = $('#chatMsgs');
+      if (chat.follow && box) box.scrollTop = box.scrollHeight;
+      else { chat.newTip = true; const tip = $('#chatNew'); if (tip) tip.hidden = false; }
+    } catch { /* 忽略脏数据 */ }
+  });
+  es.onerror = () => { es.close(); setTimeout(chatConnectStream, 5000); };
+}
+
+/** 绑定一次性事件（页签是常驻 DOM，多次初始化会重复绑，用 dataset 标记幂等） */
+function chatBind() {
+  const root = $('#tab-chat');
+  if (!root || root.dataset.bound) return;
+  root.dataset.bound = '1';
+  $$('.chat-kind').forEach((b) => b.addEventListener('click', () => {
+    chat.kind = b.dataset.kind;
+    $$('.chat-kind').forEach((x) => x.classList.toggle('active', x === b));
+    chat.current = null;
+    chat.msgs = [];
+    $('#chatComposer') && ($('#chatComposer').hidden = true);
+    $('#chatHead') && ($('#chatHead').hidden = true);
+    $('#chatEmpty') && ($('#chatEmpty').hidden = false);
+    root.querySelector('.chat-body')?.classList.remove('chat-detail');
+    chatLoadSessions();
+  }));
+  $('#chatSearch')?.addEventListener('input', () => chatLoadSessions());
+  $('#chatBack')?.addEventListener('click', () => {
+    root.querySelector('.chat-body')?.classList.remove('chat-detail');
+    chat.current = null;
+    chatPaintSessions();
+  });
+  $('#chatReload')?.addEventListener('click', () => chatLoadHistory({ reset: true }));
+  $('#chatMsgs')?.addEventListener('scroll', () => {
+    const box = $('#chatMsgs');
+    if (!box) return;
+    chat.follow = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    if (chat.follow) { chat.newTip = false; const tip = $('#chatNew'); if (tip) tip.hidden = true; }
+    if (box.scrollTop < 40 && chat.hasMore) chatLoadHistory({ keepScroll: true });
+  });
+  $('#chatNew')?.addEventListener('click', () => {
+    const box = $('#chatMsgs');
+    chat.follow = true;
+    if (box) box.scrollTop = box.scrollHeight;
+    chat.newTip = false;
+    $('#chatNew').hidden = true;
+  });
+  $$('.chat-mode').forEach((b) => b.addEventListener('click', () => chatSetMode(b.dataset.mode)));
+  $('#chatSend')?.addEventListener('click', chatSend);
+  $('#chatText')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSend(); }
+  });
+  $('#chatEmojiBtn')?.addEventListener('click', chatToggleEmoji);
+  $$('[data-emoji-tab]').forEach((b) => b.addEventListener('click', () => {
+    chat.emojiTab = b.dataset.emojiTab;
+    $$('[data-emoji-tab]').forEach((x) => x.classList.toggle('active', x === b));
+    chatPaintEmoji();
+  }));
+  $('#chatRawClose')?.addEventListener('click', () => $('#chatRawDlg')?.close?.());
+  chatConnectStream();
+  chatLoadSessions();
+}
+
+/** 页签被激活时刷新会话（懒加载，别在页面启动时打接口） */
+const _activateTab = typeof activateTab === 'function' ? activateTab : null;
+document.addEventListener('click', (e) => {
+  const btn = e.target?.closest?.('[data-tab="chat"]');
+  if (!btn) return;
+  chatBind();
+  setTimeout(() => chatLoadSessions(), 0);
+});

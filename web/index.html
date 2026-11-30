@@ -108,6 +108,7 @@
           <button class="tab-item" data-tab="reach">可达性</button>
           <button class="tab-item" data-tab="delivery">投递</button>
           <button class="tab-item" data-tab="ledger">账本</button>
+          <button class="tab-item" data-tab="chat">消息</button>
           <button class="tab-item" data-tab="search">查询</button>
           <!-- 沙盒：不接真 QQ 就能往管线里喂假消息，验证命令/中间件/插件 -->
           <button class="tab-item" data-tab="sandbox">沙盒</button>
@@ -1388,6 +1389,87 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </table>
       </div>
     </div>
+  </section>
+
+  <!-- 消息记录（框架原生聊天式视图） -->
+  <section id="tab-chat" class="panel">
+    <div class="box chat-box">
+      <div class="box-hd"><h3>消息记录</h3><span class="hint">官方 msgId 去重 · 账本历史 · 实时增量</span></div>
+      <p class="hint" id="chatHint">官方机器人没有历史消息接口，这里显示的是本机账本记录（默认保留 7 天，可在「账本」页调整）。</p>
+      <div class="chat-body">
+        <aside class="chat-side" id="chatSide">
+          <div class="chat-side-bar">
+            <div class="chat-tabs" role="tablist">
+              <button type="button" class="btn small chat-kind active" data-kind="group">群聊</button>
+              <button type="button" class="btn small chat-kind" data-kind="c2c">私聊</button>
+            </div>
+            <input id="chatSearch" class="chat-search" placeholder="搜索群名 / 群号 / 昵称" aria-label="搜索会话">
+          </div>
+          <div class="chat-sessions" id="chatSessions"><div class="empty">加载中…</div></div>
+        </aside>
+        <main class="chat-main" id="chatMain">
+          <div class="chat-head" id="chatHead" hidden>
+            <button type="button" class="btn small chat-back" id="chatBack">‹ 返回</button>
+            <span class="chat-title" id="chatTitle"></span>
+            <span class="chat-gap"></span>
+            <button type="button" class="btn small" id="chatReload" title="重新加载">刷新</button>
+          </div>
+          <div class="chat-notes" id="chatNotes"></div>
+          <div class="chat-msgs" id="chatMsgs" tabindex="0">
+            <div class="empty" id="chatEmpty">选一个会话开始查看消息</div>
+          </div>
+          <button type="button" class="chat-new" id="chatNew" hidden>↓ 有新消息</button>
+          <div class="chat-composer" id="chatComposer" hidden>
+            <div class="chat-modes" role="tablist">
+              <button type="button" class="btn small chat-mode active" data-mode="text">普通</button>
+              <button type="button" class="btn small chat-mode" data-mode="md">MD消息</button>
+              <button type="button" class="btn small chat-mode" data-mode="ark">Ark</button>
+              <button type="button" class="btn small chat-mode" data-mode="media">富媒体</button>
+            </div>
+            <div class="chat-quote" id="chatQuote" hidden></div>
+            <div class="chat-input-row" id="chatTextRow">
+              <textarea id="chatText" rows="2" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
+            </div>
+            <div class="chat-md-row" id="chatMdRow" hidden>
+              <textarea id="chatMd" rows="3" placeholder="Markdown 正文（官方 msg_type=2）"></textarea>
+            </div>
+            <div class="chat-ark-row" id="chatArkRow" hidden>
+              <label>模板
+                <select id="chatArkTpl">
+                  <option value="23">23 · 列表卡片</option>
+                  <option value="24">24 · 单列图文</option>
+                </select>
+              </label>
+              <input id="chatArkTitle" placeholder="标题 / 描述">
+              <textarea id="chatArkList" rows="2" placeholder="每行一条：描述|链接"></textarea>
+            </div>
+            <div class="chat-media-row" id="chatMediaRow" hidden>
+              <input type="file" id="chatMediaFile" accept="image/*,.png,.jpg,.jpeg,.gif,.webp">
+              <span class="hint" id="chatMediaHint">图片 ≤ 20MB；视频/文件请先传到「素材」页再发。</span>
+            </div>
+            <div class="chat-at-panel" id="chatAtPanel" hidden></div>
+            <div class="chat-actions">
+              <label class="switch small"><input type="checkbox" id="chatPassive"> msg_id 回复（60 分钟内，不扣额度）</label>
+              <span class="chat-gap"></span>
+              <button type="button" class="btn small" id="chatEmojiBtn">表情</button>
+              <button type="button" class="btn small primary" id="chatSend">发送</button>
+            </div>
+            <div class="chat-emoji-panel" id="chatEmojiPanel" hidden>
+              <div class="chat-emoji-tabs">
+                <button type="button" class="btn small active" data-emoji-tab="qq">QQ 表情</button>
+                <button type="button" class="btn small" data-emoji-tab="saved">我的收藏</button>
+              </div>
+              <div class="chat-emoji-list" id="chatEmojiList"></div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+    <!-- 原始消息弹窗：白名单字段，不整包 payload -->
+    <dialog id="chatRawDlg" class="chat-raw-dlg">
+      <div class="box-hd"><h3>原始消息</h3><button type="button" class="btn small" id="chatRawClose">关闭</button></div>
+      <pre id="chatRawText"></pre>
+    </dialog>
   </section>
 
   <!-- 事件账本 -->

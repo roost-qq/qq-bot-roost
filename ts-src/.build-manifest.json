@@ -128,7 +128,7 @@
     "web/media.ts": "b862287effe41b922f37b8ffcbfe48567073b4672b22461dbe9d6fe664b6022a",
     "web/page-theme.ts": "acb691888406289f69c845c889f218dfc38d167fbd0eac0d0d788de1f43b3873",
     "web/qq-call.ts": "7508c5da807ffbf733f666d12c3807f1efd836df82a4cc68265b7e4dff5269e7",
-    "web/server.ts": "6c8a6f099c5be1dc768ff9e0c7cab7b953b9368f9e967ea0e240e13c34051c91",
+    "web/server.ts": "99f47cd025547c9364aad49a5f6d9678a54c8c50ff41e84b7167bf29cf6d34f4",
     "webhook.ts": "acde2b8de8a236564de3663e7523f1e7d2105f69ad37724ea12e307d1a53141f"
   }
 }

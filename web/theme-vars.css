@@ -37,6 +37,9 @@
   --text-2: #534b45;
   --muted: #787069;
   --faint: #a39d97;
+  /* 等宽字体 / 成功色：历史代码里有 var 引用，补定义免得悬空 */
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --success: #2e7d32;
 
   /* 主色：巢中灯火（琥珀）。不用通用蓝 */
   --primary: #af5504;

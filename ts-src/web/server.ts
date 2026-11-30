@@ -413,6 +413,26 @@ function ledgerMediaDir(botId) {
   return path.join(DIRS.botsData, String(botId ?? ''), 'ledger-media');
 }
 
+/** 本地收藏表情根目录（每个机器人一份，和账本图片分开） */
+function ledgerEmojiDir(botId) {
+  return path.join(DIRS.botsData, String(botId ?? ''), 'ledger-emoji');
+}
+/** 表情索引文件：id -> { file, mime, size, fromMsgId, at } */
+function ledgerEmojiIndex(botId) {
+  return path.join(ledgerEmojiDir(botId), 'index.json');
+}
+async function readEmojiIndex(botId) {
+  try {
+    const j = JSON.parse(await fs.readFile(ledgerEmojiIndex(botId), 'utf8'));
+    return Array.isArray(j?.items) ? j.items : [];
+  } catch { return []; }
+}
+async function writeEmojiIndex(botId, items) {
+  const dir = ledgerEmojiDir(botId);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(ledgerEmojiIndex(botId), JSON.stringify({ items }, null, 2), { mode: 0o600 });
+}
+
 /**
  * 常量时间比较，避免用响应时间猜密钥。
  * 长度不同直接 false——长度本身不是秘密。
@@ -3985,6 +4005,187 @@ async function startWebServerInstance({
           return json(res, 200, { items: list, empty: list.length === 0 });
         }
 
+        /**
+         * 聊天式消息记录页专用接口（框架原生，不依赖任何兼容层）。
+         *
+         * 与 `/api/ledger` 的区别：那个走 `recent()`（EVENT_COLS 里没有
+         * `msg_id`/`ref_msg_idx`），这个走 `history()` —— 只有它才 SELECT
+         * 这两个字段。聊天页靠官方 msgId 去重、靠 refMsgIdx 显示引用。
+         *
+         **安全边界**：不整包返回 `payload`（里面可能有凭证片段）。
+         * 只按白名单挑字段：正文 / 发言人 / 附件（再过一层字段白名单）/
+         * 已解析的 elements（102 合并转发、103 引用）/ 引用原文 quoted。
+         */
+        if (pathname === '/api/ledger/chat' && req.method === 'GET') {
+          const chatId = String(url.searchParams.get('chatId') ?? '').trim();
+          if (!chatId) return json(res, 400, { error: '需要 chatId' });
+          const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 50) || 50, 1), 200);
+          const beforeSeq = Number(url.searchParams.get('beforeSeq') ?? 0) || undefined;
+          if (typeof rt?.ledger?.history !== 'function')
+            return json(res, 200, { items: [], hasMore: false, available: false });
+          const rows = rt.ledger.history({ chatId, limit, ...(beforeSeq ? { beforeSeq } : {}) });
+          const uinOf = makeUinResolver(rt);
+          /** payload 里 elements 的白名单：递归剥掉未知字段，防凭证混出 */
+          const cleanElements = (list, depth = 0) => {
+            if (depth > 3 || !Array.isArray(list)) return [];
+            const out = [];
+            for (const e of list) {
+              if (!e || typeof e !== 'object') continue;
+              const t = String(e.type ?? '').slice(0, 32);
+              const item: any = { type: t };
+              if (e.content != null) item.content = String(e.content).slice(0, 4000);
+              if (e.id != null) item.id = String(e.id).slice(0, 128);
+              if (e.url != null) item.url = String(e.url).slice(0, 2048);
+              if (Array.isArray(e.elements)) item.elements = cleanElements(e.elements, depth + 1);
+              out.push(item);
+            }
+            return out;
+          };
+          /** 附件白名单：和 message-bus 的 safeAttachments 同一套口径 */
+          const cleanAttachments = (list) => (Array.isArray(list) ? list : []).slice(0, 20).map((a) => ({
+            type: String(a?.type ?? '').slice(0, 32),
+            url: String(a?.url ?? '').slice(0, 2048),
+            filename: String(a?.filename ?? '').slice(0, 256),
+            size: Number(a?.size) || 0,
+            width: Number(a?.width) || 0,
+            height: Number(a?.height) || 0,
+            contentType: String(a?.contentType ?? '').slice(0, 64),
+            wavUrl: String(a?.wavUrl ?? '').slice(0, 2048),
+            asrText: String(a?.asrText ?? '').slice(0, 2000),
+          }));
+          /** 引用：refMsgIdx 优先在账本里反查被引用那条的 msgId，查不到就退回 quoted 文本 */
+          const items = rows.map((r) => {
+            const p = r?.payload && typeof r.payload === 'object' ? r.payload : {};
+            const refIdx = String(r?.refMsgIdx ?? '').trim();
+            let refMsgId = '';
+            if (refIdx && typeof rt?.ledger?.byMsgIdx === 'function') {
+              try { refMsgId = String(rt.ledger.byMsgIdx(refIdx)?.msgId ?? '').trim(); } catch { /* 查不到就退回 quoted */ }
+            }
+            const media = (Array.isArray(r?.media) ? r.media : []).map((m) => ({
+              ...(m && typeof m === 'object' ? m : {}),
+              url: m?.file
+                ? `/api/ledger/media?bot=${encodeURIComponent(String(r.botId || rt?.id || ''))}&file=${encodeURIComponent(String(m.file))}`
+                : '',
+            }));
+            return {
+              seq: Number(r?.seq) || 0,
+              msgId: String(r?.msgId ?? ''),
+              msgIdx: String(r?.msgIdx ?? ''),
+              refMsgIdx: refIdx,
+              refMsgId,
+              quoted: String(r?.quoted ?? ''),
+              kind: String(r?.kind ?? ''),
+              chatId: String(r?.chatId ?? ''),
+              userId: String(r?.userId ?? ''),
+              uin: uinOf(r?.userId),
+              userName: String(r?.userName ?? ''),
+              avatar: String(r?.avatar ?? ''),
+              card: String(r?.card ?? ''),
+              nickname: String(r?.nickname ?? ''),
+              at: Number(r?.at) || 0,
+              content: String(r?.content ?? ''),
+              contentRaw: String(r?.contentRaw ?? ''),
+              media,
+              attachments: cleanAttachments(p.attachments),
+              elements: cleanElements(p.elements),
+              source: String(r?.source ?? ''),
+              replyTo: String(r?.replyTo ?? ''),
+              /** 自己发的：账本出站行没有 user_id（NULL），或来源标记是出站口 */
+              self: !r?.userId || ['api', 'plugin', 'host', 'onebot', 'gateway', 'webhook', 'dev'].includes(String(r?.source ?? '')),
+            };
+          });
+          return json(res, 200, { items, hasMore: items.length >= limit, available: true });
+        }
+
+        /**
+         * 撤回消息（聊天页右键）。
+         *
+         * 不做本地权限预检：官方允许群管理员撤普通成员的消息，普通成员只能撤自己
+         * 的（40062003）；超过 2 分钟 40064004。直接调官方接口，把错误码原样回前端，
+         * 让"没权限"显示为一句人话，而不是本地猜一套规则猜错。
+         */
+        if (pathname === '/api/ledger/recall' && req.method === 'POST') {
+          const b = await readBody(req);
+          const target = String(b?.target ?? '').trim();
+          const messageId = String(b?.messageId ?? '').trim();
+          if (!target || !messageId) return json(res, 400, { error: '需要 target 和 messageId' });
+          const kind = b?.scene === 'c2c' ? 'c2c' : 'group';
+          const fn = kind === 'c2c' ? rt?.api?.retractC2CMessage : rt?.api?.retractGroupMessage;
+          if (typeof fn !== 'function') return json(res, 503, { error: '当前没有可用的撤回接口' });
+          try {
+            await fn.call(rt.api, target, messageId);
+            return json(res, 200, { ok: true });
+          } catch (e: any) {
+            const code = String(e?.code ?? e?.qqCode ?? e?.status ?? '');
+            return json(res, 400, {
+              ok: false,
+              code,
+              error: code === '40062003'
+                ? '机器人不是群管理员，只能撤回自己发的消息'
+                : code === '40064004'
+                  ? '这条消息发出超过 2 分钟，官方不允许再撤回'
+                  : (e?.message || '撤回失败'),
+            });
+          }
+        }
+
+        /** 本地表情收藏：右键消息里的图片收进来，永久保存，不占官方素材库配额 */
+        if (pathname === '/api/ledger/emoji/favorite' && req.method === 'POST') {
+          const b = await readBody(req, 24 * 1024 * 1024);
+          const dataUrl = String(b?.dataUrl ?? '');
+          const m = /^data:image\/(png|jpe?g|gif|webp);base64,([\s\S]+)$/i.exec(dataUrl);
+          if (!m) return json(res, 400, { error: '只收 png / jpg / gif / webp 的 dataURL' });
+          const buf = Buffer.from(m[2], 'base64');
+          if (!buf.length || buf.length > 20 * 1024 * 1024)
+            return json(res, 400, { error: '图片超过 20MB 上限' });
+          const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+          const id = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16);
+          const dir = ledgerEmojiDir(rt?.id);
+          await fs.mkdir(dir, { recursive: true });
+          const file = `${id}.${ext}`;
+          const items = await readEmojiIndex(rt?.id);
+          if (!items.some((x) => x?.file === file)) {
+            await fs.writeFile(path.join(dir, file), buf, { mode: 0o600 });
+            items.unshift({
+              id, file, mime: `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+              size: buf.length, fromMsgId: String(b?.fromMsgId ?? ''), at: Date.now(),
+            });
+            await writeEmojiIndex(rt?.id, items.slice(0, 200));
+          }
+          return json(res, 200, { ok: true, id, file });
+        }
+        if (pathname === '/api/ledger/emoji' && req.method === 'GET') {
+          const items = await readEmojiIndex(rt?.id);
+          return json(res, 200, {
+            items: items.map((x) => ({ ...x, url: `/api/ledger/emoji/file?bot=${encodeURIComponent(String(rt?.id || ''))}&file=${encodeURIComponent(String(x?.file ?? ''))}` })),
+          });
+        }
+        if (pathname === '/api/ledger/emoji/file' && req.method === 'GET') {
+          const file = String(url.searchParams.get('file') ?? '').trim();
+          if (!/^[a-f0-9]{16}\.(png|jpg|gif|webp)$/.test(file))
+            return json(res, 400, { error: '文件名不合法' });
+          try {
+            const buf = await fs.readFile(path.join(ledgerEmojiDir(rt?.id), file));
+            const ext = file.split('.').pop();
+            res.writeHead(200, {
+              'Content-Type': `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+              'Cache-Control': 'private, max-age=86400, immutable',
+            });
+            return res.end(buf);
+          } catch { return json(res, 404, { error: '表情不存在' }); }
+        }
+        if (pathname === '/api/ledger/emoji/delete' && req.method === 'POST') {
+          const b = await readBody(req);
+          const id = String(b?.id ?? '').trim();
+          const items = await readEmojiIndex(rt?.id);
+          const hit = items.find((x) => String(x?.id ?? '') === id);
+          if (!hit) return json(res, 404, { error: '表情不存在' });
+          const next = items.filter((x) => String(x?.id ?? '') !== id);
+          await writeEmojiIndex(rt?.id, next);
+          try { await fs.unlink(path.join(ledgerEmojiDir(rt?.id), String(hit.file))); } catch { /* 已删 */ }
+          return json(res, 200, { ok: true });
+        }
+
         if (pathname === '/api/ledger' && req.method === 'GET') {
           const chatId = String(url.searchParams.get('chatId') ?? '').trim();
           if (!chatId) return json(res, 400, { error: '需要 chatId' });
@@ -5157,12 +5358,33 @@ async function startWebServerInstance({
          * 其余用 400（重试也不会好，比如离线、被动窗口已过）。
          */
         if (pathname === '/api/send' && req.method === 'POST') {
-          const body = await readBody(req);
-          const { scene, target, content, requestId } = body;
-          if (!target || !content) return json(res, 400, { error: '需要 target 和 content' });
+          /**
+           * 富媒体档带图片字节（dataURL base64），body 会比默认 256KB 大。
+           * 这里放宽到 20MB（约 15MB 原图）；更大的视频/文件走素材库两步上传。
+           * 仍由 api.js 按解码后的真实字节数卡官方硬限制。
+           */
+          const body = await readBody(req, 20 * 1024 * 1024);
+          const { scene, target, content, requestId, markdown, ark, media, msgId, eventId, messageReference } = body;
+          /** 五档里只有「普通」必须有正文；MD / Ark / 富媒体各自带自己的内容 */
+          const hasPayload = Boolean(content || markdown || ark || media);
+          if (!target || !hasPayload) return json(res, 400, { error: '需要 target 和 content（或 markdown / ark / media）' });
           const kind = scene === 'c2c' ? 'c2c' : 'group';
           const sender = kind === 'c2c' ? api?.sendC2C : api?.sendGroup;
           if (!sender) return json(res, 503, { error: '未连接' });
+
+          /**
+           * 按档位组装 payload（驼峰字段由 api.js 转下划线）。
+           * 一条消息只能有一种富文本：markdown / ark / media 同时给时以后面的为准，
+           * 和 buildSendPayload 的既有口径一致。msgId/eventId 走官方被动回复窗口。
+           */
+          const payload: any = {};
+          if (content) payload.content = String(content);
+          if (markdown) payload.markdown = markdown;
+          if (ark) payload.ark = ark;
+          if (media) payload.media = media;
+          if (msgId) payload.msgId = String(msgId);
+          if (eventId) payload.eventId = String(eventId);
+          if (messageReference) payload.messageReference = messageReference;
 
           if (rt.outbound) {
             try {
@@ -5170,7 +5392,7 @@ async function startWebServerInstance({
                 kind,
                 target,
                 chatKey: `${kind}:${target}`,
-                payload: { content },
+                payload,
                 /**
                  * 幂等键（阶段 5）。面板重试、脚本重放时带上同一个 id，
                  * 第二次不会真的再发一遍，直接回上次的结果。
