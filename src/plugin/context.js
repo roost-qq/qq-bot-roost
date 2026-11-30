@@ -7,6 +7,7 @@ import { normalizeDashboard } from './dashboard.js';
 import { createToolCaller } from './tools.js';
 import { createMailApi, sharedMail } from '../mail/service.js';
 import { wrapApiForLedger } from './api-record.js';
+import { pushRich } from './push-rich.js';
 import { getDevPlatform } from '../host/dev.js';
 import { resolveCommandName } from './manifest.js';
 /**
@@ -463,6 +464,14 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
         // 已与默认值合并的用户配置，来自 config/bots/<机器人id>/plugins/<id>.json
         config: config ?? meta.config ?? {},
         /**
+         * 这只鸟的主人列表（**只读快照**），来自 config/bots/<机器人id>.json 的 owners。
+         *
+         * 官方接口只给 openid，所以这里通常也是 openid；要换成 QQ 号用
+         * `ctx.identity.uinOf(owner)`。只给读不给写：`ctx.isOwner()` 判的是宿主
+         * 内存里的那份配置，改这个副本既不会生效，还会让人误以为改了权限。
+         */
+        owners: Object.freeze(Array.isArray(cfg?.owners) ? [...cfg.owners] : []),
+        /**
          * 插件自己的内存状态，**跨热重载保留**。
          *
          * 模块顶层变量在重载时会重建（ESM 的行为，不是 bug），
@@ -918,28 +927,16 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
          * 注意：受每日额度限制，额度用完会抛错，定时任务请自行 catch。
          *
          *   await ctx.push(groupOpenid, '今天的魂兽森林刷新了')
+         *   await ctx.push(groupOpenid, ['今日素材：', { type: 'image', file: './out/a.png' }])
+         *
+         * `content` 传字符串时与以前完全一致（`msg_type=0`，单个字段 `content`）；
+         * 传段数组时：文本合并成一条、每个媒体各发一条 `msg_type=7`。
+         * 富媒体只支持 `group` / `c2c`，频道会明确报错（官方没有频道侧的 files 端点）。
          */
-        push(chatId, text, { kind = 'group', requestId = '' } = {}) {
+        push(chatId, content, { kind = 'group', requestId = '' } = {}) {
             if (!outbound)
                 throw new Error('当前环境不支持主动推送');
-            return outbound.send({
-                kind,
-                target: chatId,
-                chatKey: `${kind}:${chatId}`,
-                payload: { content: String(text ?? '') },
-                /**
-                 * 幂等键（阶段 5）。同一个 id 再推一次只发一条——
-                 * 调用方（`qq_send`）知道「一段话」的语义边界，只有它给得出这个 id。
-                 */
-                ...(requestId ? { requestId: String(requestId) } : {}),
-                /**
-                 * 账本归属（v3）：这条是哪个插件发的。
-                 *
-                 * `ctx.push` 是插件主动推送的入口，`msg.reply` 那条路走 `flushReplies`，
-                 * 两处都要带——否则账本里「谁说的」会一半有一半没有。
-                 */
-                ...(id ? { plugin: id } : {}),
-            });
+            return pushRich({ api, outbound, pluginId: id, log: logger }, String(chatId ?? ''), content, { kind, requestId });
         },
         /** 这个会话还剩多少条主动消息额度 */
         async quotaLeft(chatId, kind = 'group') {

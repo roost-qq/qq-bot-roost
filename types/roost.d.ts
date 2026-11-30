@@ -18,6 +18,29 @@
 /** 权限等级：数字越小权限越高 */
 declare type RoostLevel = number;
 
+/**
+ * `ctx.push` 里的一个消息段。
+ *
+ * 文本段用 `{ type: 'text', text }`，媒体段用 `{ type, file, name? }`：
+ * `file` 可以是 Buffer、本地路径、`data:` / `base64://` 或 http(s) URL。
+ * 直接给字符串等于一段文本。
+ */
+declare type RoostPushSegment =
+  | string
+  | { type: 'text'; text: string }
+  /**
+   * Markdown 段（`msg_type=2`）。**唯一能 @ 人的通道**：
+   * 正文里写 `<qqbot-at-user id="openid" />`，纯文本（`msg_type=0`）没有 at 结构。
+   * 一条消息只能有一种富文本，所以给了 markdown 时 text 段会被忽略。
+   */
+  | { type: 'markdown'; text: string; data?: { content?: string } }
+  | {
+    type: 'image' | 'video' | 'voice' | 'record' | 'file';
+    file: string | Buffer;
+    /** 文件名（客户端展示用；不给就按类型补扩展名） */
+    name?: string;
+  };
+
 /** 插件私有的键值存储，落盘到 data/bots/<机器人id>/plugins/<插件id>.json */
 declare interface RoostStorage {
   /** 读一个键，不存在时返回默认值 */
@@ -249,6 +272,8 @@ declare interface RoostCtx {
   dev: any;
   /** 账本只读视图；宿主没启用时为 null */
   ledger: RoostLedgerView | null;
+  /** 主人列表只读快照（通常是 openid）；要 QQ 号用 ctx.identity.uinOf() */
+  readonly owners: readonly string[];
   /** 身份对照只读视图；宿主没启用时为 null */
   identity: RoostIdentityView | null;
   /** 会话级暂停闸；宿主没启用时为 null */
@@ -289,7 +314,7 @@ declare interface RoostCtx {
   cancelWait(msg: RoostMsg): void;
 
   /** 主动推送到某个会话 */
-  push(chatId: string, text: string, opts?: { kind?: 'group' | 'c2c' }): Promise<any>;
+  push(chatId: string, content: string | RoostPushSegment[], opts?: { kind?: 'group' | 'c2c'; requestId?: string }): Promise<any>;
   /** 这个会话今天还剩多少主动消息额度 */
   quotaLeft(chatId: string, kind?: 'group' | 'c2c'): Promise<number>;
   /** 是否处在免@窗口内 */

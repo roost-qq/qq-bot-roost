@@ -201,8 +201,9 @@ const CSP_MAIN = [
  *
  * 两个坑，都是实测踩出来的：
  *
- * 1. 插件页跑在 `sandbox="allow-scripts allow-forms"` 的 iframe 里（没有
- *    allow-same-origin），它的源是 **opaque origin**。CSP 里 `'self'` 的语义是
+ * 1. 插件页跑在 `sandbox="allow-scripts allow-forms allow-popups
+ *    allow-popups-to-escape-sandbox"` 的 iframe 里（没有 allow-same-origin），
+ *    它的源是 **opaque origin**。CSP 里 `'self'` 的语义是
  *    「文档自己的源」，而 opaque origin 跟谁都不相等 —— 于是 `connect-src 'self'`
  *    会把插件页**所有** fetch 拦死。现象是页面渲染正常、数据永远加载不出来，
  *    控制台报 `Failed to fetch`，而服务端一条请求记录都没有。
@@ -973,7 +974,8 @@ async function startWebServerInstance({
   };
 
   const authorized = (req, url, ptPage = null) => {
-    if (!accessKey) return true;
+    /** P3-8：两把钥匙都没设才是真开放；只设 loginPassword 时不能无条件放行 */
+    if (!accessKey && !loginPassword) return true;
 
     // 插件页面令牌：不是面板密钥，权限由 pageTokenAllows() 再收一道
     if (ptPage) return true;
@@ -1010,7 +1012,8 @@ async function startWebServerInstance({
       req.headers['x-token'] ||
       url.searchParams.get('key') ||
       url.searchParams.get('token');
-    const ok = safeEqual(given, accessKey);
+    /** 只设 loginPassword 时没有 accessKey，不能拿空串比对空串蒙混过关 */
+    const ok = Boolean(given) && Boolean(accessKey) && safeEqual(given, accessKey);
     if (ok) {
       authFails.delete(ip);
     } else {
@@ -1034,6 +1037,30 @@ async function startWebServerInstance({
   const isJsonRequest = (req) => {
     const ct = String(req.headers['content-type'] || '');
     return ct.split(';')[0].trim().toLowerCase() === 'application/json';
+  };
+
+  /**
+   * 插件自己的路由允许 `text/plain` 的 JSON 正文。
+   *
+   * **为什么必须开这个口子**（2026-11-30 实测）：
+   * 插件页跑在 `sandbox` iframe 里，是 opaque origin。`Content-Type: application/json`
+   * 会触发 CORS 预检（OPTIONS），而预检这一环在用户机器上可能被本机安全软件
+   * 改写（斗罗的页面注释里就记着卡巴斯基改丢 `Access-Control-Allow-Headers`），
+   * 一旦预检失败，页面只看到 `TypeError: Failed to fetch`，服务端连日志都没有。
+   *
+   * `text/plain` 是 CORS 安全列表类型，**不触发预检**，正文照样是 JSON。
+   * 边界没有变松：
+   *   · 只对 `/api/plugins/<id>/r/*`（插件自己的路由，本来就要页面令牌）生效；
+   *   · 下面的 `isSameOrigin()` 照旧拦跨站 —— 一张跨站 text/plain 表单会被
+   *     `Origin` 判掉，CSRF 防护不靠 Content-Type 这一道。
+   *
+   * @param {string} pathname
+   * @param {import('node:http').IncomingMessage} req
+   */
+  const allowsPlainBody = (pathname, req) => {
+    if (!/^\/api\/plugins\/[^/]+\/r\//.test(pathname)) return false;
+    const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    return ct === 'text/plain';
   };
 
   /**
@@ -1297,7 +1324,8 @@ async function startWebServerInstance({
      * 静态文件本身不鉴权（也不该鉴权，不然 CSS/JS 都拿不到），但首页可以给一句人话，
      * 而不是让用户对着空面板怀疑是不是坏了。
      */
-    if ((pathname === '/' || pathname === '/index.html') && accessKey) {
+    /** P3-8：只设 loginPassword 时也要显示登录页 */
+    if ((pathname === '/' || pathname === '/index.html') && (accessKey || loginPassword)) {
       const ck = String(req.headers.cookie || '');
       const sid0 = /(?:^|;\s*)roost_sid=([a-f0-9]{64})/.exec(ck)?.[1];
       const exp0 = sid0 ? sessions.get(sid0) : 0;
@@ -1546,7 +1574,7 @@ async function startWebServerInstance({
          * 以前它写在 /api/bots 那几个路由后面，于是「新建机器人」「删除机器人」
          * 完全不受保护——跨站页面一个 text/plain 表单就能把它们打出去。
          */
-        if (req.method !== 'GET' && req.method !== 'HEAD' && !isJsonRequest(req)) {
+        if (req.method !== 'GET' && req.method !== 'HEAD' && !isJsonRequest(req) && !allowsPlainBody(pathname, req)) {
           /**
            * 这里以前完全静默 —— 而它恰恰是「插件页一片空白」最可能的入口：
            * CORS 预检（OPTIONS）没有 body，如果哪天 OPTIONS 分支漏了或顺序错了，

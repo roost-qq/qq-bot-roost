@@ -779,6 +779,151 @@ function reloadPluginFrames() {
   });
 }
 
+/* ---------------- 插件页 ↔ 面板桥 ---------------- */
+
+/**
+ * 插件页为什么需要这座桥
+ * --------------------
+ * 插件页跑在 `sandbox="allow-scripts allow-forms"` 的 iframe 里，有两个硬限制：
+ *
+ *   1. 没有 `allow-same-origin` → 它是 **opaque origin**：`localStorage` 抛
+ *      SecurityError、`navigator.clipboard` 被权限策略拒绝；
+ *   2. 沙箱里的 `window.open` 只有在开了 `allow-popups` 时才放行。
+ *
+ * 所以「复制一段文本」这件事插件页自己做不到，得让**顶层面板**代劳 ——
+ * 面板有完整的 origin 和 clipboard 权限。
+ *
+ * 为什么只能用 `e.source` 校验
+ * --------------------------
+ * opaque origin 的 `e.origin` 恒为字符串 `"null"`，按 origin 判断等于没判断。
+ * 唯一可靠的判据是 `e.source === 某个 iframe 的 contentWindow`：确认这条消息
+ * 确实来自我们自己挂上去的插件页，而不是页面里别的 iframe 或外部窗口。
+ *
+ * 能力只开两个，参数都走白名单；不做「任意脚本执行」那种通用通道 ——
+ * 那等于把面板的权限完全交给插件，跟去掉沙箱没区别。
+ */
+const BRIDGE_WINDOW_MS = 1000;
+const BRIDGE_MAX_PER_WINDOW = 3;
+/** WeakMap：iframe 被销毁后记录自然回收，不用手动清理 */
+const bridgeHits = new WeakMap();
+
+function bridgeAllowed(frame) {
+  const now = Date.now();
+  const rec = bridgeHits.get(frame) || { at: 0, n: 0 };
+  if (now - rec.at > BRIDGE_WINDOW_MS) {
+    rec.at = now;
+    rec.n = 0;
+  }
+  rec.n += 1;
+  bridgeHits.set(frame, rec);
+  return rec.n <= BRIDGE_MAX_PER_WINDOW;
+}
+
+/**
+ * 弹窗被拦时的兜底。
+ *
+ * `window.open` 需要「用户手势」，而 postMessage 的处理函数不算 —— 浏览器
+ * 可能直接返回 null。这时不能只说一句「失败」，得给一个**可点击的真链接**：
+ * 用户点它属于真实手势，一定打得开。
+ */
+function openLinkFallback(url) {
+  let host = $('#toastHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'toastHost';
+    host.className = 'toast-host';
+    host.setAttribute('aria-live', 'polite');
+    document.body.appendChild(host);
+  }
+  const el = document.createElement('div');
+  el.className = 'toast';
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.textContent = '点这里打开';
+  a.style.cssText = 'color:inherit;text-decoration:underline;margin-left:4px';
+  el.append(document.createTextNode('浏览器拦截了新标签页，'), a);
+  host.appendChild(el);
+  setTimeout(() => el.remove(), 15000);
+}
+
+window.addEventListener('message', (e) => {
+  const data = e.data;
+  if (!data || data.__roost !== 1) return;
+
+  // 只认自己挂的插件页；别的 iframe / 外部窗口发同样的消息一律丢弃
+  const frame = $$('.plugin-page').find((f) => f.contentWindow === e.source);
+  if (!frame) return;
+
+  const reply = (ok, error) => {
+    try {
+      e.source.postMessage(
+        { __roost: 1, id: data.id, type: 'ack', ok, ...(error ? { error } : {}) },
+        '*',
+      );
+    } catch {
+      // 对方已经导航走了，回执发不出去很正常
+    }
+  };
+
+  if (data.type === 'open-external') {
+    let url;
+    try {
+      url = new URL(String(data.url ?? ''));
+    } catch {
+      return reply(false, '地址不合法');
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return reply(false, '只允许打开 http / https 地址');
+    }
+    if (!bridgeAllowed(frame)) return reply(false, '操作太频繁，请稍后再试');
+
+    // noopener：新页面拿不到 window.opener，断掉反向控制面板的可能
+    let win = null;
+    try {
+      win = window.open(url.href, '_blank', 'noopener,noreferrer');
+    } catch {
+      win = null;
+    }
+    if (!win) {
+      // 被弹窗拦截：给一个可点击的链接，由用户点击产生真实手势
+      openLinkFallback(url.href);
+      return reply(false, '弹窗被拦截，已在右下角给出可点击的链接');
+    }
+    return reply(true);
+  }
+
+  if (data.type === 'copy-text') {
+    if (!bridgeAllowed(frame)) return reply(false, '操作太频繁，请稍后再试');
+    const text = String(data.text ?? '');
+    if (!text) return reply(false, '没有要复制的内容');
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => reply(true),
+        () => reply(false, '复制失败'),
+      );
+      return;
+    }
+    // 非安全上下文 / 老浏览器：textarea + execCommand
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;top:-1000px;left:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return reply(ok, ok ? undefined : '复制失败');
+    } catch {
+      return reply(false, '复制失败');
+    }
+  }
+
+  reply(false, `不支持的操作：${data.type}`);
+});
+
 /* ---------------- 背景图（IndexedDB 存原图，不进 localStorage） ---------------- */
 
 /**
@@ -3099,7 +3244,7 @@ async function loadPluginPages() {
     frame.className = 'plugin-page';
     frame.title = p.label;
     /**
-     * 只给脚本和表单，**不给 allow-same-origin**。
+     * 只给脚本、表单和弹窗，**不给 allow-same-origin**。
      *
      * 以前这两个都开，注释自己都写着「等于没有隔离」——因为确实没有：
      * 同源意味着插件页能读 parent.document 和 localStorage，而 localStorage
@@ -3109,8 +3254,20 @@ async function loadPluginPages() {
      * 现在去掉 allow-same-origin，插件页变成 opaque origin：读不到父页任何
      * 东西，调接口只能靠地址上那把只属于这个页面的令牌（?pt=）。代价是它
      * 不再自动带 Cookie，所以插件页必须用 pt 而不是 key（旧写法仍兼容）。
+     *
+     * `allow-popups` + `allow-popups-to-escape-sandbox` 是后加的，理由很具体：
+     * 插件常要打开一个本机服务（锅巴面板在 2536 端口），而沙箱里没有
+     * `allow-popups` 时 `window.open` 直接被拦、连报错都没有。
+     *
+     * 为什么必须带 `-to-escape-sandbox`：如果新窗口继承沙箱，它同样是 opaque
+     * origin，那个服务若用 localStorage 存登录态（锅巴就是）会直接白屏。
+     * 放开这一项不会泄露面板密钥 —— 新窗口是独立 origin，且我们用
+     * `noopener` 打开，`window.opener` 是 null，回不到面板。
+     *
+     * 剩下的风险仅剩「插件能弹窗」，而插件本来就能在宿主进程里跑后端代码，
+     * 这点权限不算新增攻击面。
      */
-    frame.setAttribute('sandbox', 'allow-scripts allow-forms');
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
     /**
      * 地址在「点开的时候」才算，不在这里定死：
      * 页面数据是跟着当前机器人的，切了机器人必须重新拼地址才能拿到对的 bot。
