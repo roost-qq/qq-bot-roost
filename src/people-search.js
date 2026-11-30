@@ -67,6 +67,46 @@ export function filterPeople(list, q) {
     return [];
 }
 /**
+ * 把一个来源的字段并进「某个人」的档案里。**先到先得**。
+ *
+ * 为什么先到先得而不是后到覆盖：三个来源的可靠性是递减的——
+ *   ① `identity`（面板绑定表）是人工确认过的，名字/备注/号码最可信；
+ *   ② `recent`（内存里最近说话的人）来自事件报文，有头像和群名片；
+ *   ③ `ledger`（账本兜底）只是历史里的残影。
+ * 所以调用方按这个顺序喂，先写进去的不许被后来的空值或粗名字盖掉。
+ *
+ * 空串 / undefined 一律跳过：`recent` 里很多人只有 openid，没有昵称，
+ * 让它把 `identity` 给的名字冲成空，等于面板上名字凭空消失。
+ *
+ * 抽成公共函数的理由：宿主面板 `/api/people/search` 和插件的 `ctx.people()`
+ * 用的是同一套口头约定，各写一遍必然分叉（`name` 到底该用备注还是群名片，
+ * 两边理解不同就会「面板上有名字、插件里是 openid」）。
+ *
+ * @param {Map<string, any>} map openid → 档案
+ * @param {string} openid
+ * @param {Record<string, any>} patch 这个来源能提供的字段
+ * @param {string} [source] 来源标记，会记进 `sources[]`
+ */
+export function upsertPerson(map, openid, patch, source) {
+    const id = String(openid ?? '').trim();
+    if (!id)
+        return null;
+    const cur = map.get(id) ?? {
+        openid: id, uin: '', name: '', card: '', nickname: '', note: '',
+        avatar: '', bound: false, sources: [],
+    };
+    for (const [k, v] of Object.entries(patch ?? {})) {
+        if (v === undefined || v === null || v === '')
+            continue;
+        if (!cur[k])
+            cur[k] = v;
+    }
+    if (source && !cur.sources.includes(source))
+        cur.sources.push(source);
+    map.set(id, cur);
+    return cur;
+}
+/**
  * 排序：**绑定过的先**，再按名字。
  *
  * 不按「最近说过话」排——查人是找特定的人，不是看谁活跃。

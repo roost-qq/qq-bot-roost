@@ -918,12 +918,12 @@ export class EventLedger {
         const lim = Math.min(Math.max(Number(limit) || 20, 1), 200);
         const rows = beforeSeq
             ? this.db
-                .prepare(`SELECT ${EVENT_COLS}, payload
+                .prepare(`SELECT ${EVENT_COLS}, msg_id, ref_msg_idx, quoted, payload
                FROM events WHERE bot_id = ? AND chat_id = ? AND seq < ? AND kind != 'notice'
               ORDER BY seq DESC LIMIT ?`)
                 .all(this.botId, String(chatId), Number(beforeSeq), lim)
             : this.db
-                .prepare(`SELECT ${EVENT_COLS}, payload
+                .prepare(`SELECT ${EVENT_COLS}, msg_id, ref_msg_idx, quoted, payload
                FROM events WHERE bot_id = ? AND chat_id = ? AND kind != 'notice'
               ORDER BY seq DESC LIMIT ?`)
                 .all(this.botId, String(chatId), lim);
@@ -935,7 +935,22 @@ export class EventLedger {
             catch {
                 payload = null;
             }
-            return { ...mapRow(r), payload };
+            /**
+             * 三个**历史接口专用**的字段（`EVENT_COLS` 里没有，单独加列）：
+             *
+             *   · `msgId`     官方消息 id —— 调用方要靠它和实时那份对上号（锅巴拿
+             *                 `messageId` 去重，给账本 UUID 的话同一条会显示两遍）；
+             *   · `refMsgIdx` 被引用消息的 `msg_idx` —— 用它能在这一批里找到被引用的那条，
+             *                 再把它的 `msgId` 填进 reply 段，前端才显示得出引用内容；
+             *   · `quoted`    被引用消息的正文（关联不上时的兜底线索）。
+             */
+            return {
+                ...mapRow(r),
+                payload,
+                msgId: String(r.msg_id ?? ''),
+                refMsgIdx: String(r.ref_msg_idx ?? ''),
+                quoted: String(r.quoted ?? ''),
+            };
         });
     }
     /**
@@ -990,6 +1005,36 @@ export class EventLedger {
         }
         catch (e) {
             log.warn(`按 msg_id 查账本失败：${e.message}`);
+            return null;
+        }
+    }
+    /**
+     * 按官方引用索引 `msg_idx` 找那一行（返回 `msgId` 供引用段用）。
+     *
+     * 消息里的 `ref_msg_idx` 指向被引用的那条，而官方引用段要的是那条
+     * 的 msg_id —— 这两个不同。兼容层回放历史时，被引用的那条经常不在
+     * 当前返回的 20 条里（实测最近 20 条引用有 9 条反查不到），
+     * 只能按 msg_idx 全库查（2026-11-30）。
+     *
+     * @param {string} msgIdx `REFIDX_...`
+     * @returns {object|null}
+     */
+    byMsgIdx(msgIdx) {
+        if (!this.available || this.closed)
+            return null;
+        const idx = String(msgIdx ?? '').trim();
+        if (!idx)
+            return null;
+        try {
+            const r = this.db
+                .prepare(`SELECT ${EVENT_COLS}, msg_id FROM events WHERE bot_id = ? AND msg_idx = ? LIMIT 1`)
+                .get(this.botId, idx);
+            if (!r)
+                return null;
+            return { ...mapRow(r), msgId: String(r.msg_id ?? '') };
+        }
+        catch (e) {
+            log.warn(`按 msg_idx 查账本失败：${e.message}`);
             return null;
         }
     }
