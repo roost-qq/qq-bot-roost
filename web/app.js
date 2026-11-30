@@ -9343,14 +9343,48 @@ function devRememberSay(text, kind = '') {
  * 后端在你登录成功时也会清掉这条记录，这里再兜一刀是为了老版本后端 / 老页面
  * 混跑时不把一句过期的结论一直挂在「已登录」下面。
  */
+/**
+ * 自动换票的浏览器模式回显。
+ *
+ * 后端给的是生效模式（环境变量可能覆盖面板设置），这里如实显示：
+ * 被覆盖时把下拉框锁住并说明，免得用户改了半天发现「没生效」还以为坏了。
+ */
+function devPaintBrowserMode(a) {
+  const sel = $('#devBrowserMode');
+  const msg = $('#devBrowserModeMsg');
+  if (!sel || !a) return;
+  const mode = ['headless', 'window', 'off'].includes(a.mode) ? a.mode : 'headless';
+  sel.value = mode;
+  if (a.envOverride) {
+    sel.disabled = true;
+    if (msg) {
+      msg.textContent = `环境变量已指定为「${mode === 'off' ? '完全关闭' : mode === 'window' ? '有头窗口' : '后台无窗'}」，面板设置暂不生效（去掉环境变量后自动恢复）。`;
+      msg.style.color = 'var(--warn, #b58900)';
+    }
+  }
+  else {
+    sel.disabled = false;
+    if (msg) {
+      msg.textContent = mode === 'off'
+        ? '已关闭：票据过期时不会启动浏览器，面板会如实提示要手动重登。手动扫码不受影响。'
+        : mode === 'window'
+          ? '有头模式：换票时会弹出可见窗口，适合排障（正常用建议后台无窗）。'
+          : '后台模式：票据过期时无窗换票，拿到就关，不打扰桌面。';
+      msg.style.color = '';
+    }
+  }
+}
+
 function devPaintAuto(a, loggedIn = true, updatedAt = 0) {
   const el = $('#devAutoMsg');
   if (!el) return;
-  /** 「什么事都没发生」时的那句话，下面好几个分支要回到它 */
-  const idleText = '票据过期时会在后台自动换新票（无头浏览器，不弹窗），拿到后自动关闭。';
+  /** 「什么事都没发生」时的那句话，下面好几个分支要回到它；按浏览器模式换文案 */
+  const idleText = a?.mode === 'window'
+    ? '票据过期时会弹出可见浏览器窗口换新票（有头模式，排障用），拿到就关。'
+    : '票据过期时会在后台自动换新票（无头浏览器，不弹窗），拿到后自动关闭。';
   el.style.color = '';
   if (a?.enabled === false) {
-    el.textContent = '自动续期已关闭（ROOST_DEV_AUTO_RELOGIN=0）：票据过期后要手动扫码。';
+    el.textContent = '自动换票已关闭：票据过期后不会启动浏览器，需要手动扫码或粘 Cookie。';
     return;
   }
   const last = a?.last;
@@ -9422,6 +9456,7 @@ function devPaintStatus(st) {
   const el = $('#devLoginState');
   if (!el) return;
   devPaintScan(st?.scan);
+  devPaintBrowserMode(st?.autoRelogin);
   devPaintAuto(st?.autoRelogin, Boolean(st?.loggedIn), Number(st?.updatedAt) || 0);
   /**
    * 勾选状态：**用户选过就按用户的**（localStorage），没选过才看磁盘。
@@ -9914,6 +9949,30 @@ async function devSave(patch, what) {
   };
 
   $('#devScanRemember')?.addEventListener('change', (e) => devSetRemember(e.target.checked));
+  /** 自动换票浏览器模式：只改后台换票，不影响手动扫码 */
+  $('#devBrowserMode')?.addEventListener('change', async (e) => {
+    const mode = e.target?.value;
+    try {
+      const out = await api('/api/dev/browser-mode', {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      });
+      devPaintBrowserMode(out?.autoRelogin);
+      devPaintAuto(out?.autoRelogin, DEV_LOGGED_IN, 0);
+      devScanSay(
+        mode === 'off'
+          ? '已关闭自动换票：票据过期后不会再启动浏览器，需要手动重登'
+          : mode === 'window'
+            ? '已改成有头模式：换票时会弹出可见窗口'
+            : '已改成后台模式：换票不弹窗',
+        'ok',
+      );
+    } catch (err) {
+      /** 失败把选择弹回去，别显示一个没生效的模式 */
+      api('/api/dev/status').then((st) => devPaintBrowserMode(st?.autoRelogin)).catch(() => { });
+      devScanSay('改不了浏览器模式：' + errText(err), 'error');
+    }
+  });
   $('#devRemember')?.addEventListener('change', (e) => devSetRemember(e.target.checked));
 
   /* ---------------- 扫码（主路径） ---------------- */
