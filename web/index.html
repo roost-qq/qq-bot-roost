@@ -709,6 +709,19 @@
         </label>
         <p class="hint" id="devRememberMsg"></p>
         <!--
+          自动换票的浏览器模式：只影响 401 时的后台换票，不影响手动扫码。
+          off = 完全不启动浏览器（适合无 GUI 服务器 / 自动化环境）。
+          环境变量 ROOST_DEV_BROWSER_MODE 优先级更高，后端会在状态里回显是否被覆盖。
+        -->
+        <label style="display:block;margin-top:10px">自动换票浏览器
+          <select id="devBrowserMode" style="max-width:22em">
+            <option value="headless">后台无窗（默认）</option>
+            <option value="window">有头窗口（排障用）</option>
+            <option value="off">完全关闭（不自动换票）</option>
+          </select>
+        </label>
+        <p class="hint" id="devBrowserModeMsg" style="margin-top:4px"></p>
+        <!--
           自动续期说明放在这里：票据一过期，框架会用扫码窗口那个 profile
           自己开一次浏览器换新票、拿到就关。不写清楚的话，用户只会看到
           「浏览器自己弹出来了」，还以为中毒了。

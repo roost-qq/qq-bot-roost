@@ -1793,6 +1793,12 @@ mail = null, mock = false, }) {
                             const b = await readBody(req);
                             return json(res, 200, { ok: true, ...(await dev.setBrowserPath(b?.path ?? '')) });
                         }
+                        /** 自动换票的浏览器模式：headless / window / off；环境变量优先级更高 */
+                        if (pathname === '/api/dev/browser-mode' && req.method === 'POST') {
+                            const b = await readBody(req);
+                            const out = await dev.setBrowserMode(b?.mode);
+                            return json(res, 200, { ok: true, ...out, autoRelogin: (await dev.status()).autoRelogin });
+                        }
                         /**
                          * 机器人列表 + 「本页只认哪一只」。
                          *
