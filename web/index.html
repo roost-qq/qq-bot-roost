@@ -108,6 +108,7 @@
           <button class="tab-item" data-tab="reach">可达性</button>
           <button class="tab-item" data-tab="delivery">投递</button>
           <button class="tab-item" data-tab="ledger">账本</button>
+          <button class="tab-item" data-tab="chat">消息</button>
           <button class="tab-item" data-tab="search">查询</button>
           <!-- 沙盒：不接真 QQ 就能往管线里喂假消息，验证命令/中间件/插件 -->
           <button class="tab-item" data-tab="sandbox">沙盒</button>
@@ -483,6 +484,7 @@
       <div class="box-hd">
         <h3>上传图片</h3>
         <span class="hint" id="mediaQuota">素材库读取中…</span>
+        <button type="button" class="btn small" id="mediaCleanStale" title="删掉官方已清理、预览加载失败的素材">清理失效</button>
       </div>
       <div class="hint">
         单张 ≤10MB，支持 png / jpeg / gif / webp。上传后得到
@@ -1388,6 +1390,149 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </table>
       </div>
     </div>
+  </section>
+
+  <!-- 消息记录（框架原生聊天式视图） -->
+  <section id="tab-chat" class="panel">
+    <div class="box chat-box">
+      <div class="chat-body">
+        <aside class="chat-side" id="chatSide">
+          <div class="chat-side-bar">
+            <div class="chat-tabs" role="tablist">
+              <button type="button" class="btn small chat-kind active" data-kind="group">群聊</button>
+              <button type="button" class="btn small chat-kind" data-kind="c2c">私聊</button>
+            </div>
+            <input id="chatSearch" class="chat-search" placeholder="搜索群名 / 群号 / 昵称" aria-label="搜索会话">
+          </div>
+          <div class="chat-sessions" id="chatSessions"><div class="empty">加载中…</div></div>
+        </aside>
+        <main class="chat-main" id="chatMain">
+          <div class="chat-head" id="chatHead" hidden>
+            <button type="button" class="btn small chat-back" id="chatBack">‹ 返回</button>
+            <span class="chat-title" id="chatTitle"></span>
+            <span class="chat-gap"></span>
+            <button type="button" class="btn small" id="chatReload" title="重新加载">刷新</button>
+          </div>
+          <div class="chat-notes" id="chatNotes"></div>
+          <div class="chat-msgs" id="chatMsgs" tabindex="0">
+            <div class="empty" id="chatEmpty">选一个会话开始查看消息</div>
+          </div>
+          <button type="button" class="chat-new" id="chatNew" hidden>↓ 有新消息</button>
+          <div class="chat-sse-warn" id="chatSseWarn" hidden>实时连接断开，正在重连…</div>
+          <div class="chat-composer" id="chatComposer" hidden>
+            <!-- 拖动手柄贴整个输入框的上边缘：往上拖 = 整块变高，压缩上方会话区 -->
+            <div class="chat-resize-handle" id="chatResizeHandle" title="拖动调整高度"></div>
+            <!--
+              工具栏：模式 + 表情全用简洁图标放一行。
+              文本和 Markdown 合成一个输入框，发送时按内容自动判断走哪条。
+            -->
+            <div class="chat-modes" role="tablist">
+              <button type="button" class="chat-ico chat-mode active" data-mode="text" title="消息" aria-label="消息">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.9 9.9 0 0 1-4-.9L3 21l1.9-4.6a8.4 8.4 0 0 1-.9-3.9 8.4 8.4 0 0 1 8.4-8.4 8.4 8.4 0 0 1 8.6 8.4z"/></svg>
+              </button>
+              <button type="button" class="chat-ico chat-mode" data-mode="ark" title="Ark 卡片" aria-label="Ark 卡片">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14h8"/></svg>
+              </button>
+              <button type="button" class="chat-ico chat-mode" data-mode="media" title="富媒体" aria-label="富媒体">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5 11.6 20a5 5 0 0 1-7-7l8-8a3.3 3.3 0 0 1 4.7 4.7l-8 8a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/></svg>
+              </button>
+              <button type="button" class="chat-ico" id="chatEmojiBtn" title="表情" aria-label="表情">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="9.5" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="9.5" r="1" fill="currentColor" stroke="none"/></svg>
+              </button>
+            </div>
+            <div class="chat-quote" id="chatQuote" hidden></div>
+            <div class="chat-input-row" id="chatTextRow">
+              <div class="chat-input-wrap">
+                <div class="chat-input-hl" id="chatTextHl" aria-hidden="true"></div>
+                <textarea id="chatText" rows="3" placeholder="输入消息，Enter 发送…"></textarea>
+              </div>
+            </div>
+            <div class="chat-md-row" id="chatMdRow" hidden>
+              <!--
+                富文本输入框：图片和 @ 是真正的 DOM 节点（contenteditable=false），
+                退格会整段删掉，不像 textarea 那样留一串「透明字符」。
+              -->
+              <div class="chat-input-wrap">
+                <div id="chatMd" class="chat-rich" contenteditable="true" role="textbox"
+                     aria-multiline="true" data-placeholder="输入消息…"></div>
+              </div>
+            </div>
+            <!-- Ark：模板 + 官方占位符字段，空字段不发（对齐锅巴） -->
+            <!-- 注意：类名不能叫 chat-ark-row，那个是 Ark 消息渲染的 flex 行，会把模板和字段挤成一行 -->
+            <div class="chat-ark-input" id="chatArkRow" hidden>
+              <div class="chat-ark-head">
+                <label>模板
+                  <select id="chatArkTpl">
+                    <option value="23">23 · 列表卡片</option>
+                    <option value="24">24 · 图文卡片</option>
+                    <option value="37">37 · 大图卡片</option>
+                  </select>
+                </label>
+                <span class="hint">留空的字段不会发出去</span>
+              </div>
+              <div class="chat-ark-fields" id="chatArkFields"></div>
+            </div>
+            <!-- 富媒体：多文件，类型按 MIME/扩展名自动判定（对齐锅巴） -->
+            <div class="chat-media-row" id="chatMediaRow" hidden>
+              <div class="chat-media-head">
+                <button type="button" class="btn small" id="chatMediaPick">选择文件</button>
+                <input type="file" id="chatMediaFile" multiple hidden>
+                <span class="hint">图片 / 视频 / 音频 / 其它文件都行，按类型自动选段</span>
+              </div>
+              <div class="chat-media-list" id="chatMediaList"></div>
+            </div>
+            <div class="chat-actions">
+              <button type="button" class="btn small primary" id="chatSend">发送</button>
+            </div>
+            <div class="chat-emoji-panel" id="chatEmojiPanel" hidden>
+              <div class="chat-emoji-tabs">
+                <button type="button" class="btn small active" data-emoji-tab="recent">最近使用</button>
+                <button type="button" class="btn small" data-emoji-tab="face">小黄脸</button>
+                <button type="button" class="btn small" data-emoji-tab="emoji">Emoji</button>
+                <button type="button" class="btn small" data-emoji-tab="saved">收藏表情</button>
+                <button type="button" class="btn small" data-emoji-tab="media">素材库</button>
+              </div>
+              <div class="chat-emoji-list" id="chatEmojiList"></div>
+              <!-- 插入尺寸：宽/高都可自己填，留空按原图；只填一边另一边按比例算 -->
+              <div class="chat-emoji-size">
+                <span class="chat-size-label">插入大小</span>
+                <input type="number" id="chatEmojiW" min="1" max="2000" step="1" placeholder="宽" inputmode="numeric">
+                <span class="chat-size-x">×</span>
+                <input type="number" id="chatEmojiH" min="1" max="2000" step="1" placeholder="高" inputmode="numeric">
+                <span class="chat-size-unit">px</span>
+                <button type="button" class="btn small" data-size-preset="120">小</button>
+                <button type="button" class="btn small" data-size-preset="240">中</button>
+                <button type="button" class="btn small" data-size-preset="360">大</button>
+                <button type="button" class="btn small" data-size-preset="">自动</button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+    <!-- 头像信息卡：面板内弹窗，不用浏览器原生 alert -->
+    <dialog id="chatPersonDlg" class="chat-person-dlg">
+      <div class="box-hd"><h3>人物档案</h3><button type="button" class="btn small" id="chatPersonClose">关闭</button></div>
+      <div id="chatPersonBody"></div>
+    </dialog>
+    <!-- 原始消息弹窗：白名单字段，不整包 payload -->
+    <dialog id="chatRawDlg" class="chat-raw-dlg">
+      <div class="box-hd"><h3>原始消息</h3><button type="button" class="btn small" id="chatRawClose">关闭</button></div>
+      <pre id="chatRawText"></pre>
+    </dialog>
+    <!-- 图片放大预览：点气泡里的图打开，支持缩放/下载 -->
+    <dialog id="chatLightbox" class="chat-lightbox">
+      <div class="chat-lb-bar">
+        <button type="button" class="btn small" id="chatLbZoomOut">−</button>
+        <button type="button" class="btn small" id="chatLbZoomReset">100%</button>
+        <button type="button" class="btn small" id="chatLbZoomIn">＋</button>
+        <button type="button" class="btn small" id="chatLbRotate">旋转</button>
+        <button type="button" class="btn small" id="chatLbDownload">下载</button>
+        <span class="chat-gap"></span>
+        <button type="button" class="btn small" id="chatLbClose">关闭</button>
+      </div>
+      <div class="chat-lb-stage"><img id="chatLbImg" alt="图片预览"></div>
+    </dialog>
   </section>
 
   <!-- 事件账本 -->
@@ -2316,5 +2461,8 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
 <script src="/vendor/qrcode.js"></script>
 <script src="/app.js"></script>
 
+<!-- 右键菜单必须挂 body 下：#tab-chat 的 transform 会创建包含块，
+     让 position:fixed 相对它定位，菜单会偏移整块面板的位置 -->
+<div id="chatMenu" class="chat-menu" hidden></div>
 </body>
 </html>

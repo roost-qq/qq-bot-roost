@@ -50,7 +50,7 @@ export function createBotMediaStore(cfg, dataDir) {
      * 上限夹在 64KB–50MB：小于 64KB 连表情都存不下，
      * 大于 50MB 一张图就能把磁盘吃穿，都不该让配置里写出来。
      */
-    maxBytes: Math.max(64, Math.min(Number(cfg.ledger?.imageMaxKb ?? 2048) || 2048, 51200)) * 1024,
+    maxBytes: Math.max(64, Math.min(Number(cfg.ledger?.imageMaxKb ?? 20480) || 20480, 51200)) * 1024,
   });
 }
 
@@ -176,7 +176,12 @@ export class BotRuntime {
           classText: g.classText || '',
           tags: Array.isArray(g.tags) ? g.tags : [],
           at: Number(g.infoAt) || 0,
-          ttl: 10 * 60_000,
+          /**
+           * 群名 TTL：10 分钟 → 24 小时。
+           * 群名几个月不变一次，10 分钟一过期就导致「每次打开面板都重拉」，
+           * 30 QPM 下 20 个群要 40 多秒。真要改名，收到消息时也会顺手更新。
+           */
+          ttl: 24 * 60 * 60_000,
         });
       }
     }).catch(() => {});
@@ -1084,9 +1089,19 @@ export class BotRuntime {
    * @returns {Promise<Array<object>>} 存下来的条目；没图 / 没开工时是空数组
    */
   saveInboundMedia(rec, msg) {
+    /**
+     * 官方 attachments 的图片类型字段是 `content_type`（如 `image/png`），
+     * 不是 `type`——以前只认 `type`，收藏表情/图片全被过滤掉，media 列一直空。
+     */
+    const imgType = (a: any) => String(a?.type || a?.content_type || a?.contentType || '').toLowerCase();
     const imgs = (Array.isArray(msg?.attachments) ? msg.attachments : [])
-      .filter((a) => a?.type === 'image' && a?.url)
-      .map((a) => ({ url: a.url, ct: a.contentType, w: a.width, h: a.height }));
+      .filter((a: any) => imgType(a).startsWith('image') && a?.url)
+      .map((a: any) => ({
+        url: a.url,
+        ct: a?.content_type || a?.contentType || a?.type,
+        w: a?.width ?? a?.w,
+        h: a?.height ?? a?.h,
+      }));
     if (!imgs.length || !rec) return Promise.resolve([]);
     return this.ledger.saveMedia(rec, imgs).catch(() => []);
   }

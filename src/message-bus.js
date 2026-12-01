@@ -99,6 +99,8 @@ export function serializeMessage(botId, msg) {
         channelId: msg.channelId,
         userId: msg.userId,
         userName: msg.userName,
+        /** 头像：实时订阅（SSE）也要能画头像，以前漏了这个字段，新消息一律显示首字占位 */
+        avatar: msg.avatar,
         content: msg.content,
         mentioned: Boolean(msg.mentioned),
         addressed: Boolean(msg.addressed),

@@ -361,6 +361,28 @@ function ledgerDisplayContent(raw) {
 function ledgerMediaDir(botId) {
     return path.join(DIRS.botsData, String(botId ?? ''), 'ledger-media');
 }
+/** 本地收藏表情根目录（每个机器人一份，和账本图片分开） */
+function ledgerEmojiDir(botId) {
+    return path.join(DIRS.botsData, String(botId ?? ''), 'ledger-emoji');
+}
+/** 表情索引文件：id -> { file, mime, size, fromMsgId, at } */
+function ledgerEmojiIndex(botId) {
+    return path.join(ledgerEmojiDir(botId), 'index.json');
+}
+async function readEmojiIndex(botId) {
+    try {
+        const j = JSON.parse(await fs.readFile(ledgerEmojiIndex(botId), 'utf8'));
+        return Array.isArray(j?.items) ? j.items : [];
+    }
+    catch {
+        return [];
+    }
+}
+async function writeEmojiIndex(botId, items) {
+    const dir = ledgerEmojiDir(botId);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(ledgerEmojiIndex(botId), JSON.stringify({ items }, null, 2), { mode: 0o600 });
+}
 /**
  * 常量时间比较，避免用响应时间猜密钥。
  * 长度不同直接 false——长度本身不是秘密。
@@ -406,6 +428,36 @@ function makeUinResolver(rt) {
  * 为什么不调 `getUserInfo` 拿真昵称：它要好友关系、10 QPS，而这是打开账本 /
  * 查询页就会走的路径，为一个显示名把面板挂在网络上不划算。
  */
+/**
+ * 把正文里 at 标签的 openid 反查成 @昵称。
+ * ledgerTextOf() 把 `<qqbot-at-user id="…" />` 剥成孤零零的 `@`（账本无反查），
+ * 但面板有 recentPeople 缓存——在返回给前端时补上名字，对齐锅巴 #resolveNames()。
+ */
+function resolveAtNames(rt, content, contentRaw) {
+    const raw = String(contentRaw ?? '');
+    if (!raw.includes('qqbot-at-user'))
+        return String(content ?? '');
+    /**
+     * 严谨做法：不在已清洗的 content 上猜「第 N 个 @ 对应谁」——
+     * 正文里可能有用户手打的 @，那种按序替换会错位。
+     * 改成从原文把每个 at 标签**就地**换成 @昵称，再重新走一遍 ledgerTextOf，
+     * 位置天然精确，查不到名字也保留 @（绝不丢符号）。
+     */
+    const withNames = raw.replace(/<qqbot-at-user\b[^>]*\/?>/gi, (tag) => {
+        const m = tag.match(/\bid="([^"]+)"/i);
+        const id = String(m?.[1] ?? '').trim();
+        const p = id ? rt?.recentPeople?.get?.(id) : null;
+        /** 锅巴口径：查不到名字就用 openid 前 8 位兜底，绝不留一个空 @ */
+        const name = String(p?.card || p?.name || p?.nickname || '').trim()
+            || (id ? `${id.slice(0, 8)}…` : '');
+        /**
+         * 用控制字符标记真实 at，前端只把这个标记染蓝——
+         * 正文里手打的 @（如 #绑定uid、邮箱）不会被误当成 at 加粗。
+         */
+        return `\u0001${name || '用户'}\u0002`;
+    });
+    return ledgerTextOf(withNames) || String(content ?? '');
+}
 function c2cNameOf(rt, chatId) {
     const id = String(chatId ?? '').trim();
     if (!id)
@@ -1664,6 +1716,62 @@ mail = null, mock = false, }) {
                         log,
                     });
                     return json(res, out.code, out.body);
+                }
+                /**
+                 * 按 imageId 取素材图字节：<img> 带不上媒体票据，也不能用 qqbot-media:// 伪协议。
+                 * 服务端每次重新 listMediaImages 拿**新鲜** previewUrl（短时效预签名），
+                 * 代拉一次字节返回浏览器，前端 URL 里就不含会过期的签名。
+                 */
+                if (pathname.startsWith('/api/media-images/') && pathname.endsWith('/file') && req.method === 'GET') {
+                    const id = decodeURIComponent(pathname.slice('/api/media-images/'.length, -'/file'.length));
+                    if (!id || !/^[A-Za-z0-9_\-]{1,128}$/.test(id))
+                        return json(res, 400, { error: '素材 id 不合法' });
+                    try {
+                        const list = await rt?.api?.listMediaImages?.({});
+                        const item = (Array.isArray(list?.images) ? list.images : []).find((x) => String(x?.imageId) === id);
+                        /** 分页：第一页没找到就再翻几页（素材上限 100，两页足够） */
+                        let found = item;
+                        let cursor = String(list?.nextCursor || '');
+                        for (let i = 0; i < 4 && !found && cursor; i++) {
+                            const more = await rt?.api?.listMediaImages?.({ cursor });
+                            found = (Array.isArray(more?.images) ? more.images : []).find((x) => String(x?.imageId) === id);
+                            cursor = String(more?.nextCursor || '');
+                        }
+                        const preview = String(found?.previewUrl || '');
+                        if (!preview)
+                            return json(res, 404, { error: '这张素材没有可用预览地址' });
+                        /** data URL（mock）：直接解出字节返回，不用再发一次网络请求 */
+                        if (preview.startsWith('data:')) {
+                            const comma = preview.indexOf(',');
+                            const meta = preview.slice(0, comma);
+                            const raw = preview.slice(comma + 1);
+                            if (comma < 0 || !/^data:image\/[a-z0-9.+-]+;base64$/i.test(meta))
+                                return json(res, 400, { error: '预览数据不合法' });
+                            const buf2 = Buffer.from(raw, 'base64');
+                            if (!buf2.length)
+                                return json(res, 502, { error: '预览图片为空' });
+                            res.writeHead(200, { 'Content-Type': meta.slice(5, -7), 'Cache-Control': 'private, max-age=300' });
+                            return res.end(buf2);
+                        }
+                        /** 真机是 https 预签名；相对路径仅 mock 历史数据用 */
+                        const target = preview.startsWith('/') ? new URL(preview, `http://127.0.0.1:${url.port || 80}`) : new URL(preview);
+                        if (target.protocol !== 'https:' && target.protocol !== 'http:')
+                            return json(res, 400, { error: '预览地址不合法' });
+                        const got = await fetch(target.href, { signal: AbortSignal.timeout(15000) });
+                        if (!got.ok)
+                            return json(res, 502, { error: `预览下载失败（${got.status}）` });
+                        const buf = Buffer.from(await got.arrayBuffer());
+                        if (!buf.length || buf.length > 12 * 1024 * 1024)
+                            return json(res, 502, { error: '预览图片为空或过大' });
+                        res.writeHead(200, {
+                            'Content-Type': got.headers.get('content-type') || 'image/png',
+                            'Cache-Control': 'private, max-age=300',
+                        });
+                        return res.end(buf);
+                    }
+                    catch (e) {
+                        return json(res, 502, { error: `取素材失败：${e?.message || '未知'}` });
+                    }
                 }
                 if (pathname === '/api/media-images/upload' && req.method === 'POST') {
                     let body;
@@ -3866,13 +3974,16 @@ mail = null, mock = false, }) {
                              * 重复的部分由 `#ensureGroupName` 的 in-flight 去重吃掉。
                              */
                             rt?.prefetchGroupNames?.(missing);
-                            await Promise.race([
-                                rt?.fetchGroupNames?.(missing)?.catch?.(() => { }),
-                                new Promise((resolve) => {
-                                    const t = setTimeout(resolve, 2500);
-                                    t.unref?.();
-                                }),
-                            ]);
+                            /** fast=1：聊天页只要会话列表，不为群名等 2.5 秒（先显示短码，后台补名后下次刷新生效） */
+                            if (url.searchParams.get('fast') !== '1') {
+                                await Promise.race([
+                                    rt?.fetchGroupNames?.(missing)?.catch?.(() => { }),
+                                    new Promise((resolve) => {
+                                        const t = setTimeout(resolve, 2500);
+                                        t.unref?.();
+                                    }),
+                                ]);
+                            }
                         }
                     }
                     return json(res, 200, {
@@ -3886,6 +3997,8 @@ mail = null, mock = false, }) {
                             ...c,
                             /** 群名 / 私聊对方昵称；都没拿到是空串，前端回退到短码 */
                             name: chatNameOf(rt, c.kind, c.chatId),
+                            /** lastContent 由 ledger.stats() 的 SQL 一次查出（不走 N+1 history） */
+                            lastContent: String(c?.lastContent ?? '').replace(/\s+/g, ' ').slice(0, 80),
                         })),
                     });
                 }
@@ -3898,6 +4011,296 @@ mail = null, mock = false, }) {
                     const after = Number(url.searchParams.get('after') ?? 2);
                     const list = rt?.ledger?.timeline?.({ chatId, anchorSeq: seq, before, after }) ?? [];
                     return json(res, 200, { items: list, empty: list.length === 0 });
+                }
+                /**
+                 * 聊天式消息记录页专用接口（框架原生，不依赖任何兼容层）。
+                 *
+                 * 与 `/api/ledger` 的区别：那个走 `recent()`（EVENT_COLS 里没有
+                 * `msg_id`/`ref_msg_idx`），这个走 `history()` —— 只有它才 SELECT
+                 * 这两个字段。聊天页靠官方 msgId 去重、靠 refMsgIdx 显示引用。
+                 *
+                 **安全边界**：不整包返回 `payload`（里面可能有凭证片段）。
+                 * 只按白名单挑字段：正文 / 发言人 / 附件（再过一层字段白名单）/
+                 * 已解析的 elements（102 合并转发、103 引用）/ 引用原文 quoted。
+                 */
+                if (pathname === '/api/ledger/chat' && req.method === 'GET') {
+                    const chatId = String(url.searchParams.get('chatId') ?? '').trim();
+                    if (!chatId)
+                        return json(res, 400, { error: '需要 chatId' });
+                    const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 50) || 50, 1), 200);
+                    const beforeSeq = Number(url.searchParams.get('beforeSeq') ?? 0) || undefined;
+                    if (typeof rt?.ledger?.history !== 'function')
+                        return json(res, 200, { items: [], hasMore: false, available: false });
+                    const rows = rt.ledger.history({ chatId, limit, ...(beforeSeq ? { beforeSeq } : {}) });
+                    /** 本批次 msgIdx → msgId 索引：引用多半指向同批，先查它省掉每条一次全库 SQL */
+                    const idxInBatch = new Map();
+                    for (const r of rows) {
+                        const idx = String(r?.msgIdx ?? '').trim();
+                        const mid = String(r?.msgId ?? '').trim();
+                        if (idx && mid)
+                            idxInBatch.set(idx, mid);
+                    }
+                    const uinOf = makeUinResolver(rt);
+                    /** 附件白名单：和 message-bus 的 safeAttachments 同一套口径 */
+                    const cleanAttachments = (list) => (Array.isArray(list) ? list : []).slice(0, 20).map((a) => ({
+                        type: String(a?.type ?? '').slice(0, 32),
+                        url: String(a?.url ?? '').slice(0, 2048),
+                        filename: String(a?.filename ?? '').slice(0, 256),
+                        size: Number(a?.size) || 0,
+                        width: Number(a?.width) || 0,
+                        height: Number(a?.height) || 0,
+                        contentType: String(a?.contentType ?? '').slice(0, 64),
+                        wavUrl: String(a?.wavUrl ?? '').slice(0, 2048),
+                        asrText: String(a?.asrText ?? '').slice(0, 2000),
+                    }));
+                    /** payload 里 elements 的白名单：递归剥掉未知字段，防凭证混出 */
+                    /**
+                     * elements 白名单（递归）。合并转发（message_type=102）的内容在 `children`
+                     * 里，带子消息的 author / attachments / 嵌套 children —— 这些都要保留，
+                     * 否则聊天页只能显示「[合并转发 · 0 条]」。埋深限制 4 层防畸形数据打穿栈。
+                     */
+                    const cleanElements = (list, depth = 0) => {
+                        if (depth > 4 || !Array.isArray(list))
+                            return [];
+                        const out = [];
+                        for (const e of list) {
+                            if (!e || typeof e !== 'object')
+                                continue;
+                            const t = String(e.type ?? '').slice(0, 32);
+                            const item = { type: t };
+                            if (e.content != null)
+                                item.content = String(e.content).slice(0, 4000);
+                            if (e.id != null)
+                                item.id = String(e.id).slice(0, 128);
+                            if (e.url != null)
+                                item.url = String(e.url).slice(0, 2048);
+                            /** Ark 卡片：官方 template_id / kv，接收侧要渲染 */
+                            if (e.ark && typeof e.ark === 'object') {
+                                item.ark = {
+                                    template_id: Number(e.ark.template_id ?? e.ark.templateId) || 0,
+                                    kv: Array.isArray(e.ark.kv) ? e.ark.kv.slice(0, 40).map((k) => ({
+                                        key: String(k?.key ?? '').slice(0, 64),
+                                        value: String(k?.value ?? '').slice(0, 2000),
+                                        obj: Array.isArray(k?.obj) ? k.obj.slice(0, 20) : undefined,
+                                    })) : [],
+                                };
+                            }
+                            if (e.author && typeof e.author === 'object') {
+                                item.author = {
+                                    name: String(e.author.name ?? '').slice(0, 128),
+                                    card: String(e.author.card ?? '').slice(0, 128),
+                                    nickname: String(e.author.nickname ?? '').slice(0, 128),
+                                };
+                            }
+                            if (Array.isArray(e.attachments))
+                                item.attachments = cleanAttachments(e.attachments).slice(0, 20);
+                            if (Array.isArray(e.elements))
+                                item.elements = cleanElements(e.elements, depth + 1);
+                            if (Array.isArray(e.children))
+                                item.children = cleanElements(e.children, depth + 1);
+                            out.push(item);
+                        }
+                        return out;
+                    };
+                    /** 引用：refMsgIdx 优先在账本里反查被引用那条的 msgId，查不到就退回 quoted 文本 */
+                    const items = rows.map((r) => {
+                        const p = r?.payload && typeof r.payload === 'object' ? r.payload : {};
+                        const refIdx = String(r?.refMsgIdx ?? '').trim();
+                        let refMsgId = idxInBatch.get(refIdx) || '';
+                        if (!refMsgId && refIdx && typeof rt?.ledger?.byMsgIdx === 'function') {
+                            try {
+                                refMsgId = String(rt.ledger.byMsgIdx(refIdx)?.msgId ?? '').trim();
+                            }
+                            catch { /* 查不到就退回 quoted */ }
+                        }
+                        /** 发言人头像/名片：history() 没带 withPeople，从 payload.author 取（和 message.js 同一套口径） */
+                        const author = (p?.author && typeof p.author === 'object' ? p.author
+                            : (Array.isArray(p?.elements) ? p.elements.find((e) => e?.author)?.author : null)) ?? {};
+                        const authorAvatar = String(author.avatar ?? author.avatar_url ?? author.avatarUrl ?? '').slice(0, 2048);
+                        const authorCard = String(author.member_nickname ?? author.memberNickname ?? author.card ?? '').slice(0, 128);
+                        const authorNick = String(author.username ?? author.nickname ?? '').slice(0, 128);
+                        const media = (Array.isArray(r?.media) ? r.media : []).map((m) => ({
+                            ...(m && typeof m === 'object' ? m : {}),
+                            url: m?.file
+                                ? `/api/ledger/media?bot=${encodeURIComponent(String(r.botId || rt?.id || ''))}&file=${encodeURIComponent(String(m.file))}`
+                                : '',
+                        }));
+                        return {
+                            seq: Number(r?.seq) || 0,
+                            msgId: String(r?.msgId ?? ''),
+                            msgIdx: String(r?.msgIdx ?? ''),
+                            refMsgIdx: refIdx,
+                            refMsgId,
+                            quoted: String(r?.quoted ?? ''),
+                            kind: String(r?.kind ?? ''),
+                            chatId: String(r?.chatId ?? ''),
+                            userId: String(r?.userId ?? ''),
+                            uin: uinOf(r?.userId),
+                            userName: String(r?.userName ?? ''),
+                            avatar: authorAvatar,
+                            card: authorCard,
+                            /** 出站行没 author（自己发的），补机器人昵称，前端才不会显示「?」 */
+                            nickname: authorNick || (String(r?.userId ?? '').trim() ? '' : String(rt?.name ?? rt?.id ?? '机器人')),
+                            at: Number(r?.at) || 0,
+                            content: resolveAtNames(rt, r?.content, r?.contentRaw),
+                            contentRaw: String(r?.contentRaw ?? ''),
+                            media,
+                            attachments: cleanAttachments(p.attachments),
+                            elements: cleanElements(p.elements),
+                            source: String(r?.source ?? ''),
+                            replyTo: String(r?.replyTo ?? ''),
+                            /**
+                             * 自己发的：**只认「出站行没有 user_id」**。
+                             * 不能拿 source 判——入站消息经 gateway / webhook 进来时 source 也是这些值，
+                             * 一律算成自己发的会让所有人的消息都跑到右边。
+                             */
+                            self: !r?.userId,
+                        };
+                    });
+                    return json(res, 200, { items, hasMore: items.length >= limit, available: true });
+                }
+                /**
+                 * 撤回消息（聊天页右键）。
+                 *
+                 * 不做本地权限预检：官方允许群管理员撤普通成员的消息，普通成员只能撤自己
+                 * 的（40062003）；超过 2 分钟 40064004。直接调官方接口，把错误码原样回前端，
+                 * 让"没权限"显示为一句人话，而不是本地猜一套规则猜错。
+                 */
+                if (pathname === '/api/ledger/recall' && req.method === 'POST') {
+                    const b = await readBody(req);
+                    const target = String(b?.target ?? '').trim();
+                    const messageId = String(b?.messageId ?? '').trim();
+                    if (!target || !messageId)
+                        return json(res, 400, { error: '需要 target 和 messageId' });
+                    const kind = b?.scene === 'c2c' ? 'c2c' : 'group';
+                    const fn = kind === 'c2c' ? rt?.api?.retractC2CMessage : rt?.api?.retractGroupMessage;
+                    if (typeof fn !== 'function')
+                        return json(res, 503, { error: '当前没有可用的撤回接口' });
+                    try {
+                        await fn.call(rt.api, target, messageId);
+                        return json(res, 200, { ok: true });
+                    }
+                    catch (e) {
+                        const code = String(e?.code ?? e?.qqCode ?? e?.status ?? '');
+                        return json(res, 400, {
+                            ok: false,
+                            code,
+                            error: code === '40062003'
+                                ? '机器人不是群管理员，只能撤回自己发的消息'
+                                : code === '40064004'
+                                    ? '这条消息发出超过 2 分钟，官方不允许再撤回'
+                                    : (e?.message || '撤回失败'),
+                        });
+                    }
+                }
+                /** 本地表情收藏：右键消息里的图片收进来，永久保存，不占官方素材库配额 */
+                if (pathname === '/api/ledger/emoji/favorite' && req.method === 'POST') {
+                    const b = await readBody(req, 24 * 1024 * 1024);
+                    let buf;
+                    let ext;
+                    if (b?.url) {
+                        /**
+                         * 前端直接 fetch QQ 直链会被 CORS / 防盗链挡（用户报的「收藏失败」）。
+                         * 服务端没有这些限制，改成传 url 让后端拉字节。
+                         *
+                         * ⚠️ SSRF 防护：只准官方图片域名 + 本站相对路径，
+                         * 否则用户传内网地址就能让服务端代拉（云元数据 / localhost）。
+                         */
+                        const rawUrl = String(b.url);
+                        const isLocalPath = /^\/(?!\/)/.test(rawUrl);
+                        let host = '';
+                        if (!isLocalPath) {
+                            try {
+                                host = new URL(rawUrl).hostname.toLowerCase();
+                            }
+                            catch {
+                                return json(res, 400, { error: '图片地址不合法' });
+                            }
+                        }
+                        const allowedHost = isLocalPath || host === 'multimedia.nt.qq.com.cn'
+                            || /^qqbot-file-upload-[^.]+\.cos\.[a-z0-9.-]*myqcloud\.com$/i.test(host)
+                            || /\.qlogo\.cn$/i.test(host);
+                        if (!allowedHost)
+                            return json(res, 400, { error: '只允许收藏 QQ 官方图片地址' });
+                        /** 相对路径补本站 host，避免 fetch 收到无效 URL */
+                        const fetchUrl = isLocalPath ? new URL(rawUrl, `http://127.0.0.1:${url.port || 80}`).href : rawUrl;
+                        try {
+                            const rr = await fetch(fetchUrl, { headers: { 'user-agent': 'Mozilla/5.0' } });
+                            if (!rr.ok)
+                                return json(res, 400, { error: `拉取图片失败：HTTP ${rr.status}` });
+                            buf = Buffer.from(await rr.arrayBuffer());
+                            const ct = String(rr.headers.get('content-type') || '').toLowerCase();
+                            const fromCt = /image\/(png|jpe?g|gif|webp)/.exec(ct)?.[1];
+                            const fromUrl = /\.(png|jpe?g|gif|webp)(?:[?#]|$)/i.exec(fetchUrl)?.[1];
+                            const raw = (fromCt || fromUrl || 'png').toLowerCase();
+                            ext = raw === 'jpeg' ? 'jpg' : raw;
+                        }
+                        catch (e) {
+                            return json(res, 400, { error: `拉取图片失败：${e?.message || e}` });
+                        }
+                    }
+                    else {
+                        const dataUrl = String(b?.dataUrl ?? '');
+                        const m = /^data:image\/(png|jpe?g|gif|webp);base64,([\s\S]+)$/i.exec(dataUrl);
+                        if (!m)
+                            return json(res, 400, { error: '只收 png / jpg / gif / webp 的 dataURL，或传 url' });
+                        buf = Buffer.from(m[2], 'base64');
+                        ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+                    }
+                    if (!buf.length || buf.length > 20 * 1024 * 1024)
+                        return json(res, 400, { error: '图片超过 20MB 上限' });
+                    const id = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16);
+                    const dir = ledgerEmojiDir(rt?.id);
+                    await fs.mkdir(dir, { recursive: true });
+                    const file = `${id}.${ext}`;
+                    const items = await readEmojiIndex(rt?.id);
+                    if (!items.some((x) => x?.file === file)) {
+                        await fs.writeFile(path.join(dir, file), buf, { mode: 0o600 });
+                        items.unshift({
+                            id, file, mime: `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+                            size: buf.length, fromMsgId: String(b?.fromMsgId ?? ''), at: Date.now(),
+                        });
+                        await writeEmojiIndex(rt?.id, items.slice(0, 200));
+                    }
+                    return json(res, 200, { ok: true, id, file });
+                }
+                if (pathname === '/api/ledger/emoji' && req.method === 'GET') {
+                    const items = await readEmojiIndex(rt?.id);
+                    return json(res, 200, {
+                        items: items.map((x) => ({ ...x, url: `/api/ledger/emoji/file?bot=${encodeURIComponent(String(rt?.id || ''))}&file=${encodeURIComponent(String(x?.file ?? ''))}` })),
+                    });
+                }
+                if (pathname === '/api/ledger/emoji/file' && req.method === 'GET') {
+                    const file = String(url.searchParams.get('file') ?? '').trim();
+                    if (!/^[a-f0-9]{16}\.(png|jpg|gif|webp)$/.test(file))
+                        return json(res, 400, { error: '文件名不合法' });
+                    try {
+                        const buf = await fs.readFile(path.join(ledgerEmojiDir(rt?.id), file));
+                        const ext = file.split('.').pop();
+                        res.writeHead(200, {
+                            'Content-Type': `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+                            'Cache-Control': 'private, max-age=86400, immutable',
+                        });
+                        return res.end(buf);
+                    }
+                    catch {
+                        return json(res, 404, { error: '表情不存在' });
+                    }
+                }
+                if (pathname === '/api/ledger/emoji/delete' && req.method === 'POST') {
+                    const b = await readBody(req);
+                    const id = String(b?.id ?? '').trim();
+                    const items = await readEmojiIndex(rt?.id);
+                    const hit = items.find((x) => String(x?.id ?? '') === id);
+                    if (!hit)
+                        return json(res, 404, { error: '表情不存在' });
+                    const next = items.filter((x) => String(x?.id ?? '') !== id);
+                    await writeEmojiIndex(rt?.id, next);
+                    try {
+                        await fs.unlink(path.join(ledgerEmojiDir(rt?.id), String(hit.file)));
+                    }
+                    catch { /* 已删 */ }
+                    return json(res, 200, { ok: true });
                 }
                 if (pathname === '/api/ledger' && req.method === 'GET') {
                     const chatId = String(url.searchParams.get('chatId') ?? '').trim();
@@ -3992,6 +4395,47 @@ mail = null, mock = false, }) {
                         'Cache-Control': 'private, max-age=604800',
                     });
                     return res.end(buf);
+                }
+                /**
+                 * 把 QQ 直链（带 rkey 会过期）缓存到本地账本媒体目录，返回可长期访问的路径。
+                 *
+                 * 只给聊天页转发消息里的图片用：那些图嵌在正文文本里，不走入站附件的
+                 * `saveMedia()`（那条要 `ledger.saveImages` 开着）。这里按需缓存，
+                 * 不是无差别全量存。
+                 *
+                 * 安全：域名白名单只放 QQ 官方多媒体域，防 SSRF 拿它打内网。
+                 */
+                if (pathname === '/api/ledger/media/cache' && req.method === 'POST') {
+                    const b = await readBody(req);
+                    const rawUrl = String(b?.url ?? '').trim();
+                    const want = String(b?.bot ?? '').trim();
+                    const botId = want && runtimes.some((r) => r.id === want) ? want : String(rt?.id ?? '');
+                    let u;
+                    try {
+                        u = new URL(rawUrl);
+                    }
+                    catch {
+                        return json(res, 400, { error: 'URL 不合法' });
+                    }
+                    /** 只允许 QQ 官方图片域，其余一律拒绝（含 localhost / 内网 IP） */
+                    const host = u.hostname.toLowerCase();
+                    if (u.protocol !== 'https:' || !(host === 'multimedia.nt.qq.com.cn' || host.endsWith('.nt.qq.com.cn')))
+                        return json(res, 400, { error: '只允许 QQ 官方图片地址' });
+                    try {
+                        const store = createMediaStore({ dir: ledgerMediaDir(botId) });
+                        /** 传白名单：media-store 会逐级校验重定向，防 302 打内网 */
+                        const saved = await store.saveFromUrl(u.href, { allowedHosts: ['multimedia.nt.qq.com.cn'] });
+                        if (!saved)
+                            return json(res, 502, { error: '图片下载失败或超过大小上限' });
+                        return json(res, 200, {
+                            ok: true,
+                            file: String(saved.file ?? ''),
+                            url: `/api/ledger/media?bot=${encodeURIComponent(botId)}&file=${encodeURIComponent(String(saved.file))}`,
+                        });
+                    }
+                    catch (e) {
+                        return json(res, 502, { error: `缓存失败：${e?.message || '未知'}` });
+                    }
                 }
                 /**
                  * 账本：全局查询（面板「查询」页）。
@@ -4683,7 +5127,23 @@ mail = null, mock = false, }) {
                      * 一串 openid，用户以为功能坏了。现在第一次打开就能看到名字；
                      * 接口慢或没权限时到点就用 openid 兜底，不会把面板卡死。
                      */
-                    await rt?.fetchGroupNames?.(list.map((g) => g.groupOpenid));
+                    /**
+                     * 有缓存就立刻返回，只对**完全没名字**的群短等（最多 1.2 秒）。
+                     *
+                     * 以前无条件 await 全部重拉：群名 TTL 只有 10 分钟，打开面板就卡 2.5 秒。
+                     * 群名变化极慢，收到消息时后台补一次就够（用户反馈：不该每次启动都查）。
+                     */
+                    const noName = list.filter((g) => !rt?.groupName?.(g.groupOpenid)).map((g) => g.groupOpenid);
+                    rt?.prefetchGroupNames?.(noName);
+                    if (noName.length) {
+                        await Promise.race([
+                            rt?.fetchGroupNames?.(noName)?.catch?.(() => { }),
+                            new Promise((resolve) => {
+                                const t = setTimeout(resolve, 1200);
+                                t.unref?.();
+                            }),
+                        ]);
+                    }
                     const withNames = list.map((g) => ({
                         ...g,
                         groupName: rt?.groupName?.(g.groupOpenid) ?? '',
@@ -5050,21 +5510,61 @@ mail = null, mock = false, }) {
                  * 其余用 400（重试也不会好，比如离线、被动窗口已过）。
                  */
                 if (pathname === '/api/send' && req.method === 'POST') {
-                    const body = await readBody(req);
-                    const { scene, target, content, requestId } = body;
-                    if (!target || !content)
-                        return json(res, 400, { error: '需要 target 和 content' });
+                    /**
+                     * 富媒体档带图片字节（dataURL base64），body 会比默认 256KB 大。
+                     * 这里放宽到 20MB（约 15MB 原图）；更大的视频/文件走素材库两步上传。
+                     * 仍由 api.js 按解码后的真实字节数卡官方硬限制。
+                     */
+                    const body = await readBody(req, 20 * 1024 * 1024);
+                    const { scene, target, content, requestId, markdown, ark, media, msgId, eventId, messageReference } = body;
+                    /** 五档里只有「普通」必须有正文；MD / Ark / 富媒体各自带自己的内容 */
+                    const hasPayload = Boolean(content || markdown || ark || media);
+                    if (!target || !hasPayload)
+                        return json(res, 400, { error: '需要 target 和 content（或 markdown / ark / media）' });
                     const kind = scene === 'c2c' ? 'c2c' : 'group';
                     const sender = kind === 'c2c' ? api?.sendC2C : api?.sendGroup;
                     if (!sender)
                         return json(res, 503, { error: '未连接' });
+                    /**
+                     * 按档位组装 payload（驼峰字段由 api.js 转下划线）。
+                     * 一条消息只能有一种富文本：markdown / ark / media 同时给时以后面的为准，
+                     * 和 buildSendPayload 的既有口径一致。msgId/eventId 走官方被动回复窗口。
+                     */
+                    const payload = {};
+                    if (content)
+                        payload.content = String(content);
+                    if (markdown)
+                        payload.markdown = markdown;
+                    if (ark)
+                        payload.ark = ark;
+                    if (media)
+                        payload.media = media;
+                    if (msgId)
+                        payload.msgId = String(msgId);
+                    if (eventId)
+                        payload.eventId = String(eventId);
+                    if (messageReference)
+                        payload.messageReference = messageReference;
+                    /**
+                     * 被动回复窗口检查要靠 receivedAt（消息接收时间）。面板没带这个字段，
+                     * 就从账本按 msgId 反查——不传的话 outbound 会把 age 当成 0，
+                     * 带着过期 msgId 直发官方，报 expired 而不是自动降级主动。
+                     */
+                    let receivedAt;
+                    if (msgId && typeof rt?.ledger?.byMsgId === 'function') {
+                        try {
+                            receivedAt = Number(rt.ledger.byMsgId(String(msgId))?.at) || undefined;
+                        }
+                        catch { /* 查不到就不带，走原来的主动路径 */ }
+                    }
                     if (rt.outbound) {
                         try {
                             const r = await rt.outbound.send({
                                 kind,
                                 target,
                                 chatKey: `${kind}:${target}`,
-                                payload: { content },
+                                payload,
+                                receivedAt,
                                 /**
                                  * 幂等键（阶段 5）。面板重试、脚本重放时带上同一个 id，
                                  * 第二次不会真的再发一遍，直接回上次的结果。
@@ -5349,9 +5849,15 @@ mail = null, mock = false, }) {
                     return res.end('not found');
                 }
             }
+            /**
+             * 面板静态资源（HTML/JS/CSS）用 no-store：
+             * no-cache 会让浏览器发 If-Modified-Since 拿 304，改完代码用户不强刷
+             * 就看不到——排查「改了没生效」浪费太多轮。面板是本地工具，不缓存无所谓。
+             */
+            const isShell = /\.(html|js|css)$/i.test(filePath);
             res.writeHead(200, {
                 'Content-Type': MIME[path.extname(filePath)] ?? 'application/octet-stream',
-                'Cache-Control': 'no-cache',
+                'Cache-Control': isShell ? 'no-store' : 'no-cache',
             });
             res.end(content);
         }

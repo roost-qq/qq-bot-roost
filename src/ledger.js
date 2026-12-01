@@ -1228,6 +1228,12 @@ export class EventLedger {
                     .run(chat, chat, keep).changes ?? 0);
                 this._dropMediaFiles(keepFiles);
             }
+            else if (chat && !keep && !ts) {
+                /** 只给 chatId（面板「删除整个会话」）：countFor 数得出 N，以前这里没分支所以 removed=0 */
+                const chatFiles = this._mediaFilesOf('chat_id = ?', [chat]);
+                removed += Number(this.db.prepare('DELETE FROM events WHERE chat_id = ?').run(chat).changes ?? 0);
+                this._dropMediaFiles(chatFiles);
+            }
             else if (ts) {
                 const beforeWhere = `at < ?${chat ? ' AND chat_id = ?' : ''}`;
                 const beforeFiles = this._mediaFilesOf(beforeWhere, chat ? [ts, chat] : [ts]);
