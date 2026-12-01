@@ -77,7 +77,22 @@ test('placeholderOf：纯媒体消息给占位，别在账本里留空白行', (
   assert.equal(placeholderOf({ attachments: [{ type: 'file', filename: '合同.pdf' }] }), '[文件:合同.pdf]');
   assert.equal(placeholderOf({ attachments: [{ type: 'other' }] }), '[表情]');
   assert.equal(placeholderOf({ ark: { title: '哔哩哔哩' } }), '[卡片:哔哩哔哩]');
-  assert.equal(placeholderOf({ elements: [{}, {}] }), '[合并转发]');
+  /**
+   * 只有 **102 聊天记录**才是合并转发。
+   *
+   * 回归：以前这里只判 `elements.length`，于是 103 引用消息（用户
+   * 「@机器人 + 引用某条」）也被记成 `[合并转发]`——面板上看着像发了张
+   * 转发卡片，实际只是引用了一条消息。
+   */
+  assert.equal(placeholderOf({ elements: [{ type: 'chatRecord' }] }), '[合并转发]');
+  assert.equal(placeholderOf({ elements: [{ type: 'quote', content: '呃呃呃' }] }), '[引用]');
+  assert.equal(
+    placeholderOf({ elements: [{ type: 'quote' }], mentions: [{ member_nickname: '天道酬勤' }] }),
+    '[引用]',
+    '@机器人 + 引用 不能变成合并转发',
+  );
+  assert.equal(placeholderOf({ elements: [{ type: 'parallel' }] }), '[消息]');
+  assert.equal(placeholderOf({ elements: [{}, {}] }), '[消息]');
   /** 什么都没有就是空串——调用方据此判断「真的没内容」 */
   assert.equal(placeholderOf({}), '');
 });

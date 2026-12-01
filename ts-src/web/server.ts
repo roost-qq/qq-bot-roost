@@ -5687,7 +5687,14 @@ async function startWebServerInstance({
           let receivedAt: number | undefined;
           if (msgId && typeof rt?.ledger?.byMsgId === 'function') {
             try {
-              receivedAt = Number(rt.ledger.byMsgId(String(msgId))?.at) || undefined;
+              const hit: any = rt.ledger.byMsgId(String(msgId));
+              /**
+               * **只认用户发来的那条**。出站行（`userId` 为空）的 `at` 是「我们
+               * 自己发出去的时间」，拿它当被动窗口锚点会让窗口判定完全错位；
+               * 更根本的是官方本来就不接受用机器人自己的 msg_id 做被动回复。
+               * 查不到或查到出站行，就当没有 receivedAt，让 outbound 走主动。
+               */
+              if (hit && String(hit.userId ?? '').trim()) receivedAt = Number(hit.at) || undefined;
             } catch { /* 查不到就不带，走原来的主动路径 */ }
           }
           /**
