@@ -259,6 +259,14 @@ body {
 
 /* ---------- 布局 ---------- */
 main { max-width: 1180px; margin: 0 auto; padding: 24px 24px 40px; }
+/* 消息记录页要像 QQ 一样占满宽度，别被 1180 的阅读宽度卡住 */
+main.wide-main {
+  max-width: none; padding: 12px 12px 0;
+  /* 只清右边距，**不能动 margin-left: 240px**——那是给导航留的位置，
+     用 margin-inline:0 会把 main 推到左边缘盖住导航菜单 */
+  margin-right: 0;
+}
+main.wide-main #tab-chat { margin-bottom: 0; }
 .panel { display: none; }
 .panel.active { display: block; }
 
@@ -1946,6 +1954,15 @@ main {
   transition: margin-left .26s var(--ease);
 }
 main > .panel { max-width: 1400px; margin-inline: auto; }
+/* 消息记录页铺满：后面的 1400px 居中限制会把它框住，这里特例放开 */
+main.wide-main > .panel,
+main.wide-main > #tab-chat,
+body main.wide-main > #tab-chat.panel {
+  max-width: none !important; margin-inline: 0 !important; width: 100% !important;
+}
+/* 聊天 panel 自己不产生额外高度，避免输入栏下面留空 */
+main.wide-main > #tab-chat { height: calc(100vh - 72px); overflow: hidden; }
+main.wide-main > #tab-chat .chat-box { height: 100%; }
 
 /* ---------- 平板：60px 图标条，汉堡可展开 ---------- */
 @media (min-width: 721px) and (max-width: 1023px) {
@@ -2961,6 +2978,8 @@ input.ap-range {
   width: 64px; height: 64px; flex: 0 0 64px; object-fit: cover;
   border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-3);
 }
+/* 缩略图未加载/失败时靠 is-stale 角标说明，这里只给个居中提示底 */
+.media-item:has(.media-thumb[style*="hidden"]) .media-thumb { display: none; }
 .media-meta { flex: 1; min-width: 0; }
 .media-name { font-size: 13px; font-weight: 500; margin-bottom: 4px; word-break: break-all; }
 .media-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
@@ -2999,41 +3018,85 @@ input.ap-range {
 /* ============================================================
    消息记录（原生聊天式视图）
    ============================================================ */
-.chat-box { padding: 0; overflow: hidden; }
-.chat-box > .box-hd, .chat-box > .hint { padding: 12px 16px; margin: 0; border-bottom: 1px solid var(--border); }
-.chat-body { display: flex; height: min(72vh, 720px); min-height: 460px; }
+.chat-box {
+  padding: 0; border: 0; border-radius: var(--radius); overflow: hidden;
+  box-shadow: none; margin-bottom: 0;
+}
+.chat-box > .chat-body { border-radius: var(--radius); }
+.chat-box > .box-hd { padding: 10px 16px; margin: 0; border-bottom: 1px solid var(--border); }
+.chat-body {
+  display: flex; height: 100%; min-height: 480px;
+  /* 唯一的半透明底（比普通卡片更透），子元素全 transparent 避免多层叠加变实 */
+  background: color-mix(in srgb, var(--glass-neutral) calc(var(--glass-alpha) - 14%), transparent);
+}
 .chat-side {
-  flex: 0 0 260px; display: flex; flex-direction: column;
-  border-right: 1px solid var(--border); background: var(--panel-2); min-height: 0;
+  flex: 0 0 220px; width: 220px; max-width: 220px; min-width: 220px;
+  box-sizing: border-box; overflow: hidden;
+  display: flex; flex-direction: column;
+  border-right: 1px solid var(--border); background: transparent; min-height: 0;
 }
 .chat-side-bar { padding: 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
 .chat-tabs { display: flex; gap: 6px; }
-.chat-kind.active, .chat-mode.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+/* 选中态用 primary-fill / primary-ink：主题 2 的 --primary 是浅灰白，
+   直接配白字会「白底白字」看不清；这两个变量在各主题下都保证反差。 */
+.chat-kind.active, .chat-mode.active {
+  background: var(--primary-fill); color: var(--primary-ink);
+  border-color: var(--primary-fill); font-weight: 600;
+}
 .chat-search {
   width: 100%; padding: 8px 10px; font-size: 13px;
   border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--panel); color: var(--text);
 }
 .chat-sessions { flex: 1; overflow-y: auto; min-height: 0; }
+/* 会话项：参考真实 QQ——整块圆角、头像 40px、名字与时间同一行、摘要第二行 */
 .chat-session {
-  display: flex; flex-direction: column; gap: 3px; padding: 10px 12px;
-  border-bottom: 1px solid var(--border); cursor: pointer; background: none; border-left: 3px solid transparent;
-  width: 100%; text-align: left; color: var(--text); font: inherit;
+  display: flex; flex-direction: row; align-items: center; gap: 10px;
+  padding: 8px 10px; margin: 2px 6px; border-radius: 10px;
+  border: 0; cursor: pointer; background: none;
+  width: calc(100% - 12px); text-align: left; color: var(--text); font: inherit;
 }
 .chat-session:hover { background: var(--panel-3); }
-.chat-session.active { background: var(--panel-3); border-left-color: var(--primary); }
-.chat-session-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
-.chat-session-pin { color: var(--muted); font-size: 11px; }
-.chat-session-sum { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.chat-unread {
-  margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px;
-  border-radius: 9px; background: var(--err); color: #fff; font-size: 11px;
-  display: inline-grid; place-items: center;
+/* 选中态要和 hover 明显区分：主色淡底 + 左侧 3px 竖条 + 名字加粗 */
+.chat-session.active {
+  background: var(--primary-soft, var(--panel-3));
+  box-shadow: inset 3px 0 0 var(--primary);
 }
-.chat-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.chat-session.active .chat-session-name { color: var(--primary); font-weight: 700; }
+.chat-session.active .chat-session-avatar {
+  background: var(--primary); color: var(--panel-solid, #fff);
+}
+.chat-session-avatar {
+  position: relative;
+  flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--panel-3); color: var(--muted); font-size: 13px;
+}
+.chat-session-texts { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.chat-session-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.chat-session-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-session-time { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--faint); flex: none; }
+.chat-session-pin { color: var(--muted); font-size: 11px; }
+.chat-session-sum-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.chat-session-sum { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+/* QQ 风格：未读徽标压在头像右上角 */
+.chat-unread {
+  position: absolute; top: -4px; right: -6px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px; background: var(--err); color: #fff; font-size: 10px;
+  display: inline-grid; place-items: center; border: 2px solid var(--panel);
+}
+.chat-main {
+  flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  background: transparent;
+  /* 这个元素用的是 <main> 标签，会被两条全局规则误伤：
+     ① `main { margin-left:240px }` → 聊天区缩进一大截（侧栏缝隙）
+     ② `body.has-status-strip main { padding-bottom:64px }` → 输入栏下面 64px 空位
+     两条都必须 !important 才能盖掉。 */
+  margin: 0 !important; padding: 0 !important; max-width: none;
+}
 .chat-head {
   display: flex; align-items: center; gap: 10px; padding: 10px 14px;
-  border-bottom: 1px solid var(--border); background: var(--panel);
+  border-bottom: 1px solid var(--border); background: transparent;
 }
 .chat-title { font-size: 14px; font-weight: 600; }
 .chat-gap { flex: 1; }
@@ -3043,6 +3106,8 @@ input.ap-range {
   flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0;
   padding: 14px; scrollbar-gutter: stable; overflow-anchor: none;
   -webkit-overflow-scrolling: touch;
+  /* QQ 风格：消息流比输入区略深，拉开层次（锅巴 index.vue:1274 同思路） */
+  background: var(--panel-2, rgba(0,0,0,.12));
 }
 .chat-msg { display: flex; gap: 8px; margin-bottom: 14px; align-items: flex-start; }
 .chat-msg.self { flex-direction: row-reverse; }
@@ -3051,55 +3116,424 @@ input.ap-range {
   background: var(--panel-3); color: var(--muted); display: grid; place-items: center; font-size: 12px;
   border: 0; cursor: pointer;
 }
-.chat-bubble-wrap { max-width: min(76%, 620px); min-width: 0; }
+.chat-bubble-wrap { max-width: min(78%, 860px); min-width: 0; }
 .chat-msg.self .chat-bubble-wrap { text-align: right; }
-.chat-sender { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.chat-sender { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+/* 群昵称后面的小字：QQ 全局昵称（和群名片不一样时才显示） */
+.chat-sender-nick { margin-left: 6px; font-size: 10.5px; color: var(--faint); font-weight: 400; }
 .chat-bubble {
-  display: inline-block; padding: 8px 11px; border-radius: 10px;
-  background: var(--panel-2); color: var(--text); font-size: 13px; line-height: 1.6;
+  display: inline-block; padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--panel-2-solid, var(--panel-2));
+  border: 1px solid var(--border);
+  color: var(--text); font-size: 14px; line-height: 1.6;
   word-break: break-word; text-align: left; cursor: context-menu;
+  box-shadow: 0 1px 2px rgba(0,0,0,.06);
 }
-.chat-msg.self .chat-bubble { background: var(--primary-soft, var(--panel-3)); }
+.chat-msg.self .chat-bubble {
+  background: var(--primary-fill, var(--panel-3));
+  color: var(--primary-ink, var(--text));
+  border-color: var(--primary-fill, var(--border));
+}
 .chat-bubble.recalled { opacity: .6; font-style: italic; }
-.chat-bubble img { max-width: 100%; max-height: 220px; border-radius: 6px; display: block; margin: 3px 0; }
+.chat-bubble img { max-width: 100%; max-width: 340px; max-height: 340px; border-radius: 8px; display: block; margin: 3px 0; }
+/* QQ 内置小黄脸：跟着文字走，别当成大图另起一行 */
+.chat-bubble img.chat-inline-face {
+  display: inline-block; width: 1.6em; height: 1.6em; max-width: none; max-height: none;
+  vertical-align: -0.35em; margin: 0 1px; border-radius: 0; object-fit: contain;
+}
 .chat-quote-ref {
   border-left: 3px solid var(--primary); padding: 3px 8px; margin-bottom: 5px;
   font-size: 12px; color: var(--muted); background: var(--panel-3); border-radius: 3px;
 }
-.chat-forward { border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; margin: 3px 0; background: var(--panel); }
-.chat-forward-sum { font-size: 12px; color: var(--muted); }
-.chat-msg-time { font-size: 10px; color: var(--faint); margin-top: 3px; }
-.chat-new {
-  align-self: center; margin: -34px auto 6px; z-index: 2; position: relative;
-  border-radius: 14px; font-size: 12px;
+/* 合并转发：QQ 式折叠卡片，点开才展开 */
+.chat-forward {
+  border: 1px solid var(--border); border-radius: 8px; margin: 4px 0;
+  background: var(--panel-2); overflow: hidden; max-width: 100%;
 }
-.chat-composer { border-top: 1px solid var(--border); padding: 10px 14px; background: var(--panel); }
-.chat-modes, .chat-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chat-forward > summary {
+  padding: 9px 11px; cursor: pointer; list-style: none;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.chat-forward > summary::-webkit-details-marker { display: none; }
+.chat-forward-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.chat-forward-sum {
+  font-size: 12px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-forward-count { font-size: 11px; color: var(--faint); }
+.chat-forward-body {
+  border-top: 1px solid var(--border); padding: 8px 10px;
+  max-height: 420px; overflow-y: auto; background: var(--panel);
+}
+.chat-forward-item {
+  padding: 7px 0; border-bottom: 1px solid var(--border);
+}
+.chat-forward-item:last-child { border-bottom: 0; }
+.chat-forward-who { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.chat-forward-text { font-size: 12.5px; line-height: 1.6; word-break: break-word; }
+.chat-forward-img { display: block; max-width: 100%; max-height: 220px; border-radius: 6px; margin: 5px 0; }
+.chat-msg-time { font-size: 12px; color: var(--faint); margin-top: 3px; }
+/**
+ * 底部悬浮 pill（对齐 QQ 的「↑ 955 条新消息」）：
+ * 居中浮在消息区底部，不占额外高度（负 margin 叠上去），半透明 + 毛玻璃。
+ */
+.chat-new {
+  align-self: center; margin: -42px auto 10px; z-index: 3; position: relative;
+  border-radius: 999px; font-size: 12px; padding: 6px 14px;
+  background: color-mix(in srgb, var(--panel-solid) 86%, transparent);
+  border: 1px solid var(--border-strong, var(--border));
+  color: var(--text);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  cursor: pointer;
+  animation: chatNewIn .16s ease-out;
+}
+.chat-new:hover { border-color: var(--primary); color: var(--primary); }
+.chat-new:active { transform: translateY(1px); }
+@keyframes chatNewIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.chat-composer {
+  border-top: 1px solid var(--border);
+  padding: 12px 14px 14px;
+  margin-top: 8px;
+  background: transparent;
+  flex: none; position: relative;
+}
+.chat-modes, /**
+ * 一体化输入框（对齐 QQ）：工具按钮浮在输入区右下角，输入框本身占满整块。
+ * 外层 relative + 按钮 absolute，DOM 顺序不变（Ark / 富媒体还要用同一个发送按钮）。
+ */
+/**
+ * 输入区整体一个框：工具栏（图标）+ 输入区 + 发送按钮共用同一块背景，
+ * 内部不再有第二层边框，视觉上是一个整体（对齐 QQ）。
+ */
+.chat-composer {
+  position: relative;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 6px 8px 8px;
+}
+.chat-composer:focus-within { border-color: var(--primary); }
+/* 工具栏：模式 + 表情，全是图标 */
+.chat-modes {
+  display: flex; align-items: center; gap: 2px;
+  padding: 0 0 4px; border: 0; background: none;
+}
+.chat-ico {
+  display: grid; place-items: center;
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: var(--muted); cursor: pointer;
+}
+.chat-ico:hover { background: var(--panel-3); color: var(--text); }
+.chat-ico.active { background: var(--panel-3); color: var(--primary); }
+.chat-ico svg { display: block; }
+.chat-actions {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  position: absolute; right: 10px; bottom: 8px; z-index: 4;
+  padding: 0;
+}
+/* Ark / 富媒体没有浮动输入框，按钮回到正常文档流 */
+.chat-composer:has(#chatArkRow:not([hidden])) .chat-actions,
+.chat-composer:has(#chatMediaRow:not([hidden])) .chat-actions {
+  position: static; margin-top: 6px; justify-content: flex-end;
+}
+/* 表情面板不能被浮动按钮盖住 */
+.chat-emoji-panel { margin-top: 8px; }
 .chat-composer textarea, .chat-composer input:not([type=file]), .chat-composer select {
-  width: 100%; margin-top: 8px; padding: 8px 10px; font-size: 13px;
+  width: 100%; margin-top: 6px; padding: 7px 10px; font-size: 13px;
   border: 1px solid var(--border); border-radius: var(--radius-sm);
-  background: var(--panel-2); color: var(--text);
+  background: var(--panel); color: var(--text);
 }
 .chat-quote {
   margin-top: 8px; padding: 6px 9px; border-left: 3px solid var(--primary);
   background: var(--panel-2); font-size: 12px; color: var(--muted);
   display: flex; align-items: center; gap: 8px;
 }
-.chat-at-panel {
-  position: absolute; z-index: 20; background: var(--panel); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); box-shadow: 0 8px 24px rgba(0,0,0,.16);
-  max-height: 220px; overflow-y: auto; min-width: 180px;
+/* hidden 属性优先级低于类选择器的 display:flex，必须显式盖掉——
+   否则空引用条会一直露一条 3px 的白色竖线 */
+/* 输入框 @ 高亮层：textarea 文字透明 + 底下叠一层只读渲染，
+   让 @昵称 直接显示为蓝色（textarea 本身做不到局部着色） */
+.chat-input-wrap { position: relative; }
+/**
+ * 富文本输入框：真图片、真 @ 节点。
+ *
+ * 以前是 textarea + 绝对定位高亮层「假装」显示图片：文字只是透明，
+ * 选中/删除时还会露出那一串 `![](qqbot-media://…)`，用户叫它「隐藏字符」。
+ * 现在图片就是 <img>、@ 就是 <span>，退格整体删除，和 QQ 客户端一致。
+ */
+.chat-rich {
+  /** 高度由用户拖动决定（默认 96px，范围 60–420）；右下角留给发送按钮 */
+  height: 96px; min-height: 60px; max-height: 420px;
+  overflow-y: auto; resize: none;
+  /** 右下角留给发送按钮，正文和图片都别压到它下面 */
+  padding: 7px 104px 44px 10px;
+  border: 0; border-radius: 0;
+  /** 背景由外层 .chat-composer 统一提供，输入区自身透明，视觉上是一个整体框 */
+  background: transparent; color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px; line-height: 1.7;
+  word-break: break-word; white-space: pre-wrap; outline: none;
+  caret-color: var(--text);
 }
-.chat-at-item { display: block; width: 100%; padding: 7px 10px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; font-size: 13px; }
-.chat-at-item:hover, .chat-at-item.active { background: var(--panel-3); }
+/* 拖动手柄：贴在输入框下边缘 */
+/* 拖动手柄贴在**上边缘**：往上拖 = 输入框变高，上方会话区被压缩 */
+.chat-resize-handle {
+  position: absolute; left: 0; right: 0; top: 0; height: 10px;
+  cursor: ns-resize; z-index: 3;
+  background: linear-gradient(rgba(128,128,128,.12), transparent);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+.chat-resize-handle:hover { background: linear-gradient(rgba(128,128,128,.28), transparent); }
+/** 占位文字放左下角：发送按钮在右下，左下是空的 */
+.chat-rich { position: relative; }
+.chat-rich:empty::before {
+  content: attr(data-placeholder);
+  position: absolute; left: 12px; bottom: 10px;
+  color: var(--faint); pointer-events: none; font-size: 12.5px;
+}
+/* 图片：原子节点，退格整张删掉 */
+/**
+ * 输入框里的图片：宽高都有上限，**谁先碰到就用谁**（等比缩放，不拉伸）。
+ * 不再固定 height，避免把输入框的行高撑开——输入框本身高度可拖。
+ */
+.chat-rich .chat-input-emoji {
+  display: inline-block;
+  width: auto; height: auto;
+  max-width: 100%; max-height: 6.6em;
+  object-fit: contain;
+  vertical-align: middle; border-radius: 5px;
+  margin: 2px; background: var(--panel-3);
+  cursor: context-menu;
+}
+/* 右键改过尺寸：按 data-w/data-h 显示，仍受 max 限制兜底 */
+.chat-rich .chat-input-emoji[data-h] { height: auto; }
+/* @ 昵称：也是一个整体 */
+.chat-rich .chat-at-inline {
+  display: inline-block; padding: 0 2px; border-radius: 4px;
+  color: var(--primary); font-weight: 600;
+}
+/* 表情面板底部的插入尺寸：宽/高自己填，留空按原图比例 */
+.chat-emoji-size {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 6px 8px 2px; border-top: 1px solid var(--border); margin-top: 6px;
+}
+.chat-size-label { font-size: 12px; color: var(--muted); }
+.chat-emoji-size input[type=number] {
+  width: 64px; padding: 3px 6px; font-size: 12px; text-align: center;
+}
+.chat-size-x, .chat-size-unit { font-size: 12px; color: var(--faint); }
+.chat-emoji-size .btn.small { padding: 2px 7px; font-size: 11px; }
+.chat-emoji-size .btn.small.active { border-color: var(--primary); color: var(--primary); }
+/* 输入框里的表情缩略图：压到一行高，跟着文字走 */
+
+.chat-quote[hidden], .chat-input-row[hidden], .chat-md-row[hidden],
+.chat-ark-input[hidden], .chat-media-row[hidden], .chat-composer[hidden],
+.chat-head[hidden], .chat-new[hidden],
+.chat-emoji-panel[hidden] { display: none !important; }
+/* Ark：模板 + 官方占位符字段（对齐锅巴） */
+/* Ark：模板一行，字段单列——标签右对齐固定宽，输入框占满剩余 */
+.chat-ark-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 全局 `label` 是 flex-direction: column（表单竖排），这里必须显式改回横排 */
+.chat-ark-head label { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); flex: none; }
+.chat-ark-head select { width: 168px !important; padding: 5px 8px; font-size: 12.5px; }
+.chat-ark-head .hint { font-size: 11px; }
+.chat-ark-fields {
+  display: flex; flex-direction: column; gap: 5px; margin-top: 10px;
+}
+.chat-ark-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chat-ark-field.is-block { align-items: flex-start; }
+.chat-ark-key {
+  flex: none; width: 88px; text-align: right; color: var(--muted);
+  font-family: ui-monospace, monospace; font-size: 11px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.chat-ark-field.is-block .chat-ark-key { padding-top: 7px; }
+.chat-ark-field input, .chat-ark-field textarea {
+  flex: 1; width: auto; min-width: 0; padding: 5px 9px; font-size: 12.5px;
+}
+.chat-ark-field textarea { min-height: 52px; resize: vertical; }
+/* 富媒体：多文件 chip，窄屏自动换行 */
+.chat-media-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.chat-media-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chat-media-chip {
+  display: flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--panel-2); font-size: 12px;
+}
+.chat-media-ico {
+  flex: none; width: 20px; height: 20px; display: grid; place-items: center;
+  border-radius: 4px; background: var(--panel-3); color: var(--muted); font-size: 11px;
+}
+/* 图片文件的缩略图：和文字图标同尺寸，不撑高 chip */
+.chat-media-ico-img {
+  flex: none; width: 20px; height: 20px; border-radius: 4px;
+  object-fit: cover; background: var(--panel-3);
+}
+.chat-media-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+/* 图片放大预览 */
+.chat-lightbox { border: 0; padding: 0; background: transparent; max-width: 95vw; max-height: 95vh; color: var(--text); }
+.chat-lightbox::backdrop { background: rgba(0,0,0,.8); }
+.chat-lb-bar { display: flex; align-items: center; gap: 6px; padding: 8px; background: var(--panel); border-radius: 8px 8px 0 0; }
+/**
+ * 预览台式居中：flex 双向居中 + margin:auto，放大时图片从视口中心向四周扩展。
+ * 以前用 transform:scale + transform-origin:center，在 overflow:auto 容器里
+ * 滚动后视觉中心会跑偏（用户报的「缩放不在正中央」）。
+ */
+.chat-lb-stage {
+  display: flex; align-items: center; justify-content: center;
+  overflow: auto; max-width: 95vw; max-height: 85vh;
+  background: var(--panel-2); padding: 12px;
+}
+.chat-lb-stage img {
+  display: block; margin: auto; max-width: none;
+  /** 拖拽平移用 grab；滚轮缩放是连续的，不能留 transition 否则会拖尾 */
+  cursor: grab;
+  flex: none; user-select: none; -webkit-user-drag: none;
+}
+.chat-lb-stage { cursor: grab; }
+/* 视频/语音/文件/Ark/撤回/@高亮 */
+/**
+ * 图文同条消息：文字一行、图片一行（对齐真实 QQ）。
+ * 以前 chat-text 是 inline、图片是 inline-block，同一行时文字按 baseline
+ * 对齐到图片底部，看起来文字跑到图片下方。改成块级堆叠。
+ */
+.chat-bubble > .chat-text { display: block; }
+.chat-bubble > .chat-img-wrap { display: block; margin-top: 4px; }
+/* 表情包仍内联在文字里，不强制换行 */
+.chat-bubble > .chat-img-wrap.is-sticker { display: inline-block; vertical-align: middle; margin-top: 0; }
+.chat-img-wrap { display: inline-block; position: relative; max-width: 100%; }
+/**
+ * 图片加载状态：加载中 / 失败都给出文字，不要留一块空白占位。
+ * 状态由 JS 打 is-loading / is-error，成功后两个 class 都去掉。
+ */
+.chat-img-wrap.is-loading, .chat-img-wrap.is-error { min-width: 120px; min-height: 80px; }
+.chat-img-wrap.is-loading::after, .chat-img-wrap.is-error::after {
+  content: '加载中…';
+  position: absolute; inset: 0; display: grid; place-items: center;
+  border: 1px dashed var(--border); border-radius: 8px;
+  background: var(--panel-3); color: var(--muted); font-size: 12px;
+}
+.chat-img-wrap.is-error::after { content: '图片加载失败'; color: var(--err); border-color: var(--err); }
+/* 历史消息的图当初没存下来、链接也过期：明确说清楚，别只显示 `[图片]` */
+.chat-img-wrap.is-lost { display: inline-block; min-width: 120px; min-height: 80px; }
+.chat-img-wrap.is-lost::after {
+  content: '图片未留存';
+  position: absolute; inset: 0; display: grid; place-items: center;
+  border: 1px dashed var(--border); border-radius: 8px;
+  background: var(--panel-3); color: var(--faint); font-size: 12px;
+}
+/* 未加载完时把图片藏起来，避免 alt 文字/破图图标跟状态层叠在一起 */
+.chat-img-wrap.is-loading .chat-media-img, .chat-img-wrap.is-error .chat-media-img { opacity: 0; }
+/**
+ * 图片按账本的 w/h 带 width/height + aspect-ratio 输出，加载前就占好高度。
+ * height:auto 让它在 max-width/max-height 约束下按比例缩放，不变形也不跳。
+ */
+.chat-bubble img.chat-media-img { height: auto; }
+/* 表情包小图不铺状态块，按原尺寸显示 */
+.chat-img-wrap.is-sticker.is-loading, .chat-img-wrap.is-sticker.is-error { min-width: 0; min-height: 0; }
+.chat-img-wrap.is-sticker.is-loading::after, .chat-img-wrap.is-sticker.is-error::after {
+  content: '…'; font-size: 11px; border-style: solid;
+}
+.chat-img-wrap.is-sticker .chat-media-img { width: 72px; height: 72px; object-fit: cover; }
+.chat-img-wrap.is-long .chat-media-img { max-height: 440px; object-fit: cover; object-position: top; }
+.chat-img-more { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px; font-size: 11px; text-align: center; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.7)); }
+.chat-day-mark { text-align: center; margin: 12px 0 6px; font-size: 11px; color: var(--faint); }
+.chat-video { max-width: 100%; max-height: 320px; border-radius: 8px; }
+.chat-audio { min-width: 220px; }
+.chat-audio audio { width: 100%; height: 34px; }
+.chat-asr { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.chat-file { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); }
+.chat-file a { color: var(--primary); text-decoration: none; word-break: break-all; }
+.chat-file a:hover { text-decoration: underline; }
+.chat-file-ico { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 4px; background: var(--panel-3); font-size: 11px; }
+.chat-ark-card { border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; background: var(--panel-2); max-width: 100%; }
+.chat-ark-title { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+.chat-ark-row { display: flex; gap: 8px; font-size: 12px; line-height: 1.6; }
+.chat-ark-k { flex: none; width: 90px; color: var(--faint); font-family: ui-monospace, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-ark-v { min-width: 0; word-break: break-word; }
+.chat-ark-list-item { padding: 2px 0; }
+.chat-msg.recalled .chat-bubble { opacity: .55; border-style: dashed; }
+.chat-msg.recalled .chat-text.is-recalled { text-decoration: line-through; color: var(--faint); }
+.chat-recalled-mark { font-size: 11px; color: var(--err); margin-bottom: 4px; }
+/* 素材失效：灰显 + 角标（官方 90 天未引用会清文件，列表仍返回） */
+.media-item { position: relative; }
+.media-item.is-stale { opacity: .5; }
+.media-item.is-stale .media-thumb { filter: grayscale(1); }
+.media-stale-badge { display: none; position: absolute; top: 6px; left: 6px; z-index: 2;
+  padding: 1px 6px; border-radius: 8px; background: var(--err); color: #fff; font-size: 11px; }
+.media-item.is-stale .media-stale-badge { display: inline-block; }
+/* 连续消息：同人 5 分钟内只保留第一组的头像和昵称（对齐 Rocket.Chat） */
+.chat-msg.seq > .chat-avatar { visibility: hidden; }
+.chat-msg.seq .chat-sender { display: none; }
+.chat-msg.seq .chat-msg-time { display: none; }
+/* 悬停时才显示时间，平时不重复占位 */
+.chat-msg.seq:hover .chat-msg-time { display: block; }
+/* 虚拟滚动占位：撑住未渲染消息的高度，避免滚动条跳动 */
+.chat-vspacer { flex: none; width: 100%; pointer-events: none; }
+/* 发送状态：发送中半透明，失败标红 */
+.chat-bubble.is-pending { opacity: .65; }
+.chat-bubble.is-failed { border-color: var(--err); }
+.chat-send-state { color: var(--muted); }
+.chat-send-state.is-err { color: var(--err); }
+/* @ 消息只蓝色，不加粗（用户口径） */
+.chat-at { color: var(--primary); }
+/**
+ * 自己发的消息里 @ 要用气泡内文字色：
+ * 深色主题下 --primary 是近白（#f2f2f2），而自己的气泡背景是浅灰（#ededed），
+ * 白字白底直接看不见。用 --primary-ink 保证对比，再加下划线做区分。
+ */
+.chat-msg.self .chat-at {
+  color: var(--primary-ink, var(--text));
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.chat-quote-ref { cursor: pointer; }
+.chat-quote-ref:hover { color: var(--primary); }
+.chat-sse-warn { padding: 6px 10px; font-size: 12px; color: var(--warn-text); background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: 6px; margin-bottom: 8px; }
+.chat-sse-warn[hidden] { display: none; }
+.chat-msg.chat-hit > .chat-bubble-wrap > .chat-bubble { outline: 2px solid var(--primary); outline-offset: 2px; }
 .chat-emoji-panel { margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); }
-.chat-emoji-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+.chat-emoji-tabs { display: flex; gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
 .chat-emoji-list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 180px; overflow-y: auto; }
 .chat-emoji-item {
   width: 34px; height: 34px; padding: 2px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--panel); cursor: pointer; font-size: 17px; line-height: 1;
+}.chat-emoji-item {
+  width: 34px; height: 34px; padding: 2px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); cursor: pointer; font-size: 17px; line-height: 1;
 }
+/* Emoji 页签：纯字符按钮，字号大一点好认 */
+.chat-emoji-item.chat-emoji-char { font-size: 20px; line-height: 1; display: grid; place-items: center; }
 .chat-emoji-item img { width: 100%; height: 100%; object-fit: contain; }
+/* 右键菜单：面板内浮层，钉在点击位置，点别处关掉 */
+.chat-menu {
+  position: fixed; z-index: 100; min-width: 150px; padding: 4px;
+  background: var(--panel-solid); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); box-shadow: 0 8px 28px rgba(0,0,0,.24);
+}
+.chat-menu-item {
+  display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 5px;
+  background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; font-size: 13px;
+}
+.chat-menu-item:hover { background: var(--panel-3); }
+/* 输入框图片的右键尺寸菜单 */
+.img-size-menu { min-width: 240px; padding: 10px; }
+.img-size-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.img-size-row + .img-size-row { margin-top: 8px; }
+.img-size-row label { display: flex; align-items: center; gap: 4px; }
+.img-size-row input[type=number] { width: 62px; padding: 3px 6px; font-size: 12px; text-align: center; }
+.img-size-x, .img-size-unit { color: var(--faint); }
+.img-size-actions { justify-content: flex-end; }
+.chat-menu-item.danger { color: var(--err); }
+.chat-person-dlg {
+  width: min(420px, calc(100vw - 24px)); padding: 14px 18px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel-solid); color: var(--text);
+}
+.chat-person-dlg dl { display: grid; grid-template-columns: 84px 1fr; gap: 8px 12px; margin: 14px 0 0; font-size: 13px; }
+.chat-person-dlg dt { color: var(--muted); }
+.chat-person-dlg dd { margin: 0; word-break: break-all; }
 .chat-raw-dlg {
   width: min(720px, calc(100vw - 24px)); max-height: 80vh;
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text);
@@ -3114,8 +3548,9 @@ input.ap-range {
 }
 @media (max-width: 720px) {
   /* 手机单栏：会话列表与消息流各占满一屏，返回键切换；整页不滚、容器内部滚 */
-  .chat-box { padding: 0; }
-  .chat-body { display: block; height: calc(100vh - 190px); min-height: 0; }
+  main.wide-main > #tab-chat { height: auto; overflow: visible; }
+  .chat-box { padding: 0; height: auto; }
+  .chat-body { display: block; height: calc(100vh - 92px); min-height: 0; }
   .chat-side, .chat-main { width: 100%; height: 100%; }
   .chat-side { border-right: 0; }
   .chat-main { display: none; }

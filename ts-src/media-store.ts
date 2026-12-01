@@ -67,7 +67,8 @@ function dayDir(at = Date.now()) {
  * @param {number} [p.maxBytes] 单张上限，超过直接放弃
  * @param {typeof fetch} [p.fetchImpl] 测试注入
  */
-export function createMediaStore({ dir, maxBytes = 2 * 1024 * 1024, fetchImpl = fetch } = {} as any) {
+/** 单张上限 20MB：QQ 直链大图常见 5-10MB，2MB 会把它们全挡掉（502） */
+export function createMediaStore({ dir, maxBytes = 20 * 1024 * 1024, fetchImpl = fetch } = {} as any) {
   const root = path.resolve(String(dir ?? ''));
 
   /**
@@ -104,6 +105,37 @@ export function createMediaStore({ dir, maxBytes = 2 * 1024 * 1024, fetchImpl = 
    * @param {object} [meta] `{ct, w, h}` 外部已知的尺寸/类型
    * @returns {Promise<object|null>} `{t:'image', file, w, h, size}`；超限或不是图返回 null
    */
+  /**
+   * 全局哈希索引：hash → 相对路径。
+   *
+   * 文件按日期分目录，同一天内天然去重（同名同目录直接覆盖），
+   * 但**同一张图隔天再发**会落到新目录、再存一份（实测 142 个文件里 13 个是重复）。
+   * 这里懒加载扫一遍所有日期目录，写之前先查，命中就复用旧文件。
+   *
+   * 安全性：清理走 `_unreferencedFiles()` 按「还有没有行引用」判断，
+   * 被复用的文件不会被误删。
+   */
+  let hashIndex: Map<string, string> | null = null;
+  async function ensureIndex(): Promise<Map<string, string>> {
+    if (hashIndex) return hashIndex;
+    const map = new Map<string, string>();
+    try {
+      const days = await fs.readdir(dir);
+      for (const day of days) {
+        const full = path.join(dir, day);
+        const st = await fs.stat(full).catch(() => null);
+        if (!st?.isDirectory()) continue;
+        const files = await fs.readdir(full).catch(() => []);
+        for (const f of files) {
+          const m = /^([a-f0-9]{16})\.(png|jpe?g|gif|webp)$/i.exec(f);
+          if (m) map.set(m[1].toLowerCase(), `${day}/${f}`);
+        }
+      }
+    } catch { /* 目录还没建：空索引，首次写会创建 */ }
+    hashIndex = map;
+    return map;
+  }
+
   async function saveBuffer(buf, meta = {} as any) {
     if (!Buffer.isBuffer(buf) || !buf.length) return null;
     if (buf.length > maxBytes) return null;
@@ -111,8 +143,20 @@ export function createMediaStore({ dir, maxBytes = 2 * 1024 * 1024, fetchImpl = 
     /** 认不出的格式不存：面板显示不了，存下来只是占地方 */
     if (!ext) return null;
     const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16);
+    const idx = await ensureIndex();
+    /** 已有同内容的图：直接复用，不再写第二份（跨天也复用） */
+    const existing = idx.get(name);
+    if (existing) {
+      const st = await fs.stat(path.join(dir, existing)).catch(() => null);
+      if (st?.isFile()) {
+        const dims = (meta.w && meta.h) ? { w: Number(meta.w), h: Number(meta.h) } : dimsOf(buf);
+        return { t: 'image', file: existing, w: Number(dims.w) || 0, h: Number(dims.h) || 0, size: st.size };
+      }
+      idx.delete(name); // 索引过期（文件被手动删了）
+    }
     const sub = `${dayDir()}/${name}.${ext}`;
     await write(sub, buf);
+    idx.set(name, sub);
     /** 尺寸优先用调用方给的（入站报文里就有），没有再读文件头 */
     const dims = (meta.w && meta.h) ? { w: Number(meta.w), h: Number(meta.h) } : dimsOf(buf);
     return { t: 'image', file: sub, w: Number(dims.w) || 0, h: Number(dims.h) || 0, size: buf.length };
@@ -126,7 +170,7 @@ export function createMediaStore({ dir, maxBytes = 2 * 1024 * 1024, fetchImpl = 
    *
    * 失败一律返回 null，不抛——存图失败不能影响收消息。
    */
-  async function saveFromUrl(url, { ct = '', w = 0, h = 0, timeoutMs = 15000 } = {} as any) {
+  async function saveFromUrl(url, { ct = '', w = 0, h = 0, timeoutMs = 15000, allowedHosts = null } = {} as any) {
     let u;
     try {
       u = new URL(String(url ?? ''));
@@ -134,12 +178,34 @@ export function createMediaStore({ dir, maxBytes = 2 * 1024 * 1024, fetchImpl = 
       return null;
     }
     if (!OK_PROTOCOL.test(u.protocol)) return null;
+    /**
+     * allowedHosts 给了就手动跟随重定向：每跳都校验域名，
+     * 防「初始 URL 是 QQ 官方域、302 跳到内网」的 SSRF 绕过。
+     * 没给就保持原来 follow 行为（入站附件下载不受影响）。
+     */
+    const hostOk = (x: URL) => {
+      if (!Array.isArray(allowedHosts)) return true;
+      const h = x.hostname.toLowerCase();
+      return allowedHosts.some((a: string) => h === a || h.endsWith(`.${a}`));
+    };
+    if (!hostOk(u)) return null;
+    let target = u.href;
     try {
-      const res = await fetchImpl(u.href, {
+      let res: any = await fetchImpl(target, {
         signal: AbortSignal.timeout(timeoutMs),
-        redirect: 'follow',
+        redirect: Array.isArray(allowedHosts) ? 'manual' : 'follow',
         headers: { 'user-agent': 'qq-bot-roost/ledger' },
       });
+      for (let hop = 0; Array.isArray(allowedHosts) && hop < 5 && res.status >= 300 && res.status < 400 && res.headers.get('location'); hop++) {
+        const next = new URL(res.headers.get('location')!, target);
+        if (!OK_PROTOCOL.test(next.protocol) || !hostOk(next)) return null;
+        target = next.href;
+        res = await fetchImpl(target, {
+          signal: AbortSignal.timeout(timeoutMs),
+          redirect: 'manual',
+          headers: { 'user-agent': 'qq-bot-roost/ledger' },
+        });
+      }
       if (!res.ok) return null;
       const len = Number(res.headers.get('content-length') ?? 0);
       if (len && len > maxBytes) return null;
