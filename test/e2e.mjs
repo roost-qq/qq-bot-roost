@@ -680,11 +680,51 @@ async function testSendAndCred() {
   });
   ok('发送: 缺 target 回 400', empty.status === 400, `status=${empty.status}`);
 
+  /**
+   * 富媒体档：面板给的是**原始字节**，服务端要先 `uploadMedia` 拿 `file_info`
+   * 再按 `msg_type=7` 发。以前把面板那个对象原样塞进 `payload.media`、
+   * `msg_type` 还留在 0，报文对不上，这条链路静默失败（面板上就是「点了没反应」）。
+   */
+  const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const md = await api('/api/send', {
+    method: 'POST',
+    body: JSON.stringify({
+      scene: 'group',
+      target: 'g-e2e-media',
+      media: { fileType: 1, fileData: PNG_1PX, fileName: 'e2e.png' },
+    }),
+  });
+  ok('发送: 富媒体可发（先上传拿 file_info）', md.status === 200 && md.data?.ok === true, md.data?.error || '');
+  ok('发送: 富媒体带正文也能发（图文一条）', (await api('/api/send', {
+    method: 'POST',
+    body: JSON.stringify({
+      scene: 'group',
+      target: 'g-e2e-media',
+      content: '带字',
+      media: { fileType: 1, fileData: PNG_1PX, fileName: 'e2e2.png' },
+    }),
+  })).status === 200);
+  const noData = await api('/api/send', {
+    method: 'POST',
+    body: JSON.stringify({ scene: 'group', target: 'g-e2e-media', media: { fileType: 1 } }),
+  });
+  ok('发送: 富媒体缺字节回 400', noData.status === 400, `status=${noData.status}`);
+
   const rc = await api('/api/gateway/reconnect', { method: 'POST', body: '{}' });
   ok('网关: 重连接口可用', rc.status === 200, rc.data?.error || '');
 
   const tk = await api('/api/credential/refresh', { method: 'POST', body: '{}' });
   ok('凭证: 刷新接口可用', tk.status === 200 || tk.status === 400, tk.data?.error || '');
+
+  /**
+   * 表情图**不随安装包分发**（250 张 PNG 有 4MB，多数人根本不看聊天记录）。
+   * 状态接口必须能读——面板靠它决定「画小黄脸还是画 [微笑]」。
+   */
+  const fst = await api('/api/faces/status');
+  ok('表情图: 状态接口可用', fst.status === 200 && typeof fst.data?.total === 'number', JSON.stringify(fst.data).slice(0, 80));
+  ok('表情图: 带「是否下过」标记', typeof fst.data?.ready === 'boolean');
+  const bundled = await fs.readdir(path.join(ROOT, 'web', 'faces'));
+  ok('表情图: 安装包里不带 png', !bundled.some((f) => f.endsWith('.png')), bundled.filter((f) => f.endsWith('.png')).slice(0, 3).join(','));
 }
 
 /* ---------------- 统计与插件页面 ---------------- */

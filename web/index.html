@@ -1099,6 +1099,24 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
       </div>
 
       <div class="box">
+        <div class="box-hd"><h3>聊天记录表情图</h3><span class="hint">不随安装包分发</span></div>
+        <div class="hint" id="facesStatusMsg">正在检查…</div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+          <button type="button" class="btn small primary" id="facesDownload">下载表情图</button>
+          <button type="button" class="btn small" id="facesRefresh">刷新状态</button>
+          <span class="hint" id="facesProgress"></span>
+        </div>
+        <div class="hint" style="margin-top:8px">
+          聊天记录里的 <code>【表情: 微笑】</code> 要画成小黄脸，需要 QQ 那套表情图。
+          这些图有 4MB 左右、而且多数人根本不看聊天记录，所以<b>没有打进安装包</b>，
+          点上面的按钮才下载到 <code>data/faces/</code>（自更新不会覆盖这里）。<br>
+          图来自 Koishi 的 QFace 和 QQ 空间图源，都是腾讯官方资源。QQ 早就删掉的
+          旧版表情（闪电、足球…）任何源都拿不到，会显示成 <code>[闪电]</code> 这样的文字。
+          没下载也不影响收发消息，只是表情显示成文字。
+        </div>
+      </div>
+
+      <div class="box">
         <div class="box-hd"><h3>群管能力</h3><span class="hint">禁言 / 撤回已开放；群成员与踢人需官方白名单</span></div>
         <label class="switch">
           <input type="checkbox" name="groupInvited">
@@ -1461,6 +1479,13 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
           </div>
           <button type="button" class="chat-new" id="chatNew" hidden>↓ 有新消息</button>
           <div class="chat-sse-warn" id="chatSseWarn" hidden>实时连接断开，正在重连…</div>
+          <!--
+            表情图没下载时的提示：不下载也能正常收发消息，只是聊天记录里的
+            `【表情: 微笑】` 会显示成 `[微笑]` 文字。点这里直接下，不用去配置页找。
+          -->
+          <div class="chat-sse-warn" id="chatFacesHint" hidden>
+            聊天记录里的表情图还没下载 · <a href="#" id="chatFacesDownload">点这里下载（约 4MB）</a>
+          </div>
           <div class="chat-composer" id="chatComposer" hidden>
             <!-- 拖动手柄贴整个输入框的上边缘：往上拖 = 整块变高，压缩上方会话区 -->
             <div class="chat-resize-handle" id="chatResizeHandle" title="拖动调整高度"></div>
@@ -1472,7 +1497,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
               <button type="button" class="chat-ico chat-mode active" data-mode="text" title="消息" aria-label="消息">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.9 9.9 0 0 1-4-.9L3 21l1.9-4.6a8.4 8.4 0 0 1-.9-3.9 8.4 8.4 0 0 1 8.4-8.4 8.4 8.4 0 0 1 8.6 8.4z"/></svg>
               </button>
-              <button type="button" class="chat-ico chat-mode" data-mode="ark" title="Ark 卡片" aria-label="Ark 卡片">
+              <button type="button" class="chat-ico chat-mode" data-mode="ark" title="卡片（Ark 模板 / 图文卡片）" aria-label="卡片">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14h8"/></svg>
               </button>
               <button type="button" class="chat-ico chat-mode" data-mode="media" title="富媒体" aria-label="富媒体">
@@ -1505,9 +1530,10 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
               <div class="chat-ark-head">
                 <label>模板
                   <select id="chatArkTpl">
-                    <option value="23">23 · 列表卡片</option>
-                    <option value="24">24 · 图文卡片</option>
-                    <option value="37">37 · 大图卡片</option>
+                    <!-- 默认就是图文卡片：不需要 Ark 权限，开箱能用；Ark 模板要手动选 -->
+                    <option value="tuwen" selected>图文卡片（msg_type=8）</option>
+                    <option value="23">Ark 23</option>
+                    <option value="24">Ark 24</option>
                   </select>
                 </label>
                 <span class="hint">留空的字段不会发出去</span>
@@ -1529,7 +1555,6 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
             <div class="chat-emoji-panel" id="chatEmojiPanel" hidden>
               <div class="chat-emoji-tabs">
                 <button type="button" class="btn small active" data-emoji-tab="recent">最近使用</button>
-                <button type="button" class="btn small" data-emoji-tab="face">小黄脸</button>
                 <button type="button" class="btn small" data-emoji-tab="emoji">Emoji</button>
                 <button type="button" class="btn small" data-emoji-tab="saved">收藏表情</button>
                 <button type="button" class="btn small" data-emoji-tab="media">素材库</button>

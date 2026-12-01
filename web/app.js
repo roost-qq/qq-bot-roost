@@ -11078,7 +11078,24 @@ const chat = {
   newCount: 0,      // 不在底部时实时累计的新消息条数（pill 文案用）
   painting: false,  // 重绘中：scroll 监听此时不要调整虚拟窗口，否则会自激抖动
   loadingHistory: false, // 翻页请求在途：滚到顶时 scroll 会连发，必须防重入
-  emojiPreview: new Map(),  // qqbot-media url → 本地 blob 预览地址（输入框缩略图用）
+  /**
+   * 输入框里「还没发出去」的图片字节：`local:<id>` → File。
+   *
+   * 插入图片时**不再立刻上传素材库**（那会把没发出去的图也堆进官方 100 张配额，
+   * 发完也不会自己消失）。字节先留在这里，发送时按内容形态决定：
+   *   · 单图 + 纯文本  → 直传富媒体（`msg_type=7`），一张素材都不占；
+   *   · 多图 / 图在文字中间 → 才上传素材库换 `qqbot-media://` 引用，发完即删。
+   */
+  imgFiles: new Map(),
+  imgUrls: new Set(),       // 为预览建的 objectURL，清空输入框时统一释放
+  /**
+   * 已展开的合并转发卡片：`<消息 key>:<第几个转发>`。
+   *
+   * 重绘是整体换 `innerHTML`，`<details open>` 的状态活不过一次重绘——
+   * 新消息一来（SSE 触发重绘）刚展开的转发就自己收回去，用户得反复点。
+   * 这里记一份，重绘时按 key 补回 `open`。
+   */
+  forwardOpen: new Set(),
   renderStart: 0,  // 本次渲染的窗口起点（只读）
   avgH: 0,         // 气泡平均高度（估算 spacer 用）
 };
@@ -11100,34 +11117,14 @@ function chatPaintInputHl() {}
 
 /* ---------------- 富文本输入框（contenteditable） ---------------- */
 
-/** 把编辑器内容序列化回 Markdown：文本照抄，图片/at 还原成语法 */
+/**
+ * 把编辑器内容序列化回 Markdown：文本照抄，图片/at 还原成语法。
+ *
+ * 真正的实现在 `chatRichNodes()` + `chatNodesToMarkdown()`（发送判定也要用同一份
+ * 节点流，两套 walk 迟早分叉）。这里只是「纯序列化」的便捷入口。
+ */
 function chatRichGetMarkdown() {
-  const root = $('#chatMd');
-  if (!root) return '';
-  let out = '';
-  const walk = (node) => {
-    if (node.nodeType === 3) { out += node.textContent; return; }
-    if (node.nodeType !== 1) return;
-    const el = node;
-    if (el.tagName === 'IMG') {
-      const w = el.dataset.w || '';
-      const h = el.dataset.h || '';
-      const suf = w && h ? ` #${w}px #${h}px` : (w ? ` #${w}px` : '');
-      out += `![${suf.trim()}](${el.dataset.media || ''})`;
-      return;
-    }
-    if (el.classList.contains('chat-at-inline')) { out += `@${el.dataset.name || el.textContent.replace(/^@/, '')}`; return; }
-    if (el.tagName === 'BR') { out += '\n'; return; }
-    /** 回车在 contenteditable 里会产生 div/p，前后补换行 */
-    if (el.tagName === 'DIV' || el.tagName === 'P') {
-      if (out && !out.endsWith('\n')) out += '\n';
-      el.childNodes.forEach(walk);
-      return;
-    }
-    el.childNodes.forEach(walk);
-  };
-  root.childNodes.forEach(walk);
-  return out;
+  return chatNodesToMarkdown(chatRichNodes());
 }
 
 /** 纯文本（不含图片语法），用来判断要不要走 markdown */
@@ -11152,9 +11149,24 @@ function chatRichGetText() {
   return out;
 }
 
-function chatRichClear() {
+function chatRichClear({ dispose = false, keep = [] } = {}) {
   const root = $('#chatMd');
   if (root) root.innerHTML = '';
+  if (!dispose) return;
+  /**
+   * 发成功之后才释放：失败要把快照原样放回输入框，
+   * 提前 revoke 会让还原出来的 `<img>` 全变成破图。
+   *
+   * `keep` 是「刚发出去、账本可能还没存上」的那几张：它们的 objectURL
+   * 要留给 `chatPatchLocalMedia()` 当兜底预览用，现在不能释放。
+   */
+  const hold = new Set(Array.isArray(keep) ? keep : []);
+  for (const u of [...chat.imgUrls]) {
+    if (hold.has(u)) continue;
+    try { URL.revokeObjectURL(u); } catch { /* 已释放 */ }
+    chat.imgUrls.delete(u);
+  }
+  chat.imgFiles.clear();
 }
 
 /** 在光标处插入节点；编辑器为空或没焦点时追加到末尾 */
@@ -11179,15 +11191,47 @@ function chatRichInsert(node) {
   sel.addRange(after);
 }
 
-/** 插入一张图片（原子节点，退格整张删） */
-function chatRichInsertImage(mediaUrl, previewSrc) {
+/**
+ * 插入一张图片（原子节点，退格整张删）。
+ *
+ * `src` 是**发送时真正要用的地址**，只有两种形态：
+ *   · `qqbot-media://…` —— 素材库里已经有的图，发 markdown 时原样引用，不用再传；
+ *   · `local:<id>`      —— 刚粘贴 / 刚选的本地图，字节还在 `chat.imgFiles` 里，
+ *                          发送时才决定「直传富媒体」还是「上传素材库换引用」。
+ *
+ * 以前是「插入即上传素材库」，后果是：随手插一张又删掉、或者只发一条图文，
+ * 素材库里都会多一张永远不清理的图，攒满官方 100 张配额后所有上传都失败。
+ *
+ * @returns {HTMLImageElement|null}
+ */
+function chatRichInsertImage(src, previewSrc) {
+  const root = $('#chatMd');
+  if (!root) return null;
   const img = document.createElement('img');
   img.className = 'chat-input-emoji';
   img.src = previewSrc || '';
-  img.dataset.media = mediaUrl;
+  img.dataset.src = String(src || '');
   img.setAttribute('contenteditable', 'false');
   img.alt = '表情';
   chatRichInsert(img);
+  return img;
+}
+
+/**
+ * 把本地 File 挂进输入框：字节留在内存，预览用 objectURL。
+ *
+ * 不走上传——上传是发送时的事，见 `chatPlanSend()`。
+ */
+function chatRichInsertLocalFile(file) {
+  if (!file) return null;
+  const id = `i${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  chat.imgFiles.set(id, file);
+  let preview = '';
+  try {
+    preview = URL.createObjectURL(file);
+    chat.imgUrls.add(preview);
+  } catch { /* 拿不到预览地址就只留个空框，不影响发送 */ }
+  return chatRichInsertImage(`local:${id}`, preview);
 }
 
 /**
@@ -11322,6 +11366,31 @@ function chatShortTime(at) {
   return sameDay
     ? d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     : `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * 消息时间：**每条消息下面都显示**（不再靠分组藏起来）。
+ *
+ * 以前「同人 5 分钟内」的连续分组会把时间 `display:none` 掉，只有 hover
+ * 才冒出来——一个人连发几条时，后面几条完全看不出是什么时候发的。
+ *
+ * 格式按「离现在多远」收敛，避免每行都挂一长串日期：
+ *   · 当天        → `23:31:05`
+ *   · 今年其它天   → `12-01 23:31:05`
+ *   · 往年        → `2025-12-01 23:31:05`
+ * 精确到秒是故意的：同一分钟连发几条时，只有秒能分出先后。
+ */
+function chatMsgTimeText(at) {
+  const t = Number(at) || 0;
+  if (!t) return '';
+  const d = new Date(t);
+  const p = (n) => String(n).padStart(2, '0');
+  const hms = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  const md = `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return hms;
+  if (d.getFullYear() === now.getFullYear()) return `${md} ${hms}`;
+  return `${d.getFullYear()}-${md} ${hms}`;
 }
 
 function chatSessionKey(s) {
@@ -11491,6 +11560,8 @@ async function chatOpenSession(s, { keepScroll = false } = {}) {
   chat.avgH = 0;
   chat.hasMore = false;
   chat.quote = null;
+  /** 转发卡片的展开状态是上一个会话的，切走就清空（key 里带消息 key，不清也不会串） */
+  chat.forwardOpen.clear();
   /** 分界线状态属于上一个会话，切走就清空 */
   chat.newSince = 0;
   chat.newCount = 0;
@@ -11599,8 +11670,24 @@ function chatDedupe(list) {
   return out.sort((a, b) => (Number(a?.at) || 0) - (Number(b?.at) || 0));
 }
 
+/**
+ * 合并转发的标题：`[群聊的聊天记录]`、`[张三的聊天记录]`、
+ * `[光夜和九尾狐仙 许樱月的聊天记录]` 都是同一类东西。
+ *
+ * **不能只认「群聊的聊天记录」**：单聊转发过来的标题是「某人 / 某几个人的
+ * 聊天记录」，以前那种只匹配群聊的写法会让整条转发退化成一坨纯文本
+ * （`=== 消息 1 ===` 直接露在气泡里）。锚在正文开头，避免把普通聊天里
+ * 提到「[聊天记录]」的消息也当成转发卡片。
+ */
+const FORWARD_TITLE_RE = /^\s*\[\s*([^[\]]{0,40}?聊天记录)\s*\]/;
+
+/** 这条消息是不是合并转发（靠标题判，和有没有子消息无关） */
+function chatIsForwardText(s) {
+  return FORWARD_TITLE_RE.test(String(s || ''));
+}
+
 /** 合并转发：默认折叠成卡片，点开显示子消息；支持嵌套转发和图片 */
-function chatForwardHtml(el, rawText = '') {
+function chatForwardHtml(el, rawText = '', openKey = '') {
   const children = Array.isArray(el?.children) ? el.children
     : Array.isArray(el?.elements) ? el.elements : [];
   let items = children;
@@ -11626,6 +11713,14 @@ function chatForwardHtml(el, rawText = '') {
       text = text.replace(/^\[消息内容\]\s*/, '').trim();
       return { type: 'text', content: text.slice(0, 2000), author: who ? { name: who } : null, attachments: atts };
     });
+    /**
+     * **一条消息都没有分隔符**（有的客户端单条转发不带 `=== 消息 1 ===`）。
+     * 这时不能摆一个「无可读内容」——把标题剥掉，剩下的整段当唯一一条。
+     */
+    if (!items.length) {
+      const bodyText = String(rawText).replace(FORWARD_TITLE_RE, '').replace(/^\s*\[消息内容\]\s*/, '').trim();
+      if (bodyText) items = [{ type: 'text', content: bodyText.slice(0, 4000), author: null, attachments: [] }];
+    }
   }
   /**
    * 方案1：官方上报的合并转发常把同一条消息报两遍（正文+图片文件名完全相同，
@@ -11642,18 +11737,21 @@ function chatForwardHtml(el, rawText = '') {
     seenFwd.add(key);
     return true;
   });
-  const title = '群聊的聊天记录';
+  /** 标题按原文取（单聊转发是「某人的聊天记录」），结构化报文没有就用通用名 */
+  const title = String(el?.title || '').trim()
+    || (String(rawText || '').match(FORWARD_TITLE_RE)?.[1] || '群聊的聊天记录');
   const summary = items.length
     ? String(items[0]?.content ?? items[0]?.author?.name ?? '').slice(0, 40)
     : String(el?.content ?? '').slice(0, 40);
   /** 每个子消息渲染成一行，图片直接显示 */
-  const body = items.map((c) => {
+  const body = items.map((c, i) => {
     const who = c?.author?.card || c?.author?.name || c?.author?.nickname || '';
     const text = String(c?.content ?? '');
     const imgs = (Array.isArray(c?.attachments) ? c.attachments : [])
       .filter((a) => String(a?.type || a?.contentType || '').startsWith('image') && a?.url)
       .slice(0, 4);
-    const nested = c?.type === 'chatRecord' ? chatForwardHtml(c) : '';
+    /** 嵌套转发：展开状态跟外层共用 key 前缀，序号在子层内各自从 0 起 */
+    const nested = c?.type === 'chatRecord' ? chatForwardHtml(c, '', openKey ? `${openKey}.${i}` : '') : '';
     return `<div class="chat-forward-item">
       ${who ? `<div class="chat-forward-who">${escapeHtml(who)}</div>` : ''}
       ${text ? `<div class="chat-forward-text">${escapeHtml(text)}</div>` : ''}
@@ -11661,7 +11759,7 @@ function chatForwardHtml(el, rawText = '') {
       ${nested}
     </div>`;
   }).join('');
-  return `<details class="chat-forward">
+  return `<details class="chat-forward"${openKey ? ` data-fwd="${escapeHtml(openKey)}"` : ''}${openKey && chat.forwardOpen.has(openKey) ? ' open' : ''}>
     <summary><span class="chat-forward-title">${escapeHtml(title)}</span>
       <span class="chat-forward-sum">${escapeHtml(summary || '查看转发内容')}</span>
       <span class="chat-forward-count">${items.length} 条消息</span>
@@ -11718,6 +11816,41 @@ function chatArkHtml(ark) {
   return `<div class="chat-ark-card"><div class="chat-ark-title">Ark 卡片 · 模板 ${tpl}</div>${rows || '<div class="empty">（无内容）</div>'}</div>`;
 }
 
+/**
+ * 图文卡片（`msg_type=8`）在气泡里的样子。
+ *
+ * 入站是 `elements[].card`，出站乐观气泡是 `m.tuwenCard`（**不是 `m.card`**——
+ * 那个字段是账本里的群名片，拿来判断会把每条消息都画成一张空卡片）。
+ */
+function chatCardHtml(card) {
+  /** 账本里 `card` 可能是群名片字符串，类型不对就当没有 */
+  if (!card || typeof card !== 'object') return '';
+  const c = card?.content && typeof card.content === 'object' ? card.content : card;
+  if (!c || typeof c !== 'object') return '';
+  const title = String(c.title || '').trim();
+  const desc = String(c.description || '').trim();
+  const pic = String(c.pic_url || c.picUrl || '').trim();
+  const url = String(c.url || '').trim();
+  /** 只放行 http(s)：挡 `javascript:` / `data:` 这类点击型 XSS */
+  const safeUrl = (u) => {
+    try {
+      const x = new URL(u);
+      return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : '';
+    } catch { return ''; }
+  };
+  const picSafe = safeUrl(pic);
+  const urlSafe = safeUrl(url);
+  const thumb = picSafe
+    ? `<img class="chat-card-pic" src="${escapeHtml(picSafe)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+    : '';
+  const body = [
+    title ? `<div class="chat-card-t">${escapeHtml(title)}</div>` : '',
+    desc ? `<div class="chat-card-d">${escapeHtml(desc)}</div>` : '',
+    urlSafe ? `<a class="chat-card-u" href="${escapeHtml(urlSafe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(urlSafe)}</a>` : '',
+  ].join('');
+  return `<div class="chat-ark-card chat-card"><div class="chat-ark-title">图文卡片</div><div class="chat-card-row">${thumb}<div class="chat-card-body">${body || '<div class="empty">（无内容）</div>'}</div></div></div>`;
+}
+
 function chatBubbleHtml(m) {
   const self = m?.self === true;
   /**
@@ -11736,11 +11869,28 @@ function chatBubbleHtml(m) {
   /** 撤回：压暗 + 删除线 + 标记（对齐锅巴），状态随账本持久化 */
   if (recalled) parts.push('<div class="chat-recalled-mark">已撤回</div>');
 
+  /**
+   * 乐观气泡（刚发出、历史还没拉回来）：卡片内容由 `chatSend` 直接塞在
+   * `m.tuwenCard` 上。拉回历史后这个字段不存在，改走 `elements`。
+   *
+   * **不能用 `m.card`**：那是账本的群名片字段（`authorCard`），
+   * 拿它判断会把每条带群名片的消息都渲染成一张空卡片。
+   */
+  if (m?.tuwenCard) parts.push(chatCardHtml(m.tuwenCard));
+  if (m?.ark) parts.push(chatArkHtml(m.ark));
+
   const text = String(m?.content || '');
   const raw = String(m?.contentRaw || '');
   const els0 = Array.isArray(m?.elements) ? m.elements : [];
   const hasStructuredForward = els0.some((e) => e?.type === 'chatRecord');
-  const forwardText = hasStructuredForward ? '' : (/群聊的聊天记录/.test(raw) ? raw : (/群聊的聊天记录/.test(text) ? text : ''));
+  /**
+   * 没有结构化 elements 的转发只能靠标题认：`[群聊的聊天记录]` /
+   * `[张三的聊天记录]` / `[A和B的聊天记录]` 都算。只认「群聊」会让单聊转发
+   * 整条退化成一坨纯文本（`=== 消息 1 ===` 直接露在气泡里）。
+   */
+  const forwardText = hasStructuredForward
+    ? ''
+    : (chatIsForwardText(raw) ? raw : (chatIsForwardText(text) ? text : ''));
   /**
    * 账本把图片/表情也转成了占位文字（`[图片]`、`【表情: 惊讶】`），
    * 前端又渲染了 media 图片 → 同一张图显示两遍。剥掉占位符，剩下的正文才显示。
@@ -11878,12 +12028,20 @@ function chatBubbleHtml(m) {
   }
 
   let hasForward = false;
+  /**
+   * 转发卡片的展开状态要跨重绘保留：key = `消息 key:第几个转发`。
+   * 一条消息里可能有多个转发（正文夹着好几个 chatRecord），所以带序号。
+   */
+  const fwdKey = chatMsgKey(m);
+  let fwdIdx = 0;
   for (const e of els0) {
-    if (e?.type === 'chatRecord') { hasForward = true; parts.push(chatForwardHtml(e)); }
+    if (e?.type === 'chatRecord') { hasForward = true; parts.push(chatForwardHtml(e, '', `${fwdKey}:${fwdIdx++}`)); }
     /** Ark 卡片：elements 里带 ark 字段 */
     if (e?.ark) parts.push(chatArkHtml(e.ark));
+    /** 图文卡片（msg_type=8）：elements 里带 card 字段 */
+    if (e?.card) parts.push(chatCardHtml(e.card));
   }
-  if (forwardText) parts.push(chatForwardHtml(null, forwardText));
+  if (forwardText) parts.push(chatForwardHtml(null, forwardText, `${fwdKey}:${fwdIdx++}`));
   if (!parts.length) parts.push('<span class="chat-text">（无文字内容）</span>');
 
   const initial = escapeHtml(String(name).slice(0, 1));
@@ -11922,7 +12080,7 @@ function chatBubbleHtml(m) {
         nick && nick !== name ? `<span class="chat-sender-nick">${escapeHtml(nick)}</span>` : ''
       }</div>
       <div class="chat-bubble${m?.pending ? ' is-pending' : ''}${m?.failed ? ' is-failed' : ''}" data-msg="${escapeHtml(chatMsgKey(m))}">${parts.join('')}</div>
-      <div class="chat-msg-time">${m?.at ? new Date(Number(m.at)).toLocaleString('zh-CN') : ''}${
+      <div class="chat-msg-time">${chatMsgTimeText(m?.at)}${
         m?.pending ? ' · <span class="chat-send-state">发送中…</span>' : ''
       }${m?.failed ? ` · <span class="chat-send-state is-err">发送失败 <button type="button" class="btn small" data-retry="${escapeHtml(String(m.clientId || ''))}">重试</button></span>` : ''
       }</div>
@@ -12549,45 +12707,218 @@ async function chatShowPerson(userId) {
 /**
  * Ark 模板：和锅巴同一套（官方模板占位符），空字段不发——
  * 官方对空 value 会直接报参数错误。模板 23 的 #LIST# 是 obj_kv 数组。
+ *
+ * 第 4 项 `'image'` 标记**图片类字段**。官方文档里 `#IMG#`（模板 24）的类型是
+ * `string`，描述是「图片链接」——QQ 客户端会拿这个字符串自己去拉图，所以只能填
+ * **公网可访问的 URL**。`qqbot-media://` 是服务端内部协议，客户端不认。
+ *
+ * ## 模板 37（大图卡片）为什么下线了
+ *
+ * 官方文档里它长这样：`app: com.tencent.imagetextbot`，`#METACOVER#` 是
+ * 「大图，尺寸 975×540」。字段名我们都对得上、接口也返回成功，但**发出去
+ * 对方客户端根本收不到**（自己这边看着像发出去了，对端什么都没有）。
+ * 同一个机器人的 23 / 24 都正常，所以不是鉴权或报文格式的问题，
+ * 最可能是这个 `app` 的渲染支持/准入还没铺开。
+ *
+ * 留在这里当记录：哪天官方修好了，把定义和 `#chatArkTpl` 的 option 一起加回来
+ * 就行，图片字段的选图/粘贴链路（`chat.arkPick`）是通用的，不用改。
  */
 const ARK_TEMPLATES = {
   23: { name: '列表卡片', fields: [['#DESC#', '描述', '描述文本'], ['#PROMPT#', '提示', '提示文本']], list: true },
   24: { name: '图文卡片', fields: [
     ['#DESC#', '描述', '描述文本'], ['#PROMPT#', '提示', '提示文本'],
     ['#TITLE#', '标题', '标题'], ['#METADESC#', '详情', '详情描述'],
-    ['#IMG#', '图片', 'https://图片链接'], ['#LINK#', '链接', 'https://跳转链接'],
+    ['#IMG#', '图片', 'https://图片链接（缩略图位，建议方形）', 'image'], ['#LINK#', '链接', 'https://跳转链接'],
     ['#SUBTITLE#', '来源', '来源 / 子标题'],
   ] },
-  37: { name: '大图卡片', fields: [
-    ['#PROMPT#', '提示', '提示文本'], ['#METATITLE#', '标题', '标题'],
-    ['#METASUBTITLE#', '子标题', '子标题'],
-    ['#METACOVER#', '封面图', 'https://图片链接（975x540）'],
-    ['#METAURL#', '链接（可选）', 'https://跳转链接（需报备域名）'],
+  /**
+   * 图文卡片（`msg_type=8`）——**不是 Ark 模板**，但和它们放同一个下拉里。
+   *
+   * 用户要发的都是「一张卡片」，分两个入口反而要记哪个在哪；而且它和 Ark
+   * 是互斥的（`msg_type` 单值），同一个下拉天然保证不会同时发两种。
+   *
+   * 好处是**不需要 Ark 权限**（Ark 要「向平台运营申请」），群聊/单聊都支持。
+   * 字段是官方那四个：`{title, description, url, pic_url}`。
+   */
+  tuwen: { name: '图文卡片', kind: 'card', fields: [
+    ['title', '标题', '标题'],
+    ['description', '描述', '描述文本'],
+    ['url', '链接', 'https://跳转链接'],
+    ['pic_url', '图片', 'https://图片链接', 'image'],
   ] },
 };
 chat.arkValues = {};
 chat.mediaFiles = [];
+/** 正在给哪个 Ark 字段选图（空 = 普通插正文模式）；表情面板据此分流 */
+chat.arkPick = '';
+/** 为 Ark 字段上传过的素材 id：发完就删，别占官方那 100 张配额 */
+chat.arkUploaded = [];
 
-/** 切 Ark 模板时重绘字段（沿用已填的值） */
+/** 切模板时重绘字段（沿用已填的值） */
 function chatRenderArkFields() {
-  const tpl = ARK_TEMPLATES[Number($('#chatArkTpl')?.value) || 23] || ARK_TEMPLATES[23];
+  /** 下拉的值可能是数字模板 id，也可能是 `tuwen`（图文卡片），统一按字符串取 */
+  const raw = String($('#chatArkTpl')?.value || '23');
+  const tpl = ARK_TEMPLATES[raw] || ARK_TEMPLATES[23];
   const box = $('#chatArkFields');
   if (!box) return;
-  box.innerHTML = tpl.fields.map(([key, label, ph]) =>
-    `<div class="chat-ark-field"><span class="chat-ark-key" title="${key}">${key}</span><input data-ark-key="${key}" placeholder="${escapeHtml(ph)}" value="${escapeHtml(chat.arkValues[key] || '')}"></div>`
-  ).join('') + (tpl.list
+  box.innerHTML = tpl.fields.map(([key, label, ph, kind]) => {
+    const val = chat.arkValues[key] || '';
+    /**
+     * 图片字段：输入框 + 「选图」+ 缩略图。
+     *
+     * 仍然允许直接手填 URL（自己的图床 / 公网图），选图只是省掉「先上传到
+     * 图床再复制链接」这一步：点选图 → 从收藏表情/素材库里挑，或者直接
+     * Ctrl+V 粘贴，面板会传上素材库换一个公网地址回来。
+     */
+    if (kind === 'image') {
+      return `<div class="chat-ark-field is-img" data-ark-row="${key}">
+        <span class="chat-ark-key" title="${key}">${key}</span>
+        <input data-ark-key="${key}" data-ark-image="1" placeholder="${escapeHtml(ph)}" value="${escapeHtml(val)}">
+        <button type="button" class="btn small" data-ark-pick="${key}" title="从收藏表情 / 素材库选，或先点一下再 Ctrl+V 粘贴">选图</button>
+        <img class="chat-ark-thumb" ${val ? `src="${escapeHtml(val)}"` : 'hidden'} alt="" loading="lazy">
+      </div>`;
+    }
+    return `<div class="chat-ark-field"><span class="chat-ark-key" title="${key}">${key}</span><input data-ark-key="${key}" placeholder="${escapeHtml(ph)}" value="${escapeHtml(val)}"></div>`;
+  }).join('') + (tpl.list
     ? `<div class="chat-ark-field is-block"><span class="chat-ark-key">#LIST#</span><textarea id="chatArkList" rows="2" placeholder="一行一条：描述|链接（链接可省），例如：官网|https://example.com">${escapeHtml(chat.arkValues['#LIST#'] || '')}</textarea></div>`
     : '');
-  box.querySelectorAll('[data-ark-key]').forEach((el) => el.addEventListener('input', () => {
-    chat.arkValues[el.dataset.arkKey] = el.value;
+  const paintThumb = (el) => {
+    const row = el.closest('.chat-ark-field');
+    const thumb = row?.querySelector('.chat-ark-thumb');
+    if (!thumb) return;
+    const v = String(el.value || '').trim();
+    if (v) { thumb.src = v; thumb.hidden = false; } else { thumb.removeAttribute('src'); thumb.hidden = true; }
+  };
+  box.querySelectorAll('[data-ark-key]').forEach((el) => {
+    el.addEventListener('input', () => {
+      chat.arkValues[el.dataset.arkKey] = el.value;
+      paintThumb(el);
+    });
+    /** 粘贴图片：官方要公网地址，本地剪贴板里的图得先传上去换一个 */
+    if (el.dataset.arkImage) {
+      el.addEventListener('paste', (e) => {
+        const item = [...(e.clipboardData?.items || [])].find((i) => String(i.type || '').startsWith('image/'));
+        if (!item) return;
+        const file = item.getAsFile();
+        if (!file) return;
+        e.preventDefault();
+        chatArkUploadFile(el.dataset.arkKey, file);
+      });
+    }
+  });
+  box.querySelectorAll('[data-ark-pick]').forEach((el) => el.addEventListener('click', () => {
+    chat.arkPick = el.dataset.arkPick;
+    const panel = $('#chatEmojiPanel');
+    if (!panel) return;
+    /** 默认落到「收藏表情」：右键消息图就能收藏，是最好找的入口 */
+    chat.emojiTab = 'saved';
+    $$('.chat-emoji-tabs [data-emoji-tab]').forEach((b) => b.classList.toggle('active', b.dataset.emojiTab === 'saved'));
+    chatPaintEmoji();
+    panel.hidden = false;
   }));
   $('#chatArkList')?.addEventListener('input', (e) => { chat.arkValues['#LIST#'] = e.target.value; });
 }
 
-/** 构造 Ark payload：只发非空字段，模板 23 的 #LIST# 用官方 obj_kv 结构 */
+/**
+ * 把一张本地/面板里的图传成**公网可访问**的地址，回填到 Ark 字段。
+ *
+ * 为什么必须转一道：官方把 `#IMG#` 定义成「图片链接」字符串，QQ 客户端
+ * 拿到后自己去拉。收藏表情存在本地账本（`/api/ledger/emoji/…`）、剪贴板图
+ * 根本没地址，两者客户端都访问不到。
+ *
+ * 走素材库上传换 `previewUrl`（QQ CDN 的预签名 https 地址）。它是**短时效**的，
+ * 卡片发出去后客户端会立刻拉走并缓存，够用；要长期有效还是得填自己的图床。
+ */
+async function chatArkFillImage(key, url, name = '') {
+  try {
+    const blob = await chatNodeBlob({ preview: url, src: url });
+    const data = await blobToBase64(blob);
+    const r = await api('/api/media-images/upload', {
+      method: 'POST',
+      body: JSON.stringify({ name: name || 'ark.png', data }),
+    });
+    const img = r?.image || {};
+    if (!img.previewUrl) throw new Error('上传成功但没拿到可访问地址');
+    chat.arkValues[key] = String(img.previewUrl);
+    if (img.imageId) chat.arkUploaded.push(String(img.imageId));
+    chatRenderArkFields();
+    if (!chatArkSizeWarn(key, img)) toast('已填入图片地址（QQ 素材库临时链接，约 7 天有效）', 'ok');
+  } catch (e) {
+    toast(`选图失败：${errText(e)}`, 'error');
+  }
+}
+
+/**
+ * 图片尺寸提示。
+ *
+ * 官方没规定模板 24 的 `#IMG#` 尺寸，但那个位置在客户端里是**缩略图**
+ * （模板 app 名就叫 `smallpic`），太扁的图会被裁成一个小方块。
+ *
+ * @returns {boolean} 是否已经用尺寸警告顶掉了「成功」提示
+ */
+function chatArkSizeWarn(key, img) {
+  const w = Number(img?.width) || 0;
+  const h = Number(img?.height) || 0;
+  if (!w || !h) return false;
+  if (key === '#IMG#') {
+    /** 缩略图位是方的：比例差太多时客户端裁切，图上的人和字会被切掉 */
+    if (Math.abs(w / h - 1) <= 0.35) return false;
+    toast(`已填入，但这张是 ${w}×${h}；缩略图位是方的，太扁会被裁切`, 'error');
+    return true;
+  }
+  return false;
+}
+
+/** 粘贴进来的 File 直接上传回填（不走 URL） */
+async function chatArkUploadFile(key, file) {
+  try {
+    const data = await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+      fr.onerror = () => reject(new Error('读取剪贴板图片失败'));
+      fr.readAsDataURL(file);
+    });
+    if (!data) throw new Error('剪贴板里没有可用的图片');
+    const r = await api('/api/media-images/upload', {
+      method: 'POST',
+      body: JSON.stringify({ name: file.name || 'paste.png', data }),
+    });
+    const img = r?.image || {};
+    if (!img.previewUrl) throw new Error('上传成功但没拿到可访问地址');
+    chat.arkValues[key] = String(img.previewUrl);
+    if (img.imageId) chat.arkUploaded.push(String(img.imageId));
+    chatRenderArkFields();
+    if (!chatArkSizeWarn(key, img)) toast('已粘贴并填入图片地址', 'ok');
+  } catch (e) {
+    toast(`粘贴失败：${errText(e)}`, 'error');
+  }
+}
+
+/** 构造卡片 payload：Ark 模板只发非空字段（模板 23 的 #LIST# 用官方 obj_kv），图文卡片给扁平四字段 */
 function chatBuildArk() {
-  const tplId = Number($('#chatArkTpl')?.value || 23);
-  const tpl = ARK_TEMPLATES[tplId] || ARK_TEMPLATES[23];
+  /**
+   * `template_id` 必须和**实际用的字段表**一致。
+   *
+   * 以前是 `tplId` 直接取下拉的值、`tpl` 另做 fallback：浏览器缓存了旧 HTML
+   * （下拉里还有已下线的 37）时会发出 `template_id: 37` 配模板 23 的字段，
+   * 官方按 37 解析一堆对不上的 kv，卡片直接不出来。
+   */
+  const raw = String($('#chatArkTpl')?.value || '23');
+  const key = ARK_TEMPLATES[raw] ? raw : '23';
+  const tpl = ARK_TEMPLATES[key];
+
+  /**
+   * 图文卡片（msg_type=8）：官方要的是
+   * `{type:'tuwen', content:{title, description, url, pic_url}}`。
+   * 这里给扁平四字段，`buildSendPayload()` 会包成嵌套结构（两种写法都认）。
+   */
+  if (tpl.kind === 'card') {
+    const content = {};
+    for (const [k] of tpl.fields) content[k] = String(chat.arkValues[k] || '').trim();
+    return { card: { type: 'tuwen', content } };
+  }
+
+  const tplId = Number(key);
   const kv = [];
   for (const [key] of tpl.fields) {
     const v = String(chat.arkValues[key] || '').trim();
@@ -12696,10 +13027,249 @@ async function chatSendOneMedia(file) {
   } catch (e) { toast(`发送失败：${errText(e)}`, 'error'); return false; }
 }
 
+/* ---------------- 发送：按内容形态自动选出口 ---------------- */
+
+/**
+ * 编辑器 → 有序节点流。
+ *
+ * 和框架 `ts-src/reply-auto.ts` 的 `parseReplyNodes()` 是同一套口径：
+ * 图片是**节点**而不是正文里的语法，所以「图在开头 / 中间 / 末尾」这种位置
+ * 关系能判出来——这正是选出口的唯一依据。
+ *
+ * @returns {Array<{type:'text',value:string}|{type:'image',src:string,preview:string,file:File|null,w:string,h:string}>}
+ */
+function chatRichNodes() {
+  const root = $('#chatMd');
+  if (!root) return [];
+  const nodes = [];
+  let out = '';
+  const flush = () => { if (out) { nodes.push({ type: 'text', value: out }); out = ''; } };
+  const walk = (node) => {
+    if (node.nodeType === 3) { out += node.textContent; return; }
+    if (node.nodeType !== 1) return;
+    const el = node;
+    if (el.tagName === 'IMG') {
+      flush();
+      const src = String(el.dataset.src || el.dataset.media || '');
+      const id = src.startsWith('local:') ? src.slice('local:'.length) : '';
+      nodes.push({
+        type: 'image',
+        src,
+        preview: String(el.getAttribute('src') || ''),
+        file: id ? (chat.imgFiles.get(id) || null) : null,
+        w: String(el.dataset.w || ''),
+        h: String(el.dataset.h || ''),
+      });
+      return;
+    }
+    if (el.classList.contains('chat-at-inline')) { out += `@${el.dataset.name || el.textContent.replace(/^@/, '')}`; return; }
+    if (el.tagName === 'BR') { out += '\n'; return; }
+    if (el.tagName === 'DIV' || el.tagName === 'P') {
+      if (out && !out.endsWith('\n')) out += '\n';
+      el.childNodes.forEach(walk);
+      return;
+    }
+    el.childNodes.forEach(walk);
+  };
+  root.childNodes.forEach(walk);
+  flush();
+  return nodes;
+}
+
+/**
+ * 这张图能不能读到字节。
+ *
+ * 本地 File 一定有；`qqbot-media://` 是个**伪协议**，浏览器 fetch 不了，
+ * 只能靠节点上那个同源代理的预览地址（`/api/media-images/<id>/file`）。
+ * 两个都没有 → 只能走 markdown（引用本来就有效），不能走富媒体。
+ */
+function chatNodeHasBytes(n) {
+  if (n?.file) return true;
+  return /^(https?:)?\//i.test(String(n?.preview || ''));
+}
+
+/** 节点流 → markdown 正文；图片地址按 `repl` 替换，没替换的原样用 */
+function chatNodesToMarkdown(nodes, repl = new Map()) {
+  return (Array.isArray(nodes) ? nodes : []).map((n) => {
+    if (n.type === 'text') return n.value;
+    const url = repl.get(n.src) || n.src;
+    const suf = n.w && n.h ? `#${n.w}px #${n.h}px` : (n.w ? `#${n.w}px` : '');
+    return `![${suf}](${url})`;
+  }).join('');
+}
+
+/**
+ * 判定这条内容该走哪个出口。
+ *
+ * 和框架 `msg.replyAuto()` 用的是**同一张判定表**（`reply-auto.ts` 的
+ * `decideReplyMode()`）。面板以前没接上，所以「插了图就一律上传素材库 +
+ * 发 markdown」——一条普通图文也要占掉官方 100 张素材配额里的一格，
+ * 发完还不回收。
+ *
+ *   · 没图 + 没语法          → plain       纯文本（`msg_type=0`）
+ *   · 没图 + 有语法 / 有 @    → markdown
+ *   · 单图 + 纯文本，图在首/尾 → media-text  图直传富媒体 + 正文纯文本，**不碰素材库**
+ *   · 多图 / 图夹在文字中间 / 有语法 / 有 @ / **指定了显示尺寸** → markdown
+ *
+ * 「图在中间」= 它前面和后面都还有文字。这是唯一必须图文混排的排列，
+ * 也是唯一值得花一张素材配额的情况。
+ *
+ * **指定了显示尺寸也必须走 markdown**：`msg_type=7` 的报文只有
+ * `media: { file_info }`，**没有任何尺寸字段**，图多大完全由客户端按原图决定。
+ * 官方唯一能表达「显示成 120px」的语法是 markdown 里的
+ * `![#120px #120px](qqbot-media://…)`。用户既然填了尺寸，就不能悄悄丢掉。
+ */
+function chatPlanSend() {
+  const nodes = chatRichNodes();
+  const images = nodes.filter((n) => n.type === 'image');
+  const text = chatRichGetText();
+  const needMd = chatNeedMarkdown(text);
+  const base = { ok: true, nodes, images, text, needMd };
+
+  if (!images.length) {
+    return needMd
+      ? { ...base, mode: 'markdown', markdown: chatApplyAtTags(chatNodesToMarkdown(nodes)) }
+      : { ...base, mode: 'plain' };
+  }
+
+  const hasText = (list) => list.some((n) => n.type === 'text' && n.value.trim());
+  const inMiddle = nodes.some((n, i) => n.type === 'image' && hasText(nodes.slice(0, i)) && hasText(nodes.slice(i + 1)));
+  const canBytes = images.every(chatNodeHasBytes);
+  /** 有图被指定了宽/高（插入时的「插入大小」或右键菜单设的） */
+  const sized = images.some((n) => n.w || n.h);
+  /** 预览地址拼一份 markdown，给「发送中」那条乐观气泡显示用 */
+  const preview = new Map(images.map((n) => [n.src, n.preview || n.src]));
+
+  if (images.length === 1 && !inMiddle && !needMd && canBytes && !sized) {
+    const withText = Boolean(text.trim());
+    return {
+      ...base,
+      mode: withText ? 'media-text' : 'media',
+      previewMarkdown: chatNodesToMarkdown(nodes, preview),
+    };
+  }
+  return {
+    ...base,
+    mode: 'markdown',
+    markdown: chatApplyAtTags(chatNodesToMarkdown(nodes)),
+    previewMarkdown: chatApplyAtTags(chatNodesToMarkdown(nodes, preview)),
+  };
+}
+
+/** 取一张图的字节：本地 File 直接读，其余按预览地址拉（同源代理，带 cookie 鉴权） */
+async function chatNodeBlob(n) {
+  if (n?.file) return n.file;
+  const url = String(n?.preview || '');
+  if (!/^(https?:)?\//i.test(url)) throw new Error('这张图读不到字节');
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`图片读取失败（${r.status}）`);
+  return await r.blob();
+}
+
+/** Blob → 裸 base64（不带 data: 前缀） */
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+    fr.onerror = () => reject(new Error('读取图片失败'));
+    fr.readAsDataURL(blob);
+  });
+}
+
+/** content-type → 扩展名。官方按扩展名白名单校验，没后缀会被 40035001 拒 */
+function chatExtOfType(ct) {
+  const t = String(ct || '').toLowerCase();
+  if (t.includes('gif')) return '.gif';
+  if (t.includes('webp')) return '.webp';
+  if (t.includes('jpeg') || t.includes('jpg')) return '.jpg';
+  return '.png';
+}
+
+/**
+ * Blob → 扩展名（含点）。
+ *
+ * **先按文件头判，判不出来才信 content-type**：剪贴板里的 JPEG 经常被
+ * 报成 `image/png`，照抄就会撞上官方「扩展名与实际格式不符」（40035001）。
+ * 后端 `withRealImageExt()` 还会再纠正一次，两边都拦着才稳。
+ */
+async function chatExtOfBlob(blob) {
+  try {
+    const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const ext = sniffImageExt(head);
+    if (ext) return `.${ext}`;
+  } catch { /* 读不出头就用 content-type */ }
+  return chatExtOfType(blob?.type);
+}
+
+/**
+ * 发完即删：只删这次自己上传的 image_id。
+ *
+ * 官方素材图床是**机器人级 100 张**的硬配额，攒满之后所有预上传都会失败。
+ * 框架自己的 `replyAuto()` 一直是这个策略（自产自销），面板这条链以前没跟上，
+ * 于是「发一条图文 = 素材库里多一张永远不走的图」。
+ */
+async function chatDropMediaImages(ids) {
+  const list = (Array.isArray(ids) ? ids : []).filter(Boolean);
+  if (!list.length) return;
+  try {
+    await api('/api/media-images/delete', {
+      method: 'POST',
+      body: JSON.stringify({ imageIds: list, confirm: true, bot: CURRENT_BOT || undefined }),
+    });
+  } catch { /* 删不掉只影响配额，不影响这次发送 */ }
+}
+
+/**
+ * 账本没存上图时，用本地预览兜一层。
+ *
+ * 出站图是靠 `/api/send` 把字节塞给账本、由 `saveMedia()` **异步**落盘的
+ * （不 await，免得发一条消息等一次磁盘 IO）。那一步失败——图太大、格式认不出、
+ * 账本没开图片留档——面板回显就是一条没有图的消息，而用户明明刚发出去、
+ * 对方也收到了。浏览器手里还攥着 blob，先顶上。
+ *
+ * 刷新之后这张图会消失（账本里确实没有），但**当下看到的必须是对的**。
+ *
+ * @param {Array<object>} list 这次发的图（`{t:'image', url, w, h}`，url 是 blob）
+ * @param {number} sentAt 发送时刻，用来认领「哪一条是我刚发的」
+ */
+function chatPatchLocalMedia(list, sentAt) {
+  const imgs = (Array.isArray(list) ? list : []).filter((x) => x?.url);
+  if (!imgs.length) return;
+  /** 用不上就把 blob 释放掉，别让每发一次图都多占几 MB */
+  const release = () => {
+    for (const x of imgs) {
+      try { URL.revokeObjectURL(x.url); } catch { /* 已释放 */ }
+      chat.imgUrls.delete(x.url);
+    }
+  };
+  for (let i = chat.msgs.length - 1; i >= 0; i--) {
+    const m = chat.msgs[i];
+    if (!m?.self) continue;
+    /** 时间对不上就不是这次发的那条，别再往前找 */
+    if (Math.abs((Number(m.at) || 0) - sentAt) > 20000) break;
+    /** 账本已经存上了就别动：账本那份刷新之后还在，比 blob 权威 */
+    if ((Array.isArray(m.media) ? m.media : []).length) { release(); return; }
+    m.media = imgs;
+    chatPaintMsgs();
+    return;
+  }
+  release();
+}
+
 async function chatSend() {
   if (!chat.current) return;
   const btn = $('#chatSend');
   if (btn) btn.disabled = true;
+  /** 上传成功但发送失败的素材：失败时**不删**，重试还要用 */
+  let uploaded = [];
+  /** 「发送中」那条气泡用预览地址拼的正文（qqbot-media:// 浏览器加载不了） */
+  let bubbleMarkdown = '';
+  /** 这次发的图的本地预览：账本没存上时用它兜底回显 */
+  let bubbleMedia = [];
+  /** 输入框快照的还原函数：异常（网络断、上传失败）时也要把内容放回去 */
+  let restoreInput = null;
+  /** 乐观气泡：异常时得把它从「发送中」改成失败，否则一直转圈 */
+  let pendingTemp = null;
   try {
     const body = {
       scene: chat.kind,
@@ -12707,7 +13277,20 @@ async function chatSend() {
       requestId: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     };
     if (chat.mode === 'ark') {
-      body.ark = chatBuildArk();
+      /**
+       * 同一个下拉里既有 Ark 模板（`{template_id, kv}`），也有图文卡片
+       * （`msg_type=8` 的 `{type:'tuwen', content}`）——两者互斥，
+       * 由 `chatBuildArk()` 按选中的模板决定给哪个字段。
+       */
+      const built = chatBuildArk();
+      if (built?.card) {
+        /** 官方没标必填，但一张没有标题也没有图的卡片等于空白消息 */
+        const c = built.card.content || {};
+        if (!c.title && !c.pic_url) { toast('图文卡片至少要填标题或图片', 'error'); return; }
+        body.card = built.card;
+      } else {
+        body.ark = built;
+      }
     } else if (chat.mode === 'media') {
       const files = chat.mediaFiles;
       if (!files.length) { toast('先选文件', 'error'); return; }
@@ -12740,21 +13323,73 @@ async function chatSend() {
       return;
     } else {
       /**
-       * 自动判断走纯文本还是 Markdown：有 @ / 图片 / 加粗等语法才发 markdown，
-       * 否则保持 content——用户打个 `**` 不该被当语法解析掉。
+       * 自动选出口：纯文本 / markdown / 富媒体（含图文）。
+       * 判定表见 `chatPlanSend()`，和框架 `msg.replyAuto()` 一致。
        */
-      const richMd = chatRichGetMarkdown();
-      const plain = chatRichGetText();
-      /** 有图片节点 / md 语法 / @ 目标才走 markdown */
-      const hasImg = Boolean($('#chatMd')?.querySelector('img'));
-      if (hasImg || chatNeedMarkdown(plain)) {
-        body.markdown = { content: chatApplyAtTags(richMd) };
-        delete body.content;
+      const plan = chatPlanSend();
+      /** 记下每张图的本地预览，账本万一没存上还能顶一下 */
+      bubbleMedia = plan.images
+        .map((n) => ({ t: 'image', url: String(n.preview || ''), w: Number(n.w) || 0, h: Number(n.h) || 0 }))
+        .filter((x) => x.url);
+      if (plan.mode === 'plain') {
+        if (!plan.text.trim()) { toast('先输入内容', 'error'); return; }
+        body.content = plan.text;
+      } else if (plan.mode === 'markdown') {
+        /**
+         * markdown 是**唯一能图文混排**的出口，代价是本地图必须先换成
+         * `qqbot-media://` 引用（要占一张素材配额，所以发完即删）。
+         */
+        const repl = new Map();
+        const mediaSrc = [];
+        /** 留档字节的总预算：/api/send 的 body 上限 20MB，留一半给别的字段 */
+        let mediaSrcBytes = 0;
+        const keepSrc = (data, ct) => {
+          if (!data || data.length > 4 * 1024 * 1024) return;
+          if (mediaSrc.length >= 6 || mediaSrcBytes + data.length > 10 * 1024 * 1024) return;
+          mediaSrcBytes += data.length;
+          mediaSrc.push({ data, ct });
+        };
+        for (const n of plan.images) {
+          /** 素材库里本来就有的图：引用直接可用，不用再传一遍 */
+          if (/^qqbot-media:\/\//i.test(n.src)) continue;
+          const blob = await chatNodeBlob(n);
+          const data = await blobToBase64(blob);
+          const ct = String(blob.type || '');
+          const r = await api('/api/media-images/upload', {
+            method: 'POST',
+            body: JSON.stringify({ name: `panel-${Date.now()}${await chatExtOfBlob(blob)}`, data }),
+          });
+          const url = String(r?.image?.url || '');
+          if (!url) throw new Error('上传后没拿到 qqbot-media 地址');
+          repl.set(n.src, url);
+          if (r?.image?.imageId) uploaded.push(String(r.image.imageId));
+          keepSrc(data, ct);
+        }
+        /** 已在素材库的图也留一份字节：素材被清掉之后回显才不会变成「未留存」 */
+        for (const n of plan.images) {
+          if (!/^qqbot-media:\/\//i.test(n.src) || !chatNodeHasBytes(n)) continue;
+          if (mediaSrc.length >= 6) break;
+          try {
+            const blob = await chatNodeBlob(n);
+            keepSrc(await blobToBase64(blob), String(blob.type || ''));
+          } catch { /* 拿不到就算了，回显退回「未留存」 */ }
+        }
+        body.markdown = { content: chatApplyAtTags(chatNodesToMarkdown(plan.nodes, repl)) };
+        bubbleMarkdown = plan.previewMarkdown || '';
+        if (mediaSrc.length) body.mediaSrc = mediaSrc;
       } else {
-        body.content = plain;
+        /** media / media-text：图**直传富媒体**，一张素材配额都不占 */
+        const blob = await chatNodeBlob(plan.images[0]);
+        const data = await blobToBase64(blob);
+        body.media = {
+          fileType: 1,
+          fileData: data,
+          fileName: `panel-${Date.now()}${await chatExtOfBlob(blob)}`,
+        };
+        if (plan.mode === 'media-text') body.content = plan.text;
       }
     }
-    if (!body.content && !body.markdown && !body.ark && !body.media) {
+    if (!body.content && !body.markdown && !body.ark && !body.card && !body.media) {
       toast('先输入内容', 'error');
       return;
     }
@@ -12766,7 +13401,18 @@ async function chatSend() {
      */
     const replyId = chat.quote?.msgId || chat.current?.lastMsgId || '';
     if (replyId) body.msgId = replyId;
-    if (chat.quote?.msgId) body.messageReference = { message_id: chat.quote.msgId };
+    if (chat.quote?.msgId) {
+      body.messageReference = { message_id: chat.quote.msgId };
+      /**
+       * 账本要的引用信息（`msgIdx` + 正文）。
+       *
+       * 官方报文里只有 `message_id`，解不出被引用那条的序号和内容，
+       * 出站记账不写这两列的话，**自己发的引用回复在聊天记录里就没有引用条**
+       * （别人发的是入站，从官方报文里能解出来，所以显示正常）。
+       * 服务端会先拿 `msgId` 反查账本，查不到才用这里的正文兜底。
+       */
+      body.quote = { msgId: chat.quote.msgId, content: String(chat.quote.text || '').slice(0, 200) };
+    }
     /**
      * 乐观发送：先插一条 pending 临时消息，用户立刻看到「发送中」，
      * 成功后被重拉的历史替换，失败则标红并可点重试。
@@ -12774,25 +13420,69 @@ async function chatSend() {
     const clientId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const temp = {
       clientId, pending: true, self: true, at: Date.now(),
-      content: body.markdown?.content || body.content || '',
+      /**
+       * 气泡用**预览地址**拼的正文：`qqbot-media://` 是伪协议，浏览器加载不了，
+       * 拿它渲染会先闪一块「图片未留存」，正是用户报的那个现象。
+       */
+      content: body.markdown ? (bubbleMarkdown || body.markdown.content) : (body.content || ''),
       media: body.media ? [{ type: String(body.media.fileType || ''), filename: body.media.fileName }] : [],
       ark: body.ark || null,
+      /**
+       * 图文卡片（msg_type=8）：气泡要立刻显示出来，不能等拉历史。
+       * **别叫 `card`**——那个名字在账本里是群名片，会被当成卡片渲染。
+       */
+      tuwenCard: body.card || null,
     };
     chat.msgs.push(temp);
+    pendingTemp = temp;
     chatPaintMsgs();
     if (chat.follow) { const b = $('#chatMsgs'); if (b) b.scrollTop = b.scrollHeight; }
+    /**
+     * **先把输入框清掉再发请求。**
+     *
+     * 以前是 `await api()` 之后才清，一次网络往返 200ms–2s，用户按了发送
+     * 却看着自己刚打的字还在框里，只能再按一次——观感就是「发送有延迟」。
+     * 内容已经在 `body` 里了，留着它没有任何意义。失败再原样放回去。
+     */
+    const editorSnapshot = $('#chatMd') ? $('#chatMd').innerHTML : '';
+    const quoteSnapshot = chat.quote;
+    const atSnapshot = chat.atList.slice();
+    if ($('#chatText')) $('#chatText').value = '';
+    chatRichClear();
+    chat.quote = null;
+    chat.atList = [];
+    if ($('#chatQuote')) $('#chatQuote').hidden = true;
+    /** 失败要把输入框还回去：错误气泡虽然能重试，但用户想改一改再发 */
+    restoreInput = () => {
+      const root = $('#chatMd');
+      if (root && editorSnapshot && !root.innerHTML.trim()) root.innerHTML = editorSnapshot;
+      chat.quote = quoteSnapshot;
+      chat.atList = atSnapshot;
+      if ($('#chatQuote')) $('#chatQuote').hidden = !quoteSnapshot;
+    };
     const r = await api('/api/send', { method: 'POST', body: JSON.stringify(body) });
     if (r?.ok) {
-      if ($('#chatText')) $('#chatText').value = '';
-      chatRichClear();
+      const sentAt = Date.now();
+      /** 发成功了才释放预览用的 objectURL / 内存里的字节（刚发的图先留着兜底） */
+      chatRichClear({ dispose: true, keep: bubbleMedia.map((x) => x.url) });
       if ($('#chatMediaFile')) $('#chatMediaFile').value = '';
-      chat.quote = null;
-      chat.atList = [];
       chatPaintInputHl();
-      if ($('#chatQuote')) $('#chatQuote').hidden = true;
+      /** 自产自销：这次为图文混排传上去的素材，发完就删，别占配额 */
+      chatDropMediaImages(uploaded);
+      /**
+       * Ark 卡片的图传上去**只是为了换一个公网地址**给客户端拉，
+       * 卡片发出去之后素材就没用了，同样要回收（官方只有 100 张配额）。
+       */
+      if (chat.arkUploaded.length) {
+        chatDropMediaImages(chat.arkUploaded);
+        chat.arkUploaded = [];
+      }
       toast(r?.pending ? '已发出（审核中）' : '已发送', 'ok');
       await chatLoadHistory({ reset: true });
+      /** 账本没存上图就用本地预览顶上，别让刚发的图凭空消失 */
+      chatPatchLocalMedia(bubbleMedia, sentAt);
     } else {
+      restoreInput();
       temp.pending = false;
       temp.failed = true;
       temp.err = String(r?.error || '未知原因');
@@ -12801,6 +13491,18 @@ async function chatSend() {
       toast(`发送失败：${temp.err}`, 'error');
     }
   } catch (e) {
+    /**
+     * 抛错（网络断 / 上传失败 / 图片读不出）也要收尾：
+     * 内容放回输入框、气泡从「发送中」改成失败，否则会一直转圈，
+     * 而用户刚打的字已经没了。
+     */
+    try { restoreInput?.(); } catch { /* 还原失败不影响提示 */ }
+    if (pendingTemp) {
+      pendingTemp.pending = false;
+      pendingTemp.failed = true;
+      pendingTemp.err = String(errText(e) || '未知原因');
+      chatPaintMsgs();
+    }
     toast(`发送失败：${errText(e)}`, 'error');
   } finally {
     if (btn) btn.disabled = false;
@@ -12871,100 +13573,166 @@ async function chatToggleEmoji() {
   const panel = $('#chatEmojiPanel');
   if (!panel) return;
   panel.hidden = !panel.hidden;
-  if (panel.hidden) return;
+  /** 关面板就等于取消「给 Ark 字段选图」，否则下次点表情会莫名其妙回填 */
+  if (panel.hidden) { chat.arkPick = ''; return; }
+  /** 每次打开面板允许重新扫一遍死图 */
+  mediaSweepDone = false;
   await chatPaintEmoji();
 }
+/**
+ * 把「插入大小」写到图片节点上，序列化时变成官方 `#宽px #高px`。
+ *
+ *   · 两个都填 → 原样用
+ *   · 只填宽   → 只写宽，高交给后端按原图比例补
+ *   · 只填高   → 前端按原图比例反算宽（官方语法只有「宽 高」顺序）
+ *   · 都不填   → 不写，后端按真实尺寸补
+ *
+ * 只有 markdown 出口用得上；走富媒体直发时尺寸由客户端决定，写了也不生效。
+ */
+function chatEmojiApplySize(img) {
+  if (!img) return;
+  const wantW = Math.max(0, Math.floor(Number($('#chatEmojiW')?.value || 0)));
+  const wantH = Math.max(0, Math.floor(Number($('#chatEmojiH')?.value || 0)));
+  if (!wantW && !wantH) return;
+  const apply = (w, h) => {
+    if (w) img.dataset.w = String(w);
+    if (h) img.dataset.h = String(h);
+    if (w) { img.style.width = `${w}px`; img.style.height = 'auto'; }
+    else if (h) { img.style.width = 'auto'; img.style.height = `${h}px`; }
+  };
+  if (wantW && wantH) { apply(wantW, wantH); return; }
+  /**
+   * 只填了一边：**先把这一边同步记上**，另一边按原图比例反算。
+   *
+   * 同步记是为了让 `chatPlanSend()` 立刻知道「用户要控制尺寸」——
+   * 否则图还没 load 完就点发送，判定会当成没填尺寸、走富媒体，尺寸白填。
+   *
+   * 反算是为了不依赖后端：官方语法只有「宽 高」顺序，缺一个就没法写，
+   * 而 `#payload()` 的 `normalizeMarkdownImages()` 只在**这次上传**过
+   * （有宽高表）时补得出来；素材库里本来就有的图它补不了。
+   */
+  const src = String(img.getAttribute('src') || '');
+  if (wantW) { img.dataset.w = String(wantW); img.style.width = `${wantW}px`; img.style.height = 'auto'; }
+  else { img.dataset.h = String(wantH); img.style.width = 'auto'; img.style.height = `${wantH}px`; }
+  if (!src) return;
+  const im = new Image();
+  im.onload = () => {
+    const nw = im.naturalWidth;
+    const nh = im.naturalHeight;
+    /** 读不到原始比例就只留用户填的那一边，交给后端（有宽高表时）补 */
+    if (!nw || !nh) return;
+    if (wantW) apply(wantW, Math.max(1, Math.round((nh * wantW) / nw)));
+    else apply(Math.max(1, Math.round((nw * wantH) / nh)), wantH);
+  };
+  im.src = src;
+}
+
+/** 素材库死图清理：一次打开只扫一遍，删完重绘时不要再扫（会自激） */
+let mediaSweepDone = false;
+
+/**
+ * 素材库里「图已经没了、条目还占着配额」的清理。
+ *
+ * 官方素材的 `previewUrl` 是短时效预签名，文件本身也可能在服务端被回收
+ * （COS 上只剩 NoSuchKey）。这类条目在面板里永远是一块破图，却照样占着
+ * 机器人级 100 张的配额——攒满之后所有预上传都报 40035007，而用户
+ * 从「素材」页根本看不出是哪几张在占地方。
+ *
+ * 判定口径保守：**只删「缩略图加载失败 + 复核仍取不到字节」的**。
+ * `<img>` 的 onerror 也可能只是一次网络抖动，所以删之前再 fetch 一次
+ * 同源代理地址；还失败才动手。网络异常（fetch 抛错）一律当「不知道」，不删。
+ *
+ * @param {Array<object>} items   `/api/media-images` 返回的列表
+ * @param {(x:object)=>string} proxyOf 列表项 → 同源预览地址
+ */
+function chatSweepDeadMedia(items, proxyOf) {
+  const box = $('#chatEmojiList');
+  if (mediaSweepDone || !box || !Array.isArray(items) || !items.length) return;
+  mediaSweepDone = true;
+  /** imageId → 预览地址：只收「缩略图确实没显示出来」的那些 */
+  const suspect = new Map();
+  box.querySelectorAll('.chat-emoji-item').forEach((btn) => {
+    const id = String(btn.getAttribute('title') || '');
+    const proxy = String(btn.dataset.show || '');
+    const im = btn.querySelector('img');
+    if (!id || !proxy || !im) return;
+    const mark = () => { if (!suspect.has(id)) suspect.set(id, proxy); };
+    /** 已经加载完但宽度为 0 = 破图；还在加载就等 error 事件 */
+    if (im.complete && im.naturalWidth === 0) mark();
+    else im.addEventListener('error', mark, { once: true });
+  });
+  if (!suspect.size) return;
+  /** 给慢图留点时间再复核：3 秒还没出来的，基本就是真没了 */
+  setTimeout(async () => {
+    const dead = [];
+    for (const [id, proxy] of suspect) {
+      try {
+        const r = await fetch(proxy, { cache: 'no-store' });
+        if (!r.ok) dead.push(id);
+      } catch { /* 网络异常 ≠ 死图，跳过 */ }
+    }
+    if (!dead.length) return;
+    try {
+      const r = await api('/api/media-images/delete', {
+        method: 'POST',
+        body: JSON.stringify({ imageIds: dead, confirm: true, bot: CURRENT_BOT || undefined }),
+      });
+      const n = Array.isArray(r?.deleted) ? r.deleted.length : 0;
+      if (!n) return;
+      toast(`已清理 ${n} 张失效素材`, 'ok');
+      await chatPaintEmoji();
+    } catch { /* 删不掉不影响用素材 */ }
+  }, 3000);
+}
+
 async function chatPaintEmoji() {
   const box = $('#chatEmojiList');
   if (!box) return;
   /**
-   * 点一张表情：上传成官方 `qqbot-media://` 引用，插进 Markdown 正文。
+   * 点一张表情：**直接插进正文，不上传素材库**。
    *
-   * 官方一条消息只能一种类型，**唯一能图文混排的是 markdown 内嵌图片**。
-   * 所以表情不单独发，而是变成正文里的 `![](qqbot-media://…)`，
-   * 用户可以在后面继续打字，一起发出去。
+   * 以前是「插入即上传」，于是随手插一张又删掉、或者只发一条图文，
+   * 素材库里都会多一张永远不清理的图——攒满官方 100 张配额之后所有上传都会失败。
+   * 现在只在节点上记地址（`data-src`），发送时由 `chatPlanSend()` 决定：
+   *   · 单图 + 纯文本 → 直传富媒体（`msg_type=7`），一张配额都不占；
+   *   · 真要图文混排   → 那时才上传换 `qqbot-media://` 引用，而且发完即删。
    *
-   * 同一张表情只上传一次（内存缓存），避免反复占用素材配额。
+   * @param {string} url     发送用的地址（`qqbot-media://…` 或同源图片地址）
+   * @param {string} name    显示名（只用于「最近使用」）
+   * @param {string} showUrl `<img>` 用的预览地址——素材库的原地址要票据、还跨域，
+   *                         一律走同源代理，不然输入框里是破图
    */
-  const emojiMediaCache = new Map();
-  const insertImage = async (url, name = '') => {
+  const insertImage = (url, name = '', showUrl = '') => {
     const panel = $('#chatEmojiPanel');
     if (!url) return;
+    /**
+     * Ark 字段选图模式：点这张图不是插进正文，而是换成公网地址回填字段。
+     * `showUrl` 是同源代理，能 fetch 到字节；`url` 可能是 `qqbot-media://`。
+     */
+    if (chat.arkPick) {
+      const key = chat.arkPick;
+      chat.arkPick = '';
+      if (panel) panel.hidden = true;
+      chatArkFillImage(key, showUrl || url, name);
+      return;
+    }
     try {
-      let mediaUrl = emojiMediaCache.get(url);
-      if (!mediaUrl) {
-        const blob = await fetch(url).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.blob(); });
-        const data = await new Promise((resolve, reject) => {
-          const fr = new FileReader();
-          fr.onload = () => resolve(String(fr.result).split(',')[1]);
-          fr.onerror = reject;
-          fr.readAsDataURL(blob);
-        });
-        let ext = 'png';
-        const mt = blob.type || '';
-        if (mt.includes('gif')) ext = 'gif';
-        else if (mt.includes('webp')) ext = 'webp';
-        else if (mt.includes('jpeg') || mt.includes('jpg')) ext = 'jpg';
-        /**
-         * 文件名必须带扩展名：素材库的 name 是 imageId（`102055275_xxx`），
-         * 后端按扩展名做白名单校验，没后缀会直接拒。
-         */
-        const safeName = /\.(png|jpe?g|gif|webp)$/i.test(String(name || ''))
-          ? String(name)
-          : `emoji-${Date.now()}.${ext}`;
-        const r = await api('/api/media-images/upload', {
-          method: 'POST',
-          body: JSON.stringify({ name: safeName, data }),
-        });
-        mediaUrl = String(r?.image?.url || '');
-        if (!mediaUrl) throw new Error('上传后没拿到 qqbot-media 地址');
-        emojiMediaCache.set(url, mediaUrl);
-        /** 记一份本地预览，输入框里直接显示缩略图 */
-        try { chat.emojiPreview.set(mediaUrl, URL.createObjectURL(blob)); } catch { /* 极端情况下忽略 */ }
-      }
-      /**
-       * 尺寸：宽/高都可自己填，写成官方 `#宽px #高px`。
-       *   · 两个都填 → 原样用
-       *   · 只填宽   → 留空高，后端按原图比例补
-       *   · 只填高   → 前端按原图比例反算宽（官方语法只有「宽 高」顺序）
-       *   · 都不填   → 自动，后端按真实尺寸补（限最大宽度）
-       */
-      const wantW = Math.max(0, Math.floor(Number($('#chatEmojiW')?.value || 0)));
-      const wantH = Math.max(0, Math.floor(Number($('#chatEmojiH')?.value || 0)));
-      let suffix = '';
-      if (wantW > 0 && wantH > 0) {
-        suffix = ` #${wantW}px #${wantH}px`;
-      } else if (wantW > 0) {
-        suffix = ` #${wantW}px`;
-      } else if (wantH > 0) {
-        /** 只知道高：读原图比例反算宽，否则官方会把高当宽用 */
-        const previewSrc = chat.emojiPreview.get(mediaUrl);
-        const dim = previewSrc ? await new Promise((resolve) => {
-          const im = new Image();
-          im.onload = () => resolve({ w: im.naturalWidth, h: im.naturalHeight });
-          im.onerror = () => resolve(null);
-          im.src = previewSrc;
-        }) : null;
-        suffix = dim?.h
-          ? ` #${Math.max(1, Math.round((dim.w * wantH) / dim.h))}px #${wantH}px`
-          : '';
-      }
-      /** 直接插一张真图片节点：退格整张删，不会留下一串透明字符 */
-      chatRichInsertImage(mediaUrl, chat.emojiPreview.get(mediaUrl) || '');
+      const img = chatRichInsertImage(url, showUrl || url);
+      chatEmojiApplySize(img);
       chatSetMode('text');
-      toast('表情已插入正文，可以接着输入文字', 'ok');
+      /**
+       * 填了「插入大小」就提前说清楚：富媒体出口（`msg_type=7`）没有尺寸字段，
+       * 要按指定大小显示只能走图文排版（会占一张素材配额，发完即删）。
+       * 不说的话用户会以为尺寸白填了。
+       */
+      const sized = Boolean(img?.dataset.w || img?.dataset.h);
+      toast(sized ? '已插入正文（按指定大小显示，这条走图文排版）' : '已插入正文，可以接着输入文字', 'ok');
     } catch (e) {
-      const msg = String(errText(e) || '');
-      /** 素材代理 502 多半是官方 COS 文件已失效（NoSuchKey），给人话提示 */
-      if (/502|预览下载失败|NoSuchKey/.test(msg)) {
-        toast('这张素材已失效（官方文件不存在），请到「素材」页重新上传', 'error');
-      } else {
-        toast(`表情插入失败：${msg}`, 'error');
-      }
+      toast(`表情插入失败：${errText(e)}`, 'error');
     }
     if (panel) panel.hidden = true;
   };
-  /** 最近使用：localStorage 跨会话（对齐锅巴），存 {url, name} */
+  /** 最近使用：localStorage 跨会话（对齐锅巴），存 {url, name, showUrl} */
   const RECENT_KEY = 'qqbot_chat_recent_emoji';
   const loadRecent = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch { return []; } };
   const saveRecent = (url, name, showUrl = '') => {
@@ -12974,11 +13742,7 @@ async function chatPaintEmoji() {
     try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 24))); } catch { /* 存储满就算了 */ }
   };
   /** 点一张图：记入最近 + 插入正文（url 用于发送，showUrl 用于 <img> 显示） */
-  /**
-   * fetch 用同源代理（showUrl）——素材库的原始 url 可能需要鉴权/跨域，
-   * 直接 fetch 会失败（用户报的「素材库图片发不出去」）。发送走 base64，代理取字节即可。
-   */
-  const pick = (url, name, showUrl = '') => { saveRecent(url, name, showUrl); insertImage(showUrl || url, name); };
+  const pick = (url, name, showUrl = '') => { saveRecent(url, name, showUrl); insertImage(url, name, showUrl); };
   try {
     if (chat.emojiTab === 'emoji') {
       /** Emoji：manifest 里的 emoji 表情组，点击插字符（机器人按文本发，不占图片额度） */
@@ -12995,43 +13759,28 @@ async function chatPaintEmoji() {
         const node = document.createTextNode(String(x?.text || ''));
         chatRichInsert(node);
       }));
-    } else if (chat.emojiTab === 'face') {
-      /** QQ 小黄脸：按名字插 `【表情: 名字】`，发送前框架编成协议 faceId */
-      if (!qqFaceNames) await chatLoadFaceNames();
-      const groups = await fetch('/faces/manifest.json').then((r) => r.json()).catch(() => null);
-      const names = qqFaceNames || {};
-      /** 只列小黄脸组里映射得到的（排除超级表情的 emoji id） */
-      const grp = (groups?.groups || []).find((g) => String(g?.name || '').includes('小黄脸'));
-      const items = (grp?.items || []).filter((x) => names[String(x.name || '').replace(/^\//, '')] !== undefined);
-      box.innerHTML = items.length
-        ? `<div class="hint">QQ 小黄脸 ${items.length} 个 · 点击插入</div>` +
-          items.map((x, i) => `<button type="button" class="chat-emoji-item" data-face-idx="${i}" title="${escapeHtml(String(x.name || ''))}"><img src="/faces/${escapeHtml(String(x.id))}.png" alt="表情"></button>`).join('')
-        : '<span class="hint">表情列表加载失败</span>';
-      box.querySelectorAll('[data-face-idx]').forEach((el) => el.addEventListener('click', () => {
-        const x = items[Number(el.dataset.faceIdx)];
-        const name = String(x?.name || '').replace(/^\//, '');
-        if (!name) return;
-        chatRichInsert(document.createTextNode(`【表情: ${name}】`));
-      }));
     } else if (chat.emojiTab === 'recent') {
       const items = loadRecent();
       box.innerHTML = items.length
         ? `<div class="hint">最近使用 ${items.length} 张 · 点击插入</div>` +
-          items.map((x) => `<button type="button" class="chat-emoji-item" data-url="${escapeHtml(String(x.url || ''))}" title="${escapeHtml(String(x.name || ''))}"><img src="${escapeHtml(String(x.showUrl || x.url || ''))}" alt="表情"></button>`).join('')
+          items.map((x) => `<button type="button" class="chat-emoji-item" data-url="${escapeHtml(String(x.url || ''))}" data-show="${escapeHtml(String(x.showUrl || ''))}" title="${escapeHtml(String(x.name || ''))}"><img src="${escapeHtml(String(x.showUrl || x.url || ''))}" alt="表情"></button>`).join('')
         : '<span class="hint">还没有使用记录，点收藏或素材里的表情后会存到这里</span>';
-      box.querySelectorAll('[data-url]').forEach((el) => el.addEventListener('click', () => pick(el.dataset.url, el.title)));
+      box.querySelectorAll('[data-url]').forEach((el) => el.addEventListener('click', () => pick(el.dataset.url, el.title, el.dataset.show)));
     } else if (chat.emojiTab === 'media') {
       /** 官方素材库：机器人级 100 张，跨会话复用 */
       const d = await api('/api/media-images');
       const items = Array.isArray(d?.images) ? d.images : [];
+      const proxyOf = (x) => `/api/media-images/${encodeURIComponent(String(x.imageId || ''))}/file${CURRENT_BOT ? `?bot=${encodeURIComponent(CURRENT_BOT)}` : ''}`;
       box.innerHTML = items.length
         ? `<div class="hint">素材库 ${Number(d?.total) || items.length}/${Number(d?.quota) || 100} · 点击插入</div>` +
           items.map((x) => {
-          const proxy = `/api/media-images/${encodeURIComponent(String(x.imageId || ''))}/file${CURRENT_BOT ? `?bot=${encodeURIComponent(CURRENT_BOT)}` : ''}`;
+          const proxy = proxyOf(x);
           return `<button type="button" class="chat-emoji-item" data-url="${escapeHtml(String(x.url || ''))}" data-show="${escapeHtml(proxy)}" title="${escapeHtml(String(x.imageId || ''))}"><img src="${escapeHtml(proxy)}" alt="素材"></button>`;
         }).join('')
         : '<span class="hint">素材库还没有图片，到「素材」页上传</span>';
       box.querySelectorAll('[data-url]').forEach((el) => el.addEventListener('click', () => pick(el.dataset.url, el.title, el.dataset.show)));
+      /** 打开这一页顺手清一次死图：预览地址已经取不到字节的，官方侧也不会再渲染 */
+      chatSweepDeadMedia(items, proxyOf);
     } else {
       /** 本地收藏：右键消息图片收藏，永久保存，不占官方配额 */
       const d = await api('/api/ledger/emoji');
@@ -13048,29 +13797,162 @@ async function chatPaintEmoji() {
 /* ---------------- QQ 内置小黄脸：名字 → 协议 faceId ---------------- */
 /** 名字→id，来自框架 FACE_TABLE（含别名），异步加载，失败就显示文字 */
 let qqFaceNames = null;
+/**
+ * 已下载的表情图 id 集合（`/api/faces/status` 的 `ids`）；null = 还没查。
+ *
+ * 表情图**不随安装包分发**（4MB，多数人根本不看聊天记录），用户点一次
+ * 「下载」才落到 `data/faces/`。所以前端必须先问一遍「哪些图真的有」，
+ * 没有的不能渲染成 `<img>`——否则就是一块破图。
+ */
+let qqFaceAvail = null;
+/** 最近一次拿到的表情图状态，配置页和聊天页提示条共用 */
+let facesStat = null;
+
+/**
+ * 名字表 + 表情图状态，一次并行加载。
+ *
+ * 两个必须一起到位：只加载名字的话，`chatFaceSrc()` 会给出一个不存在的
+ * `/api/faces/<id>.png`，浏览器渲染出来就是一块破图。
+ */
 function chatLoadFaceNames() {
-  if (qqFaceNames) return Promise.resolve(qqFaceNames);
-  return fetch('/faces/names.json').then((r) => r.json()).then((m) => { qqFaceNames = m; return m; }).catch(() => null);
+  if (qqFaceNames && qqFaceAvail) return Promise.resolve(qqFaceNames);
+  return Promise.all([
+    fetch('/faces/names.json').then((r) => r.json()).catch(() => null),
+    api('/api/faces/status').catch(() => null),
+  ]).then(([m, st]) => {
+    qqFaceNames = m || {};
+    facesStat = st || null;
+    /**
+     * 状态没拿到时**不能缓存成空集合**：那样整个页面生命周期内所有表情都会
+     * 退成文字，非得刷新才恢复。置 null 表示「还不知道」，下次调用会重试，
+     * 期间 `chatFaceSrc()` 照常给地址，真 404 了还有 error 兜底。
+     */
+    qqFaceAvail = st ? new Set((Array.isArray(st.ids) ? st.ids : []).map(String)) : null;
+    /** 状态到手后刷一次 UI；聊天区已渲染过的话再画一遍，把文字表情换成图 */
+    try { chatPaintFacesStatus(); } catch { /* 配置页可能还没渲染 */ }
+    if (chat.msgs.length) { try { chatPaintMsgs(); } catch { /* 没选会话 */ } }
+    /** 没拿到状态：过几秒重试，别让一次抖动变成「整页表情都没图」 */
+    if (!st) scheduleFaceRetry();
+    return qqFaceNames;
+  }).catch(() => null);
 }
-/** 名字→图片地址；不认识返回空 */
+
+/** 状态拉取失败的重试计数；只在自动重试里加，用户点刷新会清零 */
+let faceRetry = 0;
+function scheduleFaceRetry() {
+  if (faceRetry >= 3) return;
+  faceRetry += 1;
+  setTimeout(() => {
+    qqFaceNames = null;
+    qqFaceAvail = null;
+    chatLoadFaceNames();
+  }, 4000 * faceRetry);
+}
+
+/**
+ * 名字 → 图片地址；不认识 / 还没下载 / 状态未知都返回空串。
+ *
+ * 空串不是失败，是让调用方回退成文字：
+ *   · QQ 有 60 多个表情（旧版闪电、足球…）任何公开资源库都拿不到图；
+ *   · 状态还没到手时也不能硬给地址——那会一口气打出几十个必 404 的请求，
+ *     重绘时才换成图，属于白折腾。
+ */
 function chatFaceSrc(name) {
   const id = qqFaceNames?.[String(name || '').trim()];
   if (id === undefined || id === null) return '';
-  return `/faces/${id}.png`;
+  if (!qqFaceAvail) return '';
+  if (!qqFaceAvail.has(String(id))) return '';
+  return `/api/faces/${id}.png`;
+}
+
+/* ---------------- 表情图下载（配置页 + 聊天页提示条） ---------------- */
+
+/** 把 `facesStat` 刷到配置页和聊天页提示条上 */
+function chatPaintFacesStatus() {
+  const st = facesStat;
+  const msg = $('#facesStatusMsg');
+  const prog = $('#facesProgress');
+  const btn = $('#facesDownload');
+  const bar = $('#chatFacesHint');
+  if (!st) {
+    if (msg) msg.textContent = '拿不到状态（面板接口异常）';
+    if (bar) bar.hidden = true;
+    return;
+  }
+  const mb = (Number(st.bytes) || 0) / 1048576;
+  if (msg) {
+    msg.textContent = st.running
+      ? `正在下载… ${st.done}/${st.total}`
+      : st.ready
+        ? `已下载 ${st.downloaded} 张（${mb.toFixed(1)}MB）${st.at ? ` · ${new Date(st.at).toLocaleString('zh-CN')}` : ''}`
+        : '还没下载：聊天记录里的表情会显示成 [微笑] 这样的文字';
+  }
+  if (prog) prog.textContent = st.running ? `${st.done}/${st.total}` : String(st.error || '');
+  if (btn) {
+    btn.disabled = Boolean(st.running);
+    btn.textContent = st.running ? '下载中…' : (st.ready ? '重新下载' : '下载表情图');
+  }
+  /** 聊天页只在「还没下过」时提示，下过一次就不再打扰 */
+  if (bar) bar.hidden = Boolean(st.ready);
+}
+
+/** 轮询下载进度；`running` 变 false 就停 */
+let facesPollTimer = null;
+function chatPollFaces() {
+  clearTimeout(facesPollTimer);
+  /** 连续失败上限：后端一直 500 时不能每 2 秒重试到天荒地老 */
+  let fails = 0;
+  const tick = async () => {
+    try {
+      const st = await api('/api/faces/status');
+      fails = 0;
+      facesStat = st || null;
+      if (Array.isArray(st?.ids)) qqFaceAvail = new Set(st.ids.map(String));
+      chatPaintFacesStatus();
+      if (st?.running) { facesPollTimer = setTimeout(tick, 900); return; }
+      if (st?.ready) {
+        toast(`表情图已就绪：${st.downloaded} 张`, 'ok');
+        /** 名字表已加载就重绘一次，让聊天记录里的文字表情变成图 */
+        if (qqFaceNames && chat.msgs.length) chatPaintMsgs();
+      } else if (st?.error) {
+        toast(`表情图下载失败：${st.error}`, 'error');
+      }
+    } catch {
+      if (++fails > 10) { chatPaintFacesStatus(); return; }
+      facesPollTimer = setTimeout(tick, 2000);
+    }
+  };
+  tick();
+}
+
+async function chatDownloadFaces() {
+  const btn = $('#facesDownload');
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/faces/download', { method: 'POST', body: JSON.stringify({}) });
+    toast('开始下载表情图', 'ok');
+    chatPollFaces();
+  } catch (e) {
+    toast(`下载启动失败：${errText(e)}`, 'error');
+    if (btn) btn.disabled = false;
+  }
 }
 
 /**
  * 把正文里的 `【表情: 名字】` 染成小黄脸缩略图。
  * 只在**没有 media 填这个位置**时调用；有 media 的占位符由图片流程处理。
+ *
+ * 拿不到图的退成 `[名字]` 而不是原样留着 `【表情: 名字】`——后者是账本里的
+ * 内部标记，不该露给用户看。
  */
 function chatRenderInlineFaces(escapedHtml) {
   /** 入参是**已 escape 过的** HTML（chatHighlightAt 的输出），这里不能再 escape，
    *  否则生成的 `<img>` 会被二次转义成 `&lt;img ...&gt;` 直接显示成文字。 */
   return String(escapedHtml || '').replace(/【表情[:：]\s*([^】]+)】/g, (full, name) => {
     const src = chatFaceSrc(String(name).trim());
-    return src
-      ? `<img class="chat-inline-face" src="${src}" alt="${full}" title="${full}">`
-      : full;
+    if (src) return `<img class="chat-inline-face" src="${src}" alt="${full}" title="${full}">`;
+    /** `name` 已经是转义过的，直接包方括号是安全的 */
+    return `<span class="chat-inline-face-text" title="${full}">[${name}]</span>`;
   });
 }
 
@@ -13352,6 +14234,21 @@ function chatBind() {
   $$('.chat-mode').forEach((b) => b.addEventListener('click', () => chatSetMode(b.dataset.mode)));
   chatBindEmojiSizePresets();
   chatLoadFaceNames();
+  /** 表情图下载：配置页两个按钮 + 聊天页提示条里的链接 */
+  $('#facesDownload')?.addEventListener('click', chatDownloadFaces);
+  $('#facesRefresh')?.addEventListener('click', async () => {
+    /** 清缓存重拉：名字表 + 状态一起，否则 status 首次失败后要刷新页面才恢复 */
+    qqFaceNames = null;
+    qqFaceAvail = null;
+    faceRetry = 0;
+    try {
+      await chatLoadFaceNames();
+      const st = facesStat;
+      if (st?.running) chatPollFaces();
+      toast('状态已刷新', 'ok');
+    } catch (e) { toast(`刷新失败：${errText(e)}`, 'error'); }
+  });
+  $('#chatFacesDownload')?.addEventListener('click', (e) => { e.preventDefault(); chatDownloadFaces(); });
   /** 输入区默认形态：HTML 里 chatMdRow 带 hidden，不主动切一次输入框就是隐形的 */
   chatSetMode(chat.mode || 'text');
   $('#chatArkTpl')?.addEventListener('change', chatRenderArkFields);
@@ -13417,8 +14314,8 @@ function chatBind() {
     chatRichImageMenu(img, e.clientX, e.clientY);
   });
   /**
-   * 粘贴：图片直接上传并插成真图片节点，其它一律当纯文本
-   * （避免把外部网页 HTML 连同样式一起带进编辑器）。
+   * 粘贴：图片插成真图片节点（字节留在内存，发送时才决定出口），
+   * 其它一律当纯文本（避免把外部网页 HTML 连同样式一起带进编辑器）。
    */
   $('#chatMd')?.addEventListener('paste', async (e) => {
     const dt = e.clipboardData || window.clipboardData;
@@ -13434,30 +14331,17 @@ function chatBind() {
       return;
     }
     e.preventDefault();
-    /** 每张图走和表情一样的链路：上传拿 qqbot-media，再插真图片节点 */
-    let idx = 0;
+    /**
+     * 只把字节挂进输入框，**不上传**。
+     *
+     * 以前粘贴一张图就往素材库传一张，用户可能只是粘上来看一眼又删掉——
+     * 图却永远留在官方 100 张配额里。现在发送时才按内容形态决定走哪条出口
+     * （见 `chatPlanSend()`）。
+     */
     for (const file of imgs) {
-      idx += 1;
       try {
-        const data = await new Promise((resolve, reject) => {
-          const fr = new FileReader();
-          fr.onload = () => resolve(String(fr.result).split(',')[1]);
-          fr.onerror = reject;
-          fr.readAsDataURL(file);
-        });
-        /**
-         * 扩展名按文件头定，不看 `file.type`——剪贴板里的 JPEG 常常被报成
-         * image/png，照抄就会撞上「扩展名与实际格式不符」。判不出来才退回 png。
-         */
-        const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-        const ext = sniffImageExt(head) || 'png';
-        const r = await api('/api/media-images/upload', {
-          method: 'POST',
-          body: JSON.stringify({ name: `paste-${Date.now()}-${idx}.${ext}`, data }),
-        });
-        const url = String(r?.image?.url || '');
-        if (!url) throw new Error('没拿到 qqbot-media 地址');
-        chatRichInsertImage(url, URL.createObjectURL(file));
+        chatRichInsertLocalFile(file);
+        chatSetMode('text');
       } catch (err) {
         toast(`粘贴图片失败：${errText(err)}`, 'error');
       }
@@ -13467,6 +14351,8 @@ function chatBind() {
   $$('[data-emoji-tab]').forEach((b) => b.addEventListener('click', () => {
     chat.emojiTab = b.dataset.emojiTab;
     $$('[data-emoji-tab]').forEach((x) => x.classList.toggle('active', x === b));
+    /** 切到「素材库」时重新扫一遍死图 */
+    if (chat.emojiTab === 'media') mediaSweepDone = false;
     chatPaintEmoji();
   }));
   $('#chatRawClose')?.addEventListener('click', () => $('#chatRawDlg')?.close?.());
@@ -13583,6 +14469,38 @@ function chatBind() {
     lbRotate = (lbRotate + 90) % 360;
     lbImg.style.transform = lbRotate ? `rotate(${lbRotate}deg)` : '';
   });
+  /**
+   * 合并转发的展开/收起状态。
+   *
+   * `toggle` 不冒泡，只能在捕获阶段接。记到 `chat.forwardOpen` 之后，
+   * 重绘（新消息到达、翻页、发送成功）时 `chatForwardHtml()` 会按 key 补回
+   * `open`——不然新消息一来，刚点开的转发就自己收回去。
+   */
+  $('#chatMsgs')?.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (!d || d.tagName !== 'DETAILS') return;
+    const key = String(d.dataset?.fwd || '');
+    if (!key) return;
+    if (d.open) chat.forwardOpen.add(key);
+    else chat.forwardOpen.delete(key);
+  }, true);
+  /**
+   * 小黄脸图万一加载失败（文件被删 / 传输损坏 / 老缓存），退成 `[名字]`。
+   *
+   * `available.json` 只能保证「打包时这张图在」，管不了运行时。`error` 不冒泡，
+   * 只能在捕获阶段接；换掉节点后不会再次触发，不会死循环。
+   */
+  $('#chatMsgs')?.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!img || img.tagName !== 'IMG' || !img.classList.contains('chat-inline-face')) return;
+    const alt = String(img.getAttribute('alt') || '');
+    const name = (alt.match(/【表情[:：]\s*([^】]+)】/) || [])[1] || alt;
+    const span = document.createElement('span');
+    span.className = 'chat-inline-face-text';
+    span.title = alt;
+    span.textContent = `[${name}]`;
+    img.replaceWith(span);
+  }, true);
   $('#chatMsgs')?.addEventListener('click', (e) => {
     /** 引用条：滚到被引用消息并高亮 */
     const ref = e.target?.closest?.('.chat-quote-ref');

@@ -555,8 +555,10 @@ export class EventLedger {
    * 一张图几 MB 下载几秒，串进主链路会让整个群等她。
    *
    * @param {{id:string}} rec `append()` 的返回值
-   * @param {Array<string|{url?:string,path?:string,ct?:string,w?:number,h?:number}>} sources
-   *   URL（`https:` 开头）走下载，其它当本地路径读。
+   * @param {Array<string|{url?:string,path?:string,buf?:Buffer,ct?:string,w?:number,h?:number}>} sources
+   *   URL（`https:` 开头）走下载，`buf` 直接用字节，其它当本地路径读。
+   *   `buf` 是给面板出站图片用的：图发出去之后原始字节就只剩请求体里那一份了
+   *   （富媒体直传只回 `file_info`，markdown 素材发完即删），没有路径可读。
    * @returns {Promise<Array<object>>} 存下来的条目（失败的跳过，不抛）
    */
   async saveMedia(rec, sources) {
@@ -566,15 +568,17 @@ export class EventLedger {
     const saved = [];
     /** 一条消息最多存 9 张：正常图文远到不了，封顶防畸形报文一次拉爆磁盘 */
     for (const s of sources.slice(0, 9)) {
-      const one = typeof s === 'string'
+      const one: any = typeof s === 'string'
         ? (/^https?:/i.test(s) ? { url: s } : { path: s })
         : (s ?? {});
       try {
-        const got = one.url
-          ? await store.saveFromUrl(one.url, one)
-          : one.path
-            ? await store.saveFromFile(one.path, one)
-            : null;
+        const got = one.buf
+          ? await store.saveBuffer(one.buf, one)
+          : one.url
+            ? await store.saveFromUrl(one.url, one)
+            : one.path
+              ? await store.saveFromFile(one.path, one)
+              : null;
         if (got) saved.push(got);
       } catch (e: any) {
         log.debug(`图片没存下来：${e.message}`);

@@ -77,7 +77,18 @@ function briefOf(payload) {
   if (b.markdown?.content) {
     parts.push(`[markdown] ${String(b.markdown.content).replace(/\s+/g, ' ').trim()}`);
   }
-  if (b.ark) parts.push('[ark 卡片]');
+  /**
+   * Ark 卡片带上 template_id。
+   *
+   * 官方只有 23 / 24 / 37 三个模板，行为差别很大（24 是缩略图小卡、37 是大图
+   * 975×540）。日志里只写「[ark 卡片]」时，用户报「大图卡片不支持」，根本
+   * 分不清他发的是哪个模板——排查第一步就卡住。
+   */
+  if (b.ark) {
+    const tid = b.ark?.template_id;
+    const kvCount = Array.isArray(b.ark?.kv) ? b.ark.kv.length : 0;
+    parts.push(tid != null ? `[ark 卡片 #${tid} · ${kvCount} 个变量]` : '[ark 卡片]');
+  }
   /**
    * 官方图文卡片（msg_type=8）**没有正文**：content 必须为空，四个字段都在
    * card 里。以前 briefOf 不认它，日志里就只剩「发出 …：(空)」，排查时
@@ -637,6 +648,16 @@ export class Outbound {
            * 它本来要回的还是那条消息。主动推送没有 `msgId`，落 NULL。
            */
           replyTo: String(opts.replyTo || opts.payload?.msgId || ''),
+          /**
+           * 引用边（`ref_msg_idx` + 被引用正文）。
+           *
+           * 入站消息这两列由 `message.js` 从官方报文里解出来；出站报文
+           * **只有 `message_reference.message_id`**，解不出序号和正文，
+           * 只能由调用方（面板的 `/api/send`）反查账本后传下来。
+           * 不记的话，自己发的引用回复在聊天记录里就是一条普通消息。
+           */
+          refMsgIdx: String(opts.quote?.msgIdx ?? ''),
+          quoted: String(opts.quote?.content ?? ''),
         },
         { timeBasis: 'observation' },
       );
@@ -650,7 +671,20 @@ export class Outbound {
        * 不 await：存图比发消息慢，账本记一行不该等它。
        */
       if (rec && Array.isArray(opts.mediaSrc) && opts.mediaSrc.length) {
-        this.ledger.saveMedia(rec, opts.mediaSrc).catch(() => {});
+        /**
+         * 存不上要说一声。
+         *
+         * 以前是 `.catch(() => {})` 一把吞掉：图存失败时面板只显示「图片未留存」，
+         * 日志里一个字都没有，排查只能靠猜（格式？大小？账本没开？）。
+         * 现在至少留下「几张里存下几张」，一句话就能定位。
+         */
+        this.ledger.saveMedia(rec, opts.mediaSrc)
+          .then((saved: any) => {
+            const got = Array.isArray(saved) ? saved.length : 0;
+            if (got < opts.mediaSrc.length)
+              log.warn(`出站图只存下 ${got}/${opts.mediaSrc.length} 张（面板会显示「图片未留存」）`);
+          })
+          .catch((e: any) => log.warn(`出站图留档失败：${e?.message ?? e}`));
       }
     } catch (e: any) {
       log.warn(`出站没记进账本（不影响发送）：${e.message}`);

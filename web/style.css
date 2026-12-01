@@ -3285,6 +3285,8 @@ input.ap-range {
   display: inline-block; width: 1.6em; height: 1.6em; max-width: none; max-height: none;
   vertical-align: -0.35em; margin: 0 1px; border-radius: 0; object-fit: contain;
 }
+/* 拿不到图的表情（旧版表情 / 超级表情资源暂缺）：显示成 `[名字]`，比破图诚实 */
+.chat-bubble .chat-inline-face-text { color: var(--muted); }
 .chat-quote-ref {
   border-left: 3px solid var(--primary); padding: 3px 8px; margin-bottom: 5px;
   font-size: 12px; color: var(--muted); background: var(--panel-3); border-radius: 3px;
@@ -3495,6 +3497,24 @@ input.ap-range {
   flex: 1; width: auto; min-width: 0; padding: 5px 9px; font-size: 12.5px;
 }
 .chat-ark-field textarea { min-height: 52px; resize: vertical; }
+/**
+ * 图片类字段（`#IMG#` / `#METACOVER#`）：输入框 + 选图按钮 + 缩略图。
+ * 官方把这两个变量定义成 string 的「图片链接」，QQ 客户端会自己去拉，
+ * 所以本地面板里的图必须换成公网地址才能填进去。
+ */
+.chat-ark-field.is-img .chat-ark-thumb {
+  flex: none; width: 40px; height: 40px; border-radius: 4px;
+  object-fit: cover; background: var(--panel-3); border: 1px solid var(--border);
+}
+.chat-ark-field.is-img .chat-ark-thumb[hidden] { display: none; }
+.chat-ark-field.is-img .btn { flex: none; }
+/* 图文卡片（msg_type=8）：缩略图 + 标题/描述/链接 */
+.chat-card-row { display: flex; gap: 8px; align-items: flex-start; }
+.chat-card-pic { flex: none; width: 64px; height: 64px; object-fit: cover; border-radius: 6px; background: var(--panel-3); }
+.chat-card-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.chat-card-t { font-size: 13px; font-weight: 600; }
+.chat-card-d { font-size: 12px; color: var(--muted); }
+.chat-card-u { font-size: 11px; color: var(--primary); word-break: break-all; }
 /* 富媒体：多文件 chip，窄屏自动换行 */
 .chat-media-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .chat-media-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -3608,9 +3628,9 @@ input.ap-range {
 /* 连续消息：同人 5 分钟内只保留第一组的头像和昵称（对齐 Rocket.Chat） */
 .chat-msg.seq > .chat-avatar { visibility: hidden; }
 .chat-msg.seq .chat-sender { display: none; }
-.chat-msg.seq .chat-msg-time { display: none; }
-/* 悬停时才显示时间，平时不重复占位 */
-.chat-msg.seq:hover .chat-msg-time { display: block; }
+/* 时间**每条都显示**：以前分组时藏起来、hover 才出来，一个人连发几条就完全看不出
+   各自是什么时候发的（用户口径：每条消息下面都要有时间）。 */
+.chat-msg-time { font-variant-numeric: tabular-nums; }
 /* 虚拟滚动占位：撑住未渲染消息的高度，避免滚动条跳动 */
 .chat-vspacer { flex: none; width: 100%; pointer-events: none; }
 /* 发送状态：发送中半透明，失败标红 */

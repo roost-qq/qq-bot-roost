@@ -31,6 +31,7 @@ import { pluginFilterOf, pluginAllowedIn } from '../bot.js';
 import { CONFLICT, INVALID } from '../identity.js';
 // 实例锁：面板要能看见「哪个 AppID 被谁占着」并清掉残留记录
 import { listInstancesAll, clearInstance, releaseInstance } from '../instance.js';
+import { facesStatus, downloadFaces, readFaceImage, facesNamesFile, migrateBundledFaces } from './faces.js';
 import { SMTP_DEFAULTS } from '../mail/defaults.js';
 import { extractAddress } from '../mail/smtp.js';
 import { userFacingSendError } from '../outbound.js';
@@ -579,6 +580,14 @@ async function startWebServerInstance({
   mock = false,
 }) {
   const wc = globalCfg.webui ?? {};
+
+  /**
+   * 老版本把表情图打包在 `web/faces/`。升级后那批文件会被自更新整包覆盖，
+   * 所以启动时先搬到 `data/faces/`——用户下过（或本来就有）的图不该白丢。
+   *
+   * 不 await：搬几十张图几百毫秒，不值得让面板晚启动。
+   */
+  migrateBundledFaces(WEB_ROOT, DIRS.data, log).catch(() => {});
 
   /**
    * 当前版本号——**每次现读，不能启动时算一次就固定住**。
@@ -5580,13 +5589,48 @@ async function startWebServerInstance({
            * 仍由 api.js 按解码后的真实字节数卡官方硬限制。
            */
           const body = await readBody(req, 20 * 1024 * 1024);
-          const { scene, target, content, requestId, markdown, ark, media, msgId, eventId, messageReference } = body;
-          /** 五档里只有「普通」必须有正文；MD / Ark / 富媒体各自带自己的内容 */
-          const hasPayload = Boolean(content || markdown || ark || media);
-          if (!target || !hasPayload) return json(res, 400, { error: '需要 target 和 content（或 markdown / ark / media）' });
+          const { scene, target, content, requestId, markdown, ark, card, media, mediaSrc, msgId, eventId, messageReference, quote } = body;
+          /** 五档里只有「普通」必须有正文；MD / Ark / 图文卡片 / 富媒体各自带自己的内容 */
+          const hasPayload = Boolean(content || markdown || ark || card || media);
+          if (!target || !hasPayload) return json(res, 400, { error: '需要 target 和 content（或 markdown / ark / card / media）' });
           const kind = scene === 'c2c' ? 'c2c' : 'group';
           const sender = kind === 'c2c' ? api?.sendC2C : api?.sendGroup;
           if (!sender) return json(res, 503, { error: '未连接' });
+
+          /**
+           * 账本留档用的图字节。
+           *
+           * 面板发出去的图，**只有它手里还有原始字节**：走富媒体是直传（官方只
+           * 回 file_info），走 markdown 是先传素材库换 `qqbot-media://` 引用、
+           * 发完就删（自产自销）。两条路都换不回文件，账本要留档只能在这里截。
+           * 不留的后果就是聊天页那句「图片未留存」——对方明明收到了图。
+           *
+           * 上限：单张 base64 12MB（≈9MB 原图）、总量 16MB。
+           * 两者都贴着 `/api/send` 的 20MB body 上限留了余量。
+           * **超限不是静默丢弃**：记一条 warn，否则用户只看到「图没了」，
+           * 排查时连个线索都没有。
+           */
+          const ledgerSrc: Array<{ buf: Buffer; ct: string }> = [];
+          let ledgerBytes = 0;
+          const pushSrc = (b64: unknown, ct: unknown, from = '') => {
+            const s = String(b64 ?? '');
+            if (!s) return;
+            if (s.length > 12 * 1024 * 1024) {
+              log?.warn?.(`出站图没进账本：单张太大（base64 ${(s.length / 1048576).toFixed(1)}MB）${from}`);
+              return;
+            }
+            if (ledgerBytes + s.length > 16 * 1024 * 1024) {
+              log?.warn?.(`出站图没进账本：总量超出预算 ${(ledgerBytes / 1048576).toFixed(1)}MB ${from}`);
+              return;
+            }
+            try {
+              const buf = Buffer.from(s, 'base64');
+              if (!buf.length) return;
+              ledgerBytes += s.length;
+              ledgerSrc.push({ buf, ct: String(ct ?? '') });
+            } catch { /* 畸形 base64 直接跳过，不影响发送 */ }
+          };
+          if (Array.isArray(mediaSrc)) for (const s of mediaSrc.slice(0, 9)) pushSrc(s?.data, s?.ct, '(markdown)');
 
           /**
            * 按档位组装 payload（驼峰字段由 api.js 转下划线）。
@@ -5597,7 +5641,40 @@ async function startWebServerInstance({
           if (content) payload.content = String(content);
           if (markdown) payload.markdown = markdown;
           if (ark) payload.ark = ark;
-          if (media) payload.media = media;
+          /**
+           * 图文卡片（`msg_type=8`）：`{title, description, url, picUrl}`。
+           *
+           * `buildSendPayload()` 会把它包成官方的 `{type:'tuwen', content:{…}}`，
+           * 扁平和嵌套两种写法都认。和 `ark` 互斥——`msg_type` 是单值，
+           * 同时给时以 card 为准（和 api 层「最后写的赢」保持一致）。
+           */
+          if (card) payload.card = card;
+          /**
+           * 富媒体：面板给的是**原始字节** `{fileType, fileData, fileName}`，
+           * 官方要的是「先上传拿 `file_info`，再按 `msg_type=7` 发」。
+           *
+           * 以前这里把面板那个对象原样塞进 `payload.media`、`msg_type` 还留在 0，
+           * 报文对不上（类型与内容不匹配 / media 被忽略），面板「富媒体」档其实
+           * 一条都发不出去；`chatSendOneMedia`（表情点选直发）也走这条路。
+           */
+          if (media) {
+            const fileData = String(media?.fileData ?? '');
+            if (!fileData) return json(res, 400, { error: '富媒体缺少文件数据' });
+            try {
+              const up = await rt!.api.uploadMedia(kind, target, {
+                fileType: Number(media?.fileType) || 1,
+                fileData,
+                fileName: String(media?.fileName ?? ''),
+              });
+              if (!up?.file_info) throw new Error('上传成功但未返回 file_info');
+              payload.media = { file_info: up.file_info };
+              payload.msgType = 7;
+              /** 直传的字节同时也进账本，否则回显还是「未留存」 */
+              pushSrc(fileData, '', '(富媒体)');
+            } catch (e: any) {
+              return json(res, 502, { error: `富媒体上传失败：${e?.message || '未知'}` });
+            }
+          }
           if (msgId) payload.msgId = String(msgId);
           if (eventId) payload.eventId = String(eventId);
           if (messageReference) payload.messageReference = messageReference;
@@ -5613,6 +5690,30 @@ async function startWebServerInstance({
               receivedAt = Number(rt.ledger.byMsgId(String(msgId))?.at) || undefined;
             } catch { /* 查不到就不带，走原来的主动路径 */ }
           }
+          /**
+           * 引用回复：官方报文只有 `message_reference.message_id`，**没有**
+           * 被引用那条的 `msg_idx` 和正文。账本要这两个才能画出引用条
+           * （`/api/ledger/chat` 的 `refMsgId` / `quoted` 就是从它们来的），
+           * 所以出站记账前得在这儿反查一次。
+           *
+           * 反查不到（引用的是很久以前、已经滚出账本的消息）就退回面板给的
+           * 正文——只显示文字、点不进原文，总比什么都不显示强。
+           */
+          let quoteInfo: any = null;
+          const refId = String((messageReference as any)?.message_id ?? '').trim();
+          if (refId && typeof (rt as any)?.ledger?.byMsgId === 'function') {
+            try {
+              const q = (rt as any).ledger.byMsgId(refId);
+              if (q) quoteInfo = { msgIdx: String(q.msgIdx ?? ''), content: String(q.content ?? '').slice(0, 200) };
+            } catch { /* 查不到就退回面板正文 */ }
+          }
+          if (!quoteInfo && (quote as any)?.content) {
+            quoteInfo = {
+              msgIdx: String((quote as any)?.msgIdx ?? ''),
+              content: String((quote as any).content).slice(0, 200),
+            };
+          }
+
           if (rt.outbound) {
             try {
               const r = await rt.outbound.send({
@@ -5626,6 +5727,10 @@ async function startWebServerInstance({
                  * 第二次不会真的再发一遍，直接回上次的结果。
                  */
                 ...(requestId ? { requestId: String(requestId) } : {}),
+                /** 出站图留档（`ledger.saveImages` 关着时 saveMedia 自己会跳过） */
+                ...(ledgerSrc.length ? { mediaSrc: ledgerSrc } : {}),
+                /** 引用信息：只有账本用，不进官方报文（payload 里已经有 messageReference 了） */
+                ...(quoteInfo ? { quote: quoteInfo } : {}),
               });
               // pending = 主动消息进了审核。既不是失败，也不是「已经送达」
               return json(res, 200, {
@@ -5869,6 +5974,46 @@ async function startWebServerInstance({
             log.error(`插件 ${pr[1]} 路由 ${sub} 出错: ${e.stack || e.message}`);
             return json(res, 500, { error: e.message });
           }
+        }
+
+        /**
+         * 小黄脸表情图（**不随框架分发**，用户点了才下）。
+         *
+         * 图落在 `data/faces/`，不放在 `web/faces/`：那里会被自更新整包覆盖，
+         * 用户下过一次的图下次升级就没了。
+         *
+         * 三条路由都在 authorized() 之后，和面板其它接口同等待遇。
+         */
+        if (pathname === '/api/faces/status' && req.method === 'GET') {
+          return json(res, 200, facesStatus(DIRS.data, facesNamesFile(WEB_ROOT)));
+        }
+        if (pathname === '/api/faces/download' && req.method === 'POST') {
+          if (facesStatus(DIRS.data, facesNamesFile(WEB_ROOT)).running)
+            return json(res, 409, { error: '正在下载中，稍等一下' });
+          const b = await readBody(req).catch(() => ({}));
+          /**
+           * **不 await**：250 张图要十几到几十秒，HTTP 请求挂那么久必被浏览器
+           * 或反代掐断，用户看到的是「点了没反应」。改成后台跑，前端轮询
+           * `/api/faces/status` 看进度。
+           */
+          downloadFaces({
+            dataDir: DIRS.data,
+            namesFile: facesNamesFile(WEB_ROOT),
+            force: Boolean((b as any)?.force),
+            log,
+          }).catch(() => {});
+          return json(res, 200, { ok: true, started: true });
+        }
+        if (pathname.startsWith('/api/faces/') && pathname.endsWith('.png') && req.method === 'GET') {
+          const id = pathname.slice('/api/faces/'.length, -'.png'.length);
+          const buf = await readFaceImage(DIRS.data, id);
+          if (!buf) return json(res, 404, { error: '这张表情图还没下载' });
+          res.writeHead(200, {
+            'Content-Type': 'image/png',
+            /** 文件名就是 faceId，内容永不变（QQ 换美术才换 id），可以长缓存 */
+            'Cache-Control': 'private, max-age=604800',
+          });
+          return res.end(buf);
         }
 
         return json(res, 404, { error: '接口不存在' });

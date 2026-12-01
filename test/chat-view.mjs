@@ -71,6 +71,116 @@ test('发消息五档：/api/send 接收 markdown / ark / media / msgId', () => 
   assert.match(cut, /20 \* 1024 \* 1024/, '富媒体要放宽 body 上限');
 });
 
+test('富媒体档：先上传拿 file_info 再按 msg_type=7 发（面板以前根本发不出去）', () => {
+  const start = serverSrc.indexOf("pathname === '/api/send'");
+  const cut = serverSrc.slice(start, start + 9000);
+  /**
+   * 面板给的是原始字节 `{fileType, fileData, fileName}`，官方要的是
+   * `media: {file_info}` + `msg_type=7`。以前原样塞进去、msg_type 还是 0，
+   * 报文对不上，「富媒体」页签和表情点选直发都是静默失败。
+   */
+  assert.match(cut, /rt\.api\.uploadMedia\(kind, target/, '服务端负责上传');
+  assert.match(cut, /payload\.media = \{ file_info: up\.file_info \}/, '官方只认 file_info');
+  assert.match(cut, /payload\.msgType = 7/, '富媒体必须 msg_type=7');
+  assert.match(cut, /富媒体上传失败/, '上传失败要回人话');
+});
+
+test('出站图留档：面板发出去的图进账本，回显不再是「图片未留存」', () => {
+  const start = serverSrc.indexOf("pathname === '/api/send'");
+  const cut = serverSrc.slice(start, start + 9000);
+  /** 发出去的图，原始字节只在请求体里那一份：富媒体只回 file_info，素材发完即删 */
+  assert.match(cut, /const ledgerSrc = \[\]/, '收字节');
+  assert.match(cut, /pushSrc\(fileData, '', '\(富媒体\)'\)/, '直传的字节也留档');
+  assert.match(cut, /mediaSrc: ledgerSrc/, '透传给 outbound 记账');
+  const ledger = fs.readFileSync(path.resolve('ts-src/ledger.ts'), 'utf8');
+  assert.match(ledger, /one\.buf\s*\n\s*\? await store\.saveBuffer/, 'saveMedia 支持 Buffer 源');
+  /**
+   * 上限和「超限要说话」。
+   *
+   * 以前单张 4MB、超出直接 return——用户发一张 AI 生成的大图，账本里就没图，
+   * 面板只剩文字，而日志里一个字都没有。
+   */
+  assert.match(cut, /12 \* 1024 \* 1024/, '单张放宽到约 9MB 原图');
+  assert.match(cut, /出站图没进账本/, '超限要记 warn，不能静默丢');
+  const ob = fs.readFileSync(path.resolve('ts-src/outbound.ts'), 'utf8');
+  assert.match(ob, /出站图只存下/, '存不全要记日志');
+  assert.ok(!/saveMedia\(rec, opts\.mediaSrc\)\.catch\(\(\) => \{\}\)/.test(ob), '不能再静默吞异常');
+});
+
+test('Ark 图片字段：能从表情库选、能粘贴，最终填公网地址', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const css = fs.readFileSync(path.resolve('web/style.css'), 'utf8');
+  /**
+   * 官方把模板 24 的 `#IMG#` 定义成 string 的「图片链接」，QQ 客户端拿这个
+   * 字符串自己去拉图——`qqbot-media://` 是服务端内部协议，客户端不认，
+   * 必须换公网地址。
+   *
+   * 模板 37（大图卡片）已经下线：字段名对得上、接口也返回成功，但发出去
+   * 对方客户端收不到。别再把它加回来，除非确认官方那边修了。
+   */
+  assert.match(app, /'#IMG#', '图片', '[^']+', 'image'/, '模板 24 标记图片字段');
+  assert.ok(!/'#METACOVER#'/.test(app), '模板 37 已下线（对端收不到）');
+  assert.ok(!/<option value="37"/.test(fs.readFileSync(path.resolve('web/index.html'), 'utf8')), '下拉里不该再有 37');
+  /** 渲染：输入框 + 选图按钮 + 缩略图 */
+  assert.match(app, /data-ark-pick="\$\{key\}"/, '每个图片字段一个选图按钮');
+  assert.match(app, /class="chat-ark-thumb"/, '有缩略图');
+  /** 选图模式：点表情面板的图不插正文，而是回填字段 */
+  assert.match(app, /if \(chat\.arkPick\) \{/, '选图模式分流');
+  assert.match(app, /chatArkFillImage\(key, showUrl \|\| url, name\)/, '选中的图转公网地址');
+  /** 粘贴 */
+  assert.match(app, /addEventListener\('paste'[\s\S]{0,300}chatArkUploadFile/, '字段支持粘贴图片');
+  assert.match(app, /getAsFile\(\)/, '从剪贴板取 File');
+  /** 上传换 previewUrl */
+  assert.match(app, /\/api\/media-images\/upload/, '走素材库上传换公网地址');
+  assert.match(app, /img\.previewUrl/, '填的是 previewUrl');
+  /** 关面板取消选图模式，否则下次点表情会莫名其妙回填 */
+  assert.match(app, /panel\.hidden\) \{ chat\.arkPick = ''/, '关面板取消选图');
+  /** 发完回收素材，别占官方 100 张配额 */
+  assert.match(app, /chatDropMediaImages\(chat\.arkUploaded\)/, '发完删素材');
+  assert.match(css, /\.chat-ark-field\.is-img \.chat-ark-thumb/, '缩略图样式');
+});
+
+test('出站引用：自己发的引用回复也要有引用条', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const ob = fs.readFileSync(path.resolve('ts-src/outbound.ts'), 'utf8');
+  /**
+   * 官方**出站**报文只有 `message_reference.message_id`，解不出被引用那条的
+   * `msg_idx` 和正文——而聊天页的引用条正好靠这两列。入站能显示是因为
+   * `message.js` 从官方报文里解出来了，出站没人解，只能在这里补。
+   */
+  assert.match(app, /body\.quote = \{ msgId: chat\.quote\.msgId/, '前端要把引用正文带上去');
+  assert.match(serverSrc, /ledger\.byMsgId\(refId\)/, '服务端按 msgId 反查账本');
+  assert.match(serverSrc, /quoteInfo \? \{ quote: quoteInfo \}/, '透传给 outbound');
+  assert.match(ob, /refMsgIdx: String\(opts\.quote\?\.msgIdx/, '记账写 ref_msg_idx');
+  assert.match(ob, /quoted: String\(opts\.quote\?\.content/, '记账写 quoted');
+  /** 反查不到时退化成只有正文，不能连文字都没有 */
+  assert.match(serverSrc, /if \(!quoteInfo && quote\?\.content\)/, '反查失败用面板正文兜底');
+});
+
+test('真账本：出站行带 refMsgIdx/quoted 时 history() 能读回', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roost-quote-'));
+  const ledger = createLedger({ file: path.join(dir, 'events.db'), botId: 'main', retentionDays: 0 });
+  ledger.open();
+  t.after(() => {
+    try { ledger.close(); } catch { /* 已关 */ }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 60 });
+  });
+  ledger.append({
+    id: 'in-1', kind: 'group', chatId: 'G1', userId: 'U1', userName: '甲',
+    content: '被引用的话', msgId: 'MID-1', msgIdx: 'IDX-1', raw: { timestamp: 1000 },
+  });
+  ledger.append({
+    id: 'out-1', kind: 'group', chatId: 'G1', userId: '', userName: '',
+    content: '我的引用回复', replyTo: 'MID-1', refMsgIdx: 'IDX-1', quoted: '被引用的话',
+  });
+  const rows = ledger.history({ chatId: 'G1', limit: 10 });
+  const out = rows.find((r) => r.content === '我的引用回复');
+  assert.ok(out, '出站行要在历史里');
+  assert.equal(out.refMsgIdx, 'IDX-1', '引用边要落库');
+  assert.equal(out.quoted, '被引用的话', '被引用正文要落库');
+  assert.equal(out.replyTo, 'MID-1', 'reply_to 是另一条边，也要在');
+});
+
 test('真账本：history() 给出 msgId/refMsgIdx/quoted，recent() 不给', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roost-chat-view-'));
   const ledger = createLedger({ file: path.join(dir, 'events.db'), botId: 'main', retentionDays: 0 });
@@ -154,8 +264,9 @@ test('合并转发：后端保留 children/author/附件，前端默认折叠且
   assert.match(clean, /e\.attachments/, '子消息的图片附件要保留');
   const appSrc = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   assert.match(appSrc, /function chatForwardHtml/, '要有折叠卡片渲染函数');
-  assert.match(appSrc, /<details class="chat-forward">/, '默认折叠（details 不加 open）');
-  assert.match(appSrc, /chatForwardHtml\(c\)/, '支持嵌套转发');
+  assert.match(appSrc, /<details class="chat-forward"/, '折叠卡片');
+  assert.ok(!/<details class="chat-forward" open>/.test(appSrc), '默认折叠（只有记过展开状态的才补 open）');
+  assert.match(appSrc, /chatForwardHtml\(c, ''/, '支持嵌套转发');
   assert.match(appSrc, /chat-forward-img/, '展开后子消息图片要渲染');
   /** 老账本的纯文本转发也要折叠 */
   assert.match(appSrc, /群聊的聊天记录/, '纯文本转发也要识别');
@@ -186,10 +297,56 @@ test('转发图片本地缓存：QQ 直链走后端落盘代理，域名白名�
   assert.match(appSrc, /data-qq-url/, '转发图片要标记直链');
 });
 
-test('Ark 模板与锅巴一致：三模板、空字段不发、#LIST# 用 obj_kv', () => {
+test('图文卡片 msg_type=8：和 Ark 放同一个下拉，走 card 字段', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.resolve('web/index.html'), 'utf8');
+  /**
+   * 官方 2026-10-28 新增的 `msg_type=8`，字段是
+   * `{type:'tuwen', content:{title, description, url, pic_url}}`。
+   * 它**不是 Ark 模板**（不需要 Ark 权限），但和 Ark 互斥（msg_type 单值），
+   * 所以放在同一个下拉里，天然保证不会同时发两种。
+   */
+  assert.match(htmlSrc, /<option value="tuwen" selected>图文卡片（msg_type=8）<\/option>/, '下拉里有图文卡片，且默认选中');
+  /** 默认必须是图文卡片：Ark 要权限，用户点开卡片模式应该先能直接发 */
+  const sel = htmlSrc.slice(htmlSrc.indexOf('<select id="chatArkTpl"'), htmlSrc.indexOf('</select>', htmlSrc.indexOf('<select id="chatArkTpl"')));
+  assert.ok(sel.indexOf('value="tuwen"') < sel.indexOf('value="23"'), '图文卡片排在 Ark 前面');
+  assert.match(htmlSrc, /<option value="23">Ark 23<\/option>/, 'Ark 23');
+  assert.match(htmlSrc, /<option value="24">Ark 24<\/option>/, 'Ark 24');
+  /** 字段表 */
+  assert.match(app, /tuwen: \{ name: '图文卡片', kind: 'card'/, 'tuwen 标记成 card 类型');
+  for (const k of ['title', 'description', 'url', 'pic_url']) {
+    assert.match(app, new RegExp(`\\['${k}', '`), `缺字段 ${k}`);
+  }
+  /** 构造：给扁平四字段，api 层再包成嵌套 */
+  assert.match(app, /return \{ card: \{ type: 'tuwen', content \} \}/, '构造 card 报文');
+  assert.match(app, /body\.card = built\.card/, '发送时走 card 字段');
+  assert.match(app, /else \{\s*\n\s*body\.ark = built/, '否则才走 ark');
+  assert.match(app, /至少要填标题或图片/, '空卡片拦住');
+  /** 后端透传 */
+  assert.match(serverSrc, /if \(card\)\s*\n?\s*payload\.card = card/, '/api/send 透传 card');
+  /** 入参校验：只给 card 不算「没内容」，否则点了发送直接 400 */
+  assert.match(serverSrc, /Boolean\(content \|\| markdown \|\| ark \|\| card \|\| media\)/, '入参校验认 card');
+  /** 空内容校验要认 card，否则点了发送提示「先输入内容」 */
+  assert.match(app, /!body\.ark && !body\.card && !body\.media/, '空校验认 card');
+  /** 气泡渲染 + 乐观气泡 */
+  assert.match(app, /function chatCardHtml/, '气泡渲染函数');
+  assert.match(app, /if \(e\?\.card\) parts\.push\(chatCardHtml\(e\.card\)\)/, '入站 elements 里的 card');
+  assert.match(app, /if \(m\?\.tuwenCard\) parts\.push\(chatCardHtml\(m\.tuwenCard\)\)/, '出站乐观气泡');
+  /**
+   * 回归：账本里的 `m.card` 是**群名片**。之前拿它判断图文卡片，
+   * 结果每条带群名片的消息都被画成一张「图文卡片（无内容）」。
+   */
+  assert.ok(!/chatCardHtml\(m\?\.card\)/.test(app), '不能用 m.card 判断图文卡片');
+  assert.match(app, /if \(!card \|\| typeof card !== 'object'\) return ''/, '非对象直接不渲染');
+  /** 链接只放行 http(s)，挡 javascript: */
+  assert.match(app, /x\.protocol === 'https:' \|\| x\.protocol === 'http:'/, '链接协议白名单');
+});
+
+test('Ark 模板与锅巴一致：23/24、空字段不发、#LIST# 用 obj_kv', () => {
   const appSrc = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   assert.match(appSrc, /const ARK_TEMPLATES = \{/, '要有模板定义');
-  for (const id of [23, 24, 37]) assert.match(appSrc, new RegExp(`\\b${id}: \\{ name:`), `缺模板 ${id}`);
+  /** 37 大图卡片已下线：发出去对端收不到，见 ARK_TEMPLATES 上方的注释 */
+  for (const id of [23, 24]) assert.match(appSrc, new RegExp(`\\b${id}: \\{ name:`), `缺模板 ${id}`);
   assert.match(appSrc, /if \(v\) kv\.push/, '空字段不发');
   assert.match(appSrc, /obj_kv/, '模板23 的 #LIST# 用官方 obj_kv 结构');
 });
@@ -216,7 +373,7 @@ test('自己发的消息有昵称：出站行没 author 时补机器人名，前
 
 test('被动窗口降级：/api/send 传 receivedAt，超窗自动转主动而不是报错', () => {
   const serverSrc = fs.readFileSync(path.resolve('ts-src/web/server.ts'), 'utf8');
-  const send = serverSrc.slice(serverSrc.indexOf("pathname === '/api/send'"), serverSrc.indexOf("pathname === '/api/send'") + 5000);
+  const send = serverSrc.slice(serverSrc.indexOf("pathname === '/api/send'"), serverSrc.indexOf("pathname === '/api/send'") + 9000);
   assert.match(send, /byMsgId\(String\(msgId\)\)/, '按 msgId 查接收时间');
   assert.match(send, /receivedAt,/, '把 receivedAt 传给 outbound');
   const out = fs.readFileSync(path.resolve('src/outbound.js'), 'utf8');
@@ -312,7 +469,9 @@ test('复制图片：剪贴板只认 PNG，非 PNG 先转码（GIF 会抛 not su
 test('粘贴图片：扩展名按文件头定，不照抄 File.type', () => {
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   assert.match(app, /function sniffImageExt/, '要有文件头嗅探');
-  assert.match(app, /name: `paste-\$\{Date\.now\(\)\}-\$\{idx\}\.\$\{ext\}`/, '粘贴文件名带嗅探出的扩展名');
+  /** 上传挪到发送时，扩展名在那一刻按字节定（`chatExtOfBlob`），不看 blob.type */
+  assert.match(app, /async function chatExtOfBlob/, '上传前按字节定扩展名');
+  assert.match(app, /const ext = sniffImageExt\(head\)/, '先嗅文件头');
   assert.ok(
     !/name: `paste-\$\{Date\.now\(\)\}\.png`/.test(app),
     '不能写死 .png：剪贴板里的 JPEG 常被报成 image/png，后端会报「扩展名与实际格式不符」',
@@ -533,10 +692,11 @@ test('收藏图片：认 media 的 t 字段 + 后端 url 代拉 + 回退 dataURL
   assert.match(svr, /NoSuchKey|拉取图片失败/, 'url 拉取失败提示');
 });
 
-test('素材库：点选 fetch 同源代理，失效给明确提示', () => {
+test('素材库：点选用同源代理做缩略图，失效的自动清掉', () => {
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
-  assert.ok(app.includes('insertImage(showUrl || url'), 'fetch 用同源代理');
-  assert.match(app, /这张素材已失效/, '失效提示');
+  /** 素材库原地址要票据、还跨域，`<img>` 一律走同源代理，不然输入框里是破图 */
+  assert.ok(app.includes('chatRichInsertImage(url, showUrl || url)'), '缩略图用同源代理');
+  assert.match(app, /这张素材已失效|已清理 \$\{n\} 张失效素材/, '失效要有明确提示');
 });
 
 test('图片占位符去重 + media 宽高字段 w/h', () => {
@@ -613,30 +773,123 @@ test('模式合并：单一输入框 + 按内容自动判断 text/markdown', () 
   assert.match(app, /图片.*链接.*加粗/s, '识别 md 语法特征');
 });
 
-test('表情：上传成 qqbot-media 插进正文，可和文字一起发', () => {
+test('表情：插进正文时不上传素材库，发送时才按形态选出口', () => {
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
-  assert.match(app, /api\('\/api\/media-images\/upload'/, '上传拿 qqbot-media');
-  assert.match(app, /emojiMediaCache/, '同图只上传一次');
   assert.match(app, /function chatRichInsertImage/, '插入真图片节点');
-  /** 素材库的 name 是 imageId 没有后缀，上传前必须补扩展名，否则被白名单拒 */
-  assert.match(app, /safeName/, '上传文件名补扩展名');
-  /** 输入框里把 `![](qqbot-media://…)` 渲染成本地缩略图 */
+  /** 节点上记的是「发送用地址」，不是上传结果：本地图是 `local:<id>` */
+  assert.match(app, /img\.dataset\.src = String\(src \|\| ''\)/, '记 data-src');
+  assert.ok(!/emojiMediaCache/.test(app), '不再「插入即上传」并缓存素材地址');
+  assert.match(app, /imgFiles\.set\(id, file\)/, '本地图字节留在内存');
   assert.match(app, /chat-input-emoji/, '输入框缩略图');
-  assert.match(app, /URL\.createObjectURL\(blob\)/, '本地 blob 预览');
+  assert.match(app, /URL\.createObjectURL\(file\)/, '本地 blob 预览');
   /** 可选指定大小：官方语法 `![#宽px #高px](url)` */
   assert.match(app, /chatEmojiW/, '宽度输入');
   assert.match(app, /chatEmojiH/, '高度输入');
-  assert.match(app, /#\$\{wantW\}px #\$\{wantH\}px/, '宽高都填原样用');
-  /** 只填高时按原图比例反算宽，不能当正方形处理 */
-  assert.match(app, /dim\.w \* wantH\) \/ dim\.h/, '只填高按比例算宽');
+  assert.match(app, /function chatEmojiApplySize/, '插入时应用尺寸');
+  /** 只填一边时按原图比例反算另一边，不能当正方形处理 */
+  assert.match(app, /Math\.round\(\(nw \* wantH\) \/ nh\)/, '只填高按比例算宽');
+  assert.match(app, /Math\.round\(\(nh \* wantW\) \/ nw\)/, '只填宽按比例算高');
   assert.match(app, /data-size-preset/, '预设按钮');
   /** 其它图片也要缩略图：富媒体档的文件 + 输入框里任意 ![](url) */
   assert.match(app, /chat-media-ico-img/, '富媒体档文件缩略图');
   assert.match(app, /chatRichGetMarkdown/, '序列化回 markdown');
+  assert.match(app, /function chatNodesToMarkdown/, '节点流 → markdown');
 });
 
-test('图片未留存：占位块而不是干巴巴的 [图片]', () => {
+test('发送出口判定：和 replyAuto 同一张表（单图纯文本不占素材库）', () => {
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const auto = fs.readFileSync(path.resolve('ts-src/reply-auto.ts'), 'utf8');
+  assert.match(app, /function chatPlanSend/, '面板要有判定函数');
+  assert.match(app, /function chatRichNodes/, '先切成有序节点流');
+  assert.match(app, /mode: withText \? 'media-text' : 'media'/, '单图+纯文本走富媒体');
+  assert.match(app, /const inMiddle = nodes\.some/, '图夹在文字中间才升级 markdown');
+  /** 框架那边也是这条规则：只有「图在中间」才必须图文混排 */
+  assert.match(auto, /const inMiddle = list\.some/, '框架同一条规则');
+  assert.match(app, /chatDropMediaImages\(uploaded\)/, '为混排上传的素材发完即删');
+});
+
+test('发送后输入框立刻清空：请求前清、失败再还原', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const start = app.indexOf('async function chatSend()');
+  const send = app.slice(start, app.indexOf('/** 消息模式切换', start));
+  /** 富媒体档里也有一条 `await api('/api/send')`（多文件逐个发），取最后那条才是主发送 */
+  const clearAt = send.indexOf('chatRichClear();');
+  const postAt = send.lastIndexOf("await api('/api/send'");
+  assert.ok(clearAt > 0 && postAt > 0, '两段都要在');
+  assert.ok(clearAt < postAt, '先清空输入框再发请求（否则一次往返都看得见旧文字）');
+  assert.match(send, /restoreInput = \(\) =>/, '失败要把内容放回输入框');
+  assert.match(send, /try \{ restoreInput\?\.\(\); \}/, '抛错也要还原（网络断时不能把内容弄丢）');
+  assert.match(send, /chatRichClear\(\{ dispose: true, keep: bubbleMedia\.map/, '成功后释放预览，但刚发的图先留着兜底');
+  assert.match(send, /chatPatchLocalMedia\(bubbleMedia, sentAt\)/, '账本没存上图就用本地预览顶上');
+});
+
+test('素材库死图：缩略图加载失败 → 复核一次 → 批量删', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  assert.match(app, /function chatSweepDeadMedia/, '清理函数');
+  assert.match(app, /naturalWidth === 0/, '识别破图');
+  assert.match(app, /imageIds: dead, confirm: true/, '批量删要带 confirm');
+  assert.match(app, /catch \{ \/\* 网络异常 ≠ 死图，跳过 \*\/ \}/, '网络异常不算死图');
+  assert.match(app, /if \(chat\.emojiTab === 'media'\) mediaSweepDone = false/, '切到素材库页签重新扫');
+});
+
+test('小黄脸表情图：不随安装包分发，点下载才落到 data/faces', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const css = fs.readFileSync(path.resolve('web/style.css'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.resolve('web/index.html'), 'utf8');
+  const facesSrc = fs.readFileSync(path.resolve('ts-src/web/faces.ts'), 'utf8');
+
+  /**
+   * 250 张 PNG 有 4MB，而多数人根本不看聊天记录——不能跟着 tarball 走。
+   * 名字表只有几十 KB，留着。
+   */
+  const bundled = fs.readdirSync(path.resolve('web/faces')).filter((f) => f.endsWith('.png'));
+  assert.equal(bundled.length, 0, `安装包里不该有表情图：${bundled.slice(0, 5).join(',')}`);
+  assert.ok(fs.existsSync(path.resolve('web/faces/names.json')), '名字表要留着');
+
+  /** 下载器：QFace 打底，QQ 空间兜底超级表情；图落 data/faces（自更新不覆盖） */
+  assert.match(facesSrc, /koishi\.js\.org\/QFace/, 'QFace 图源');
+  assert.match(facesSrc, /qzonestyle\.gtimg\.cn/, 'QQ 空间图源（超级表情只有这个）');
+  assert.match(facesSrc, /facesDirOf/, '落到 data/faces');
+  assert.match(facesSrc, /migrateBundledFaces/, '老版本自带的图要迁走，别让升级丢图');
+
+  /** 三条路由 */
+  assert.match(serverSrc, /pathname === '\/api\/faces\/status'/, '状态接口');
+  assert.match(serverSrc, /pathname === '\/api\/faces\/download'/, '下载接口');
+  assert.match(serverSrc, /pathname\.startsWith\('\/api\/faces\/'\)/, '取图接口');
+
+  /** 前端：从新路由取图，没有的回退成 [名字] */
+  assert.match(app, /return `\/api\/faces\/\$\{id\}\.png`/, '前端从新路由取图');
+  assert.match(app, /qqFaceAvail/, '按清单判断有没有图');
+  assert.match(app, /if \(!qqFaceAvail\) return ''/, '状态没到手先不渲染（否则一批必 404）');
+  assert.match(app, /if \(!qqFaceAvail\.has\(String\(id\)\)\) return ''/, '没图返回空串');
+  assert.match(app, /chat-inline-face-text/, '回退成 [名字]');
+  assert.ok(!/\? `<img class="chat-inline-face"[\s\S]{0,80}: full;/.test(app), '不能再把【表情:xx】原样露出来');
+  assert.match(css, /\.chat-inline-face-text/, '回退样式');
+  /** 运行时文件被删 / 损坏也要降级，不能只靠下载时的清单 */
+  assert.match(app, /addEventListener\('error'[\s\S]{0,400}chat-inline-face/, '加载失败兜底');
+
+  /** 两个下载入口：配置页按钮 + 聊天页提示条 */
+  assert.match(htmlSrc, /id="facesDownload"/, '配置页有下载按钮');
+  assert.match(htmlSrc, /id="chatFacesHint"/, '聊天页有提示条');
+  assert.match(app, /async function chatDownloadFaces/, '下载函数');
+  assert.match(app, /function chatPollFaces/, '进度轮询');
+});
+
+test('合并转发：单聊转发（「某人的聊天记录」）也要折叠成卡片', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  /**
+   * 单聊转发的标题是「张三的聊天记录」「A和B的聊天记录」，只认
+   * 「群聊的聊天记录」会让整条转发退化成一坨纯文本（`=== 消息 1 ===` 露在气泡里）。
+   */
+  assert.match(app, /const FORWARD_TITLE_RE = \/\^\\s\*\\\[/, '标题正则锚在正文开头');
+  assert.ok(!/\/群聊的聊天记录\/\.test/.test(app), '不能只认群聊标题');
+  assert.match(app, /function chatIsForwardText/, '统一判定函数');
+  assert.match(app, /chatIsForwardText\(raw\)/, '原文也判（账本洗过的是 content）');
+  assert.match(app, /match\(FORWARD_TITLE_RE\)\?\.\[1\] \|\| '群聊的聊天记录'/, '卡片标题跟着原文走');
+  assert.match(app, /一条消息都没有分隔符[\s\S]{0,200}if \(!items\.length\) \{/, '单条没有分隔符时整段当一条，别显示「无可读内容」');
+});
+
+test('图片未留存：占位块而不是干巴巴的 [图片]', () => {  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   const css = fs.readFileSync(path.resolve('web/style.css'), 'utf8');
   assert.match(app, /chat-img-wrap is-lost/, '识别未留存');
   assert.match(css, /content: '图片未留存'/, '占位文案');
@@ -659,6 +912,47 @@ test('连续消息分组：同人 5 分钟内隐藏头像昵称', () => {
   assert.match(app, /seq \? ' seq'/, '打 seq 标记');
   assert.match(css, /\.chat-msg\.seq > \.chat-avatar \{ visibility: hidden/, '隐藏头像');
   assert.match(css, /\.chat-msg\.seq \.chat-sender \{ display: none/, '隐藏昵称');
+});
+
+test('填了显示尺寸就必须走 markdown（富媒体报文没有尺寸字段）', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const api = fs.readFileSync(path.resolve('ts-src/api.ts'), 'utf8');
+  /** `msg_type=7` 只有 `media: {file_info}`，图多大由客户端按原图决定，塞不进尺寸 */
+  const sendMedia = api.slice(api.indexOf('async sendMedia('), api.indexOf('async sendMedia(') + 1200);
+  assert.match(sendMedia, /media: \{ file_info: up\.file_info \}/, '富媒体只带 file_info');
+  assert.ok(!/\bwidth\b|\bheight\b/.test(sendMedia), '富媒体没有宽高字段');
+  /** 所以「指定了尺寸」必须把出口升级成 markdown（唯一能写 `![#宽px #高px]` 的地方） */
+  assert.match(app, /const sized = images\.some\(\(n\) => n\.w \|\| n\.h\)/, '识别「指定了尺寸」');
+  assert.match(app, /canBytes && !sized\)/, '有尺寸就不能走富媒体');
+  /** 只填一边时另一边是异步算的：不先记上，图没 load 完就发送会判成「没填尺寸」 */
+  assert.match(app, /if \(wantW\) \{ img\.dataset\.w = String\(wantW\)/, '只填宽也要同步记一笔');
+  assert.match(app, /else \{ img\.dataset\.h = String\(wantH\)/, '只填高也要同步记一笔');
+  /** 缺的那一边按原图比例反算（官方语法只有「宽 高」顺序，缺一个写不进去） */
+  assert.match(app, /if \(wantW\) apply\(wantW, Math\.max\(1, Math\.round\(\(nh \* wantW\) \/ nw\)\)\)/, '只填宽按比例补高');
+  assert.match(app, /else apply\(Math\.max\(1, Math\.round\(\(nw \* wantH\) \/ nh\)\), wantH\)/, '只填高按比例补宽');
+});
+
+test('消息时间：每条下面都显示，分组也不藏', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const css = fs.readFileSync(path.resolve('web/style.css'), 'utf8');
+  /** 以前分组时 `display:none`，只有 hover 才冒出来——一个人连发几条就看不出发送时间 */
+  assert.ok(!/\.chat-msg\.seq \.chat-msg-time \{[^}]*display: none/.test(css), '分组不再隐藏时间');
+  assert.ok(!/\.chat-msg\.seq:hover \.chat-msg-time/.test(css), '不再靠 hover 才显示');
+  assert.match(app, /function chatMsgTimeText/, '统一的时间格式函数');
+  assert.match(app, /<div class="chat-msg-time">\$\{chatMsgTimeText\(m\?\.at\)\}/, '每条气泡都渲染时间');
+  /** 精确到秒：同一分钟连发几条时只有秒能分出先后 */
+  assert.match(app, /p\(d\.getSeconds\(\)\)/, '带秒');
+});
+
+test('合并转发展开状态跨重绘保留', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  /** 重绘是整体换 innerHTML，`<details open>` 活不过一次重绘（新消息一来就收回） */
+  assert.match(app, /forwardOpen: new Set\(\)/, '记一份展开状态');
+  assert.match(app, /chat\.forwardOpen\.has\(openKey\) \? ' open' : ''/, '渲染时按 key 补回 open');
+  assert.match(app, /addEventListener\('toggle'[\s\S]{0,400}\}, true\)/, 'toggle 不冒泡，捕获阶段接');
+  assert.match(app, /chat\.forwardOpen\.add\(key\)/, '展开记下来');
+  assert.match(app, /chat\.forwardOpen\.delete\(key\)/, '收起要删掉');
+  assert.match(app, /chat\.forwardOpen\.clear\(\)/, '换会话清空');
 });
 
 test('全站只用一条 SSE 连接（多连接会占满浏览器同域并发）', () => {
@@ -684,7 +978,7 @@ test('输入框图片：高度上限 6.6em（原 2.2em 的 3 倍）+ 右键设�
   assert.match(app, /function chatRichImageMenu/, '右键尺寸菜单');
   assert.match(app, /data-img-ok/, '确定按钮');
   /** 尺寸要写进 markdown：官方语法 `![#宽px #高px](url)` */
-  assert.match(app, /#\$\{w\}px #\$\{h\}px/, '序列化带尺寸');
+  assert.match(app, /#\$\{n\.w\}px #\$\{n\.h\}px/, '序列化带尺寸');
 });
 
 test('输入框：图片宽高双限制 + 高度可拖 + 按钮浮右下', () => {
@@ -724,12 +1018,15 @@ test('自己消息里的 @ 用气泡文字色（深色主题下白字白底看�
   assert.match(css, /\.chat-msg\.self \.chat-at[^}]*primary-ink/, '用 primary-ink');
 });
 
-test('粘贴图片：上传拿 qqbot-media 并插真图片节点', () => {
+test('粘贴图片：插真图片节点，不上传素材库', () => {
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   assert.match(app, /addEventListener\('paste', async/, '粘贴处理');
   assert.ok(app.includes("it.kind === 'file'"), '识别剪贴板文件项');
   assert.ok(app.includes("startsWith('image/')"), '只认图片');
-  assert.match(app, /name: `paste-\$\{Date\.now\(\)\}-\$\{idx\}\.\$\{ext\}`/, '上传文件名带（嗅探出来的）扩展名');
+  /** 粘贴只是「挂进输入框」，发送时才上传/直传——否则粘一张看两眼就多一张死素材 */
+  assert.match(app, /chatRichInsertLocalFile\(file\)/, '走本地文件插入');
+  assert.match(app, /return chatRichInsertImage\(`local:\$\{id\}`, preview\)/, '地址记成 local:<id>');
+  assert.ok(!/name: `paste-/.test(app), '粘贴时不再上传');
 });
 
 test('@ 昵称兜底：本条没有昵称时用同人的其它消息', () => {
