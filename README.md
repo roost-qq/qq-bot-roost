@@ -8,9 +8,9 @@
 
 <img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?logo=node.js&logoColor=white" alt="Node.js 22.13+">
 <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="零依赖">
-<img src="https://img.shields.io/badge/tests-1631%20passed-brightgreen" alt="测试 1631 项">
+<img src="https://img.shields.io/badge/tests-1635%20passed-brightgreen" alt="测试 1635 项">
 <img src="https://img.shields.io/badge/plugins-JS%20%7C%20Python%20%7C%20Go%20%7C%20any-blue" alt="多语言插件">
-<img src="https://img.shields.io/badge/version-1.2.3-blueviolet" alt="版本 1.2.3">
+<img src="https://img.shields.io/badge/version-1.2.4-beta.2-blueviolet" alt="版本 1.2.4-beta.2">
 <img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="AGPL-3.0-only">
 <a href="https://github.com/roost-qq/qq-bot-roost/actions"><img src="https://img.shields.io/github/actions/workflow/status/roost-qq/qq-bot-roost/ci.yml?branch=master" alt="CI"></a>
 
@@ -152,7 +152,7 @@
 
 **可视化面板**
 
-- **分组导航**：侧栏分五组——运行（概览 / 统计 / 日志）、诊断（事件 / 可达性 / 投递 / 账本 / 查询）、管理（配置 / 开放平台 / 身份 / 群组 / 权限 / 素材 / 通知 / 外接）、扩展（插件管理）、系统（外观 / 关于），
+- **分组导航**：侧栏分五组——运行（概览 / 统计 / 日志）、诊断（事件 / 可达性 / 投递 / 账本 / 消息 / 查询）、管理（配置 / 开放平台 / 身份 / 群组 / 权限 / 素材 / 通知 / 外接）、扩展（插件管理）、系统（外观 / 关于），
   **插件自己注册的页面也挂在「扩展」组下**——插件装多了不会把侧栏挤爆
 - **体检**：打开面板先跑一遍，凭证 / 连接 / intents / 目录权限 / 面板暴露面
   一次查完，出问题直接摆在最上面并告诉你该去哪儿改
@@ -329,6 +329,7 @@ ROOST_NO_SYSTEM_PROXY=1 node src/main.js
 | | 可达性 | 机器人能否主动发言（靠入群 / 退群 / 加好友等事件维护） |
 | | 投递 | 出站投递状态与失败原因 |
 | | 账本 | 每个会话的历史消息：发言人缩略头像 / 群名片 / QQ 昵称、会话显示群名，支持导出与按条件删除 |
+| | 消息 | **聊天式消息记录**：会话列表 + 气泡流 + 实时增量，按官方 msgId 去重；能发普通 / MD / Ark / 富媒体消息、msg_id 被动回复、撤回（含撤别人，无权限报官方错误）、引用回复、合并转发、本地表情收藏、头像信息卡、@ 补全；手机单栏适配 |
 | | 查询 | 跨会话检索：关键词（多词默认全中，无结果自动放宽）+ 发言人（昵称 / openid / QQ号）+ 时间；另有**人物反查**：给昵称 / QQ号 / openid 任一个，查出这个人的其它字段，openid 一键复制 |
 | **管理** | 配置 | 凭证、intents 勾选、命令前缀、白名单、限流、去重窗口、消息日志、日志级别、面板端口 / 密钥；底部**实例锁**：哪个 AppID 被哪个进程占着、残留记录一键清 |
 | | 开放平台 | 扫码登录、开发者后台里的机器人资料 / 回调 / 白名单（与本机「配置」页不是一回事） |
@@ -510,7 +511,7 @@ bot/
 │   ├── selftest.mjs            框架自检（719 项）
 │   ├── e2e.mjs                 端到端测试（260 项，起真实服务打接口）
 │   ├── qrlogin.mjs             扫码建机器人（8 项）
-│   └── deps.mjs                插件依赖安装（11 项）
+│   └── deps.mjs                插件依赖安装（14 项）
 ├── web/                        面板前端（原生 JS/CSS，无构建）
 └── docs/
 ```

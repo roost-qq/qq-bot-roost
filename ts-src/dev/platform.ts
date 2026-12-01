@@ -51,6 +51,21 @@ const sessionFile = () => path.join(DIRS.data, 'dev-session.json');
  * 那台机器上装的是绿色版/自定义路径，这个事实不会因为登出而改变。
  */
 const browserFile = () => path.join(DIRS.data, 'dev-browser.json');
+/** 自动换票的浏览器模式：只影响 401 时的后台换票，不影响手动扫码 */
+const browserModeFile = () => path.join(DIRS.data, 'dev-browser-mode.json');
+/** 合法模式；读配置时收敛到这三个值 */
+export const DEV_BROWSER_MODES: readonly string[] = Object.freeze(['headless', 'window', 'off']);
+/**
+ * 环境变量覆盖（优先级高于面板设置）。保留老变量兼容升级：
+ * ROOST_DEV_BROWSER_MODE > ROOST_DEV_AUTO_RELOGIN=0 > ROOST_DEV_REFRESH_MODE=window
+ */
+export function browserModeFromEnv(env: any = process.env): string {
+  const raw = String(env.ROOST_DEV_BROWSER_MODE ?? '').toLowerCase().trim();
+  if (DEV_BROWSER_MODES.includes(raw)) return raw;
+  if (String(env.ROOST_DEV_AUTO_RELOGIN ?? '') === '0') return 'off';
+  if (String(env.ROOST_DEV_REFRESH_MODE ?? '').toLowerCase() === 'window') return 'window';
+  return '';
+}
 
 /**
  * 从一段文本里抠出 Cookie。
@@ -364,11 +379,44 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
    * 刚才那个请求。用户体验上就是「卡了一下，然后自己好了」。
    *
    * 三道闸，缺一不可：
-   *   · `ROOST_DEV_AUTO_RELOGIN=0` 可整体关掉（自动化环境不该突然弹窗）
+   *   · 浏览器模式为 off 时整体关掉（自动化环境不该突然弹窗）
    *   · 20 秒内只尝试一次（否则一串并发请求会各开一次窗）
    *   · 续期过程中不再重入（续期自己要校验票据，校验失败会再触发一次 401）
    */
-  let autoRenewDisabled = String(process.env.ROOST_DEV_AUTO_RELOGIN ?? '') === '0';
+  let configuredBrowserMode = 'headless';
+  let browserModeLoaded: Promise<string> | null = null;
+  async function loadBrowserMode() {
+    try {
+      const j = JSON.parse(await fs.readFile(browserModeFile(), 'utf8'));
+      const raw = String(j?.mode ?? '').toLowerCase().trim();
+      if (DEV_BROWSER_MODES.includes(raw)) configuredBrowserMode = raw;
+    } catch { configuredBrowserMode = 'headless'; }
+    return configuredBrowserMode;
+  }
+  function ensureBrowserMode() {
+    browserModeLoaded ??= loadBrowserMode();
+    return browserModeLoaded;
+  }
+  /** 生效模式：环境变量 > 面板配置 > 默认 headless */
+  function resolveBrowserMode() {
+    return browserModeFromEnv() || configuredBrowserMode || 'headless';
+  }
+  /** 面板改模式：落盘 + 本次运行立刻生效（环境变量存在时仍以它为准） */
+  async function setBrowserMode(mode: any) {
+    const raw = String(mode ?? '').toLowerCase().trim();
+    if (!DEV_BROWSER_MODES.includes(raw))
+      throw Object.assign(new Error(`浏览器模式只能是 ${DEV_BROWSER_MODES.join(' / ')}`), { http: 400, code: 'BAD_BROWSER_MODE' });
+    configuredBrowserMode = raw;
+    browserModeLoaded = Promise.resolve(raw);
+    try {
+      await fs.mkdir(DIRS.data, { recursive: true });
+      await fs.writeFile(browserModeFile(), JSON.stringify({ mode: raw, at: Date.now() }, null, 2), { mode: 0o600 });
+    } catch (e: any) {
+      log(`[dev] 保存浏览器模式失败（本次运行仍生效）：${e?.message ?? e}`);
+    }
+    log(`[dev] 自动换票浏览器模式：${raw}${browserModeFromEnv() ? '（环境变量覆盖中，面板设置暂不生效）' : ''}`);
+    return { mode: raw, effective: resolveBrowserMode() };
+  }
   let autoRenewAt = 0;
   let autoRenewing = false;
   let autoRenewPromise = null;
@@ -394,7 +442,9 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
      */
     await ensurePref();
     if (rememberOff) return false;
-    if (autoRenewDisabled || suspendAutoRenew || autoRenewing) return false;
+    await ensureBrowserMode();
+    /** off = 完全不启动浏览器换票；自检仍如实记录票据不可用 */
+    if (resolveBrowserMode() === 'off' || suspendAutoRenew || autoRenewing) return false;
     if (Date.now() < autoRenewBackoffUntil) return false;
 
     /**
@@ -459,7 +509,9 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
      * initialization`，而且这一抛发生在 try 外面，`autoRenewing` 就永远卡在
      * true，后续所有自动续期都被自己的闸挡住（面板一直显示「正在换票」）。
      */
-    const wantWindow = String(process.env.ROOST_DEV_REFRESH_MODE ?? '').toLowerCase() === 'window';
+    /** 生效模式（环境变量 > 面板配置）；off 已在上面挡掉，这里只会是 headless / window */
+    const mode = resolveBrowserMode();
+    const wantWindow = mode === 'window';
     const headless = !wantWindow;
 
     autoRenewAt = Date.now();
@@ -499,7 +551,7 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
             const why = r?.message || '没换到新票，需要手动扫码登录';
             autoRenewInfo = {
               at: Date.now(), ok: false, reason: r?.reason || 'failed',
-              message: headless ? `${why}（后台模式；设 ROOST_DEV_REFRESH_MODE=window 可看窗口）` : why,
+              message: headless ? `${why}（后台模式；面板可改成有头窗口）` : why,
             };
             // 失败一次就退避：别让「登录态真没了」变成「隔 20 秒开一次浏览器」
             autoRenewBackoffUntil = Date.now() + 5 * 60_000;
@@ -645,6 +697,8 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
   };
 
   async function load() {
+    /** 浏览器模式先加载：401 可能早于 load 完成就触发换票 */
+    await ensureBrowserMode();
     try {
       const text = await fs.readFile(sessionFile(), 'utf8');
       const json = JSON.parse(text);
@@ -945,7 +999,13 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
        * 面板要能说明「刚才那个窗口是干嘛的」，否则用户只会看到浏览器自己弹出来。
        */
       autoRelogin: {
-        enabled: !autoRenewDisabled,
+        /** 生效模式：off = 完全不启动浏览器换票；headless/window = 后台/可见 */
+        mode: resolveBrowserMode(),
+        /** 面板配置的模式（环境变量覆盖时与 mode 不同） */
+        configuredMode: configuredBrowserMode,
+        /** 环境变量是否覆盖了面板设置 */
+        envOverride: Boolean(browserModeFromEnv()),
+        enabled: resolveBrowserMode() !== 'off',
         /**
          * 防重入闸当前是开还是关。
          *
@@ -1575,6 +1635,7 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
       { name: 'login.import', scope: 'manage', desc: '备选：导入浏览器 Cookie 或 cURL', args: ['input', 'remember?'] },
       { name: 'login.logout', scope: 'manage', desc: '清除本机登录态（同时关掉扫码窗口）', args: [] },
       { name: 'browser.set', scope: 'manage', desc: '指定扫码用的浏览器可执行文件路径（空 = 自动探测）', args: ['path'] },
+      { name: 'browser.mode', scope: 'manage', desc: '自动换票的浏览器模式：headless（后台）/ window（可见）/ off（完全关闭）', args: ['mode'] },
     ];
   }
 
@@ -1589,6 +1650,7 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
     loginImport,
     logout,
     setBrowserPath,
+    setBrowserMode,
     listBots,
     getBot,
     focus,

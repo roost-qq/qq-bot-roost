@@ -60,7 +60,13 @@
     不要复制出第二套 [data-tab] 按钮 —— activateTab() 用 `b === btn` 高亮，
     重复 data-tab 会导致只有第一处亮。
     .tab-group / .tab-parent / .tab-menu 三件套和 #pluginPageItems 是
-    closeTabMenus()、loadPluginPages() 的硬依赖，类名与 id 一律不能改。
+    setGroupCollapsed()、loadPluginPages() 的硬依赖，类名与 id 一律不能改。
+    data-group 的值同时是 localStorage 里「哪几组折起来了」的键，改名等于丢用户偏好。
+
+    结构分三段：
+      .nav-pinned  置顶三项，不进手风琴（每天要点几十次，折叠一层就多一次点击）
+      .tab-group   5 个可折叠分组，标题上的 .nav-count 是项数
+      .nav-foot    吸底的「关于」，不参与折叠
   -->
   <nav class="app-nav" id="mainNav" aria-label="主导航">
     <div class="nav-head">
@@ -73,31 +79,81 @@
     </div>
 
     <div class="nav-scroll">
-      <div class="tab-group" data-group="run">
-        <button class="tab tab-parent" data-icon="运" aria-label="运行" aria-haspopup="true" aria-expanded="false">
+      <!--
+        置顶：每天都要看的，不折进分组，始终直接可见。
+        带图标是为了 60px 图标条那一档（平板）——那里只放得下图标，
+        没有图标的项会退化成两三个字挤在 60px 里。
+      -->
+      <div class="nav-pinned">
+        <button class="tab-item active" data-tab="overview" data-primary>
           <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
-            <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            <path d="M4 11l8-6.5 8 6.5v8.5a1 1 0 0 1-1 1h-4.5V14h-5v6.5H5a1 1 0 0 1-1-1z"/>
           </svg>
-          <span class="nav-label">运行</span>
+          <span class="nav-label">概览</span>
+        </button>
+        <button class="tab-item" data-tab="chat" data-primary>
+          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.5 11.6a7.9 7.9 0 0 1-11.6 7L4.5 20l1.3-4.2A7.9 7.9 0 1 1 20.5 11.6z"/>
+          </svg>
+          <span class="nav-label">消息</span>
+        </button>
+        <button class="tab-item" data-tab="logs" data-primary>
+          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 6h16M4 12h16M4 18h10"/>
+          </svg>
+          <span class="nav-label">日志</span>
+        </button>
+      </div>
+
+      <div class="tab-group" data-group="plugin">
+        <button class="tab tab-parent" data-icon="插" aria-label="插件" aria-haspopup="true" aria-expanded="false">
+          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 4h6v2a2 2 0 1 0 4 0V4h6v6h-2a2 2 0 1 0 0 4h2v6h-6v-2a2 2 0 1 0-4 0v2H4v-6h2a2 2 0 1 0 0-4H4V4z"/>
+          </svg>
+          <span class="nav-label">插件</span>
+          <span class="nav-count" id="navCountPlugin">1</span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
         <div class="tab-menu" hidden>
-          <button class="tab-item active" data-tab="overview" data-primary>概览</button>
-          <button class="tab-item" data-tab="stats">统计</button>
-          <button class="tab-item" data-tab="logs" data-primary>日志</button>
+          <button class="tab-item" data-tab="plugins">插件管理</button>
+          <!-- 插件注册的页面挂到这里，见 loadPluginPages() -->
+          <div class="tab-menu-sep" id="pluginPageSep" hidden></div>
+          <div class="tab-menu-label" id="pluginPageLabel" hidden>插件页面</div>
+          <div class="tab-menu-sub" id="pluginPageItems"></div>
         </div>
       </div>
 
-      <div class="tab-group" data-group="diagnose">
-        <button class="tab tab-parent" data-icon="诊" aria-label="诊断" aria-haspopup="true" aria-expanded="false">
+      <div class="tab-group" data-group="data">
+        <button class="tab tab-parent" data-icon="数" aria-label="数据" aria-haspopup="true" aria-expanded="false">
+          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 20V11M10 20V5M16 20v-6M22 20H2"/>
+          </svg>
+          <span class="nav-label">数据</span>
+          <span class="nav-count" id="navCountData">4</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 9l6 6 6-6"/>
+          </svg>
+        </button>
+        <div class="tab-menu" hidden>
+          <button class="tab-item" data-tab="stats">统计</button>
+          <button class="tab-item" data-tab="ledger">账本</button>
+          <button class="tab-item" data-tab="search">查询</button>
+          <!-- 素材：机器人级 Markdown 图床，上传后得到 qqbot-media:// 引用 -->
+          <button class="tab-item" data-tab="media">素材</button>
+        </div>
+      </div>
+
+      <div class="tab-group" data-group="probe">
+        <button class="tab tab-parent" data-icon="查" aria-label="排查" aria-haspopup="true" aria-expanded="false">
           <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M2 12h4l3-7 4 14 3-7h6"/>
           </svg>
-          <span class="nav-label">诊断</span>
+          <span class="nav-label">排查</span>
+          <span class="nav-count" id="navCountProbe">5</span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 9l6 6 6-6"/>
@@ -107,80 +163,67 @@
           <button class="tab-item" data-tab="events">事件</button>
           <button class="tab-item" data-tab="reach">可达性</button>
           <button class="tab-item" data-tab="delivery">投递</button>
-          <button class="tab-item" data-tab="ledger">账本</button>
-          <button class="tab-item" data-tab="search">查询</button>
           <!-- 沙盒：不接真 QQ 就能往管线里喂假消息，验证命令/中间件/插件 -->
           <button class="tab-item" data-tab="sandbox">沙盒</button>
-        </div>
-      </div>
-
-      <div class="tab-group" data-group="manage">
-        <button class="tab tab-parent" data-icon="管" aria-label="管理" aria-haspopup="true" aria-expanded="false">
-          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3"/>
-            <circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>
-          </svg>
-          <span class="nav-label">管理</span>
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6"/>
-          </svg>
-        </button>
-        <div class="tab-menu" hidden>
-          <button class="tab-item" data-tab="config" data-primary>配置</button>
-          <!-- 开放平台：开发者后台里的机器人配置（资料/回调/白名单），
-               和「配置」页不是一回事——那边改的是本机运行时 -->
-          <button class="tab-item" data-tab="dev">开放平台</button>
-          <!-- 身份：QQ号 / 群号 ↔ openid。常用页而不是设置项 -->
-          <button class="tab-item" data-tab="identity">身份</button>
-          <button class="tab-item" data-tab="groups">群组</button>
-          <button class="tab-item" data-tab="roles">权限</button>
-          <!-- 素材：机器人级 Markdown 图床，上传后得到 qqbot-media:// 引用 -->
-          <button class="tab-item" data-tab="media">素材</button>
-          <!-- 通知：SMTP 邮箱配置 + 普通成员自助绑定 -->
-          <button class="tab-item" data-tab="notify">通知</button>
           <!-- 外接：上=自有宿主协议，下=OneBot v11，共用按需依赖 -->
           <button class="tab-item" data-tab="onebot">外接</button>
         </div>
       </div>
 
-      <div class="tab-group" data-group="plugins">
-        <button class="tab tab-parent" data-icon="扩" aria-label="扩展" aria-haspopup="true" aria-expanded="false">
+      <div class="tab-group" data-group="setup">
+        <button class="tab tab-parent" data-icon="配" aria-label="配置" aria-haspopup="true" aria-expanded="false">
           <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 4h6v2a2 2 0 1 0 4 0V4h6v6h-2a2 2 0 1 0 0 4h2v6h-6v-2a2 2 0 1 0-4 0v2H4v-6h2a2 2 0 1 0 0-4H4V4z"/>
+            <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3"/>
+            <circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>
           </svg>
-          <span class="nav-label">扩展</span>
+          <span class="nav-label">配置</span>
+          <span class="nav-count" id="navCountSetup">5</span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
         <div class="tab-menu" hidden>
-          <button class="tab-item" data-tab="plugins" data-primary>插件管理</button>
-          <!-- 插件注册的页面挂到这里，见 loadPluginPages() -->
-          <div class="tab-menu-sep" id="pluginPageSep" hidden></div>
-          <div class="tab-menu-label" id="pluginPageLabel" hidden>插件页面</div>
-          <div class="tab-menu-sub" id="pluginPageItems"></div>
+          <button class="tab-item" data-tab="config">配置</button>
+          <button class="tab-item" data-tab="groups">群组</button>
+          <!-- 身份：QQ号 / 群号 ↔ openid。常用页而不是设置项 -->
+          <button class="tab-item" data-tab="identity">身份</button>
+          <button class="tab-item" data-tab="roles">权限</button>
+          <!-- 通知：SMTP 邮箱配置 + 普通成员自助绑定 -->
+          <button class="tab-item" data-tab="notify">通知</button>
         </div>
       </div>
 
       <div class="tab-group" data-group="system">
         <button class="tab tab-parent" data-icon="系" aria-label="系统" aria-haspopup="true" aria-expanded="false">
           <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>
+            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>
           </svg>
           <span class="nav-label">系统</span>
+          <span class="nav-count" id="navCountSystem">2</span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
         <div class="tab-menu" hidden>
+          <!-- 开放平台：开发者后台里的机器人配置（资料/回调/白名单），
+               和「配置」页不是一回事——那边改的是本机运行时 -->
+          <button class="tab-item" data-tab="dev">开放平台</button>
           <!-- 外观：明暗 / 底色 / 配色 / 导入导出。纯本机浏览器偏好，不碰服务端 -->
           <button class="tab-item" data-tab="appearance">外观</button>
-          <button class="tab-item" data-tab="about">关于</button>
         </div>
       </div>
+    </div>
+
+    <!-- 吸底：关于不参与折叠，永远贴在侧栏最下面 -->
+    <div class="nav-foot">
+      <button class="tab-item" data-tab="about">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>
+        </svg>
+        <span class="nav-label">关于</span>
+      </button>
     </div>
 
     <button class="nav-more" id="navMore" aria-label="全部功能" aria-expanded="false">
@@ -483,6 +526,7 @@
       <div class="box-hd">
         <h3>上传图片</h3>
         <span class="hint" id="mediaQuota">素材库读取中…</span>
+        <button type="button" class="btn small" id="mediaCleanStale" title="删掉官方已清理、预览加载失败的素材">清理失效</button>
       </div>
       <div class="hint">
         单张 ≤10MB，支持 png / jpeg / gif / webp。上传后得到
@@ -708,6 +752,19 @@
           <input type="checkbox" id="devScanRemember" checked> 记住登录（默认开启，改完立即生效）
         </label>
         <p class="hint" id="devRememberMsg"></p>
+        <!--
+          自动换票的浏览器模式：只影响 401 时的后台换票，不影响手动扫码。
+          off = 完全不启动浏览器（适合无 GUI 服务器 / 自动化环境）。
+          环境变量 ROOST_DEV_BROWSER_MODE 优先级更高，后端会在状态里回显是否被覆盖。
+        -->
+        <label style="display:block;margin-top:10px">自动换票浏览器
+          <select id="devBrowserMode" style="max-width:22em">
+            <option value="headless">后台无窗（默认）</option>
+            <option value="window">有头窗口（排障用）</option>
+            <option value="off">完全关闭（不自动换票）</option>
+          </select>
+        </label>
+        <p class="hint" id="devBrowserModeMsg" style="margin-top:4px"></p>
         <!--
           自动续期说明放在这里：票据一过期，框架会用扫码窗口那个 profile
           自己开一次浏览器换新票、拿到就关。不写清楚的话，用户只会看到
@@ -1038,6 +1095,24 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
           可能有奇妙的作用（），<b>勾选后立即生效、不用点保存也不用重启</b>。
           带说明文字的图片（<code>replyImage(..., { text })</code>）不受影响；
           视频 / 语音 / 文件的 content 官方会忽略，勾上也没有副作用。
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="box-hd"><h3>聊天记录表情图</h3><span class="hint">不随安装包分发</span></div>
+        <div class="hint" id="facesStatusMsg">正在检查…</div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+          <button type="button" class="btn small primary" id="facesDownload">下载表情图</button>
+          <button type="button" class="btn small" id="facesRefresh">刷新状态</button>
+          <span class="hint" id="facesProgress"></span>
+        </div>
+        <div class="hint" style="margin-top:8px">
+          聊天记录里的 <code>【表情: 微笑】</code> 要画成小黄脸，需要 QQ 那套表情图。
+          这些图有 4MB 左右、而且多数人根本不看聊天记录，所以<b>没有打进安装包</b>，
+          点上面的按钮才下载到 <code>data/faces/</code>（自更新不会覆盖这里）。<br>
+          图来自 Koishi 的 QFace 和 QQ 空间图源，都是腾讯官方资源。QQ 早就删掉的
+          旧版表情（闪电、足球…）任何源都拿不到，会显示成 <code>[闪电]</code> 这样的文字。
+          没下载也不影响收发消息，只是表情显示成文字。
         </div>
       </div>
 
@@ -1375,6 +1450,156 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </table>
       </div>
     </div>
+  </section>
+
+  <!-- 消息记录（框架原生聊天式视图） -->
+  <section id="tab-chat" class="panel">
+    <div class="box chat-box">
+      <div class="chat-body">
+        <aside class="chat-side" id="chatSide">
+          <div class="chat-side-bar">
+            <div class="chat-tabs" role="tablist">
+              <button type="button" class="btn small chat-kind active" data-kind="group">群聊</button>
+              <button type="button" class="btn small chat-kind" data-kind="c2c">私聊</button>
+            </div>
+            <input id="chatSearch" class="chat-search" placeholder="搜索群名 / 群号 / 昵称" aria-label="搜索会话">
+          </div>
+          <div class="chat-sessions" id="chatSessions"><div class="empty">加载中…</div></div>
+        </aside>
+        <main class="chat-main" id="chatMain">
+          <div class="chat-head" id="chatHead" hidden>
+            <button type="button" class="btn small chat-back" id="chatBack">‹ 返回</button>
+            <span class="chat-title" id="chatTitle"></span>
+            <span class="chat-gap"></span>
+            <button type="button" class="btn small" id="chatReload" title="重新加载">刷新</button>
+          </div>
+          <div class="chat-notes" id="chatNotes"></div>
+          <div class="chat-msgs" id="chatMsgs" tabindex="0">
+            <div class="empty" id="chatEmpty">选一个会话开始查看消息</div>
+          </div>
+          <button type="button" class="chat-new" id="chatNew" hidden>↓ 有新消息</button>
+          <div class="chat-sse-warn" id="chatSseWarn" hidden>实时连接断开，正在重连…</div>
+          <!--
+            表情图没下载时的提示：不下载也能正常收发消息，只是聊天记录里的
+            `【表情: 微笑】` 会显示成 `[微笑]` 文字。点这里直接下，不用去配置页找。
+          -->
+          <div class="chat-sse-warn" id="chatFacesHint" hidden>
+            聊天记录里的表情图还没下载 · <a href="#" id="chatFacesDownload">点这里下载（约 4MB）</a>
+          </div>
+          <div class="chat-composer" id="chatComposer" hidden>
+            <!-- 拖动手柄贴整个输入框的上边缘：往上拖 = 整块变高，压缩上方会话区 -->
+            <div class="chat-resize-handle" id="chatResizeHandle" title="拖动调整高度"></div>
+            <!--
+              工具栏：模式 + 表情全用简洁图标放一行。
+              文本和 Markdown 合成一个输入框，发送时按内容自动判断走哪条。
+            -->
+            <div class="chat-modes" role="tablist">
+              <button type="button" class="chat-ico chat-mode active" data-mode="text" title="消息" aria-label="消息">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.9 9.9 0 0 1-4-.9L3 21l1.9-4.6a8.4 8.4 0 0 1-.9-3.9 8.4 8.4 0 0 1 8.4-8.4 8.4 8.4 0 0 1 8.6 8.4z"/></svg>
+              </button>
+              <button type="button" class="chat-ico chat-mode" data-mode="ark" title="卡片（Ark 模板 / 图文卡片）" aria-label="卡片">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14h8"/></svg>
+              </button>
+              <button type="button" class="chat-ico chat-mode" data-mode="media" title="富媒体" aria-label="富媒体">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5 11.6 20a5 5 0 0 1-7-7l8-8a3.3 3.3 0 0 1 4.7 4.7l-8 8a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/></svg>
+              </button>
+              <button type="button" class="chat-ico" id="chatEmojiBtn" title="表情" aria-label="表情">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="9.5" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="9.5" r="1" fill="currentColor" stroke="none"/></svg>
+              </button>
+            </div>
+            <div class="chat-quote" id="chatQuote" hidden></div>
+            <div class="chat-input-row" id="chatTextRow">
+              <div class="chat-input-wrap">
+                <div class="chat-input-hl" id="chatTextHl" aria-hidden="true"></div>
+                <textarea id="chatText" rows="3" placeholder="输入消息，Enter 发送…"></textarea>
+              </div>
+            </div>
+            <div class="chat-md-row" id="chatMdRow" hidden>
+              <!--
+                富文本输入框：图片和 @ 是真正的 DOM 节点（contenteditable=false），
+                退格会整段删掉，不像 textarea 那样留一串「透明字符」。
+              -->
+              <div class="chat-input-wrap">
+                <div id="chatMd" class="chat-rich" contenteditable="true" role="textbox"
+                     aria-multiline="true" data-placeholder="输入消息…"></div>
+              </div>
+            </div>
+            <!-- Ark：模板 + 官方占位符字段，空字段不发（对齐锅巴） -->
+            <!-- 注意：类名不能叫 chat-ark-row，那个是 Ark 消息渲染的 flex 行，会把模板和字段挤成一行 -->
+            <div class="chat-ark-input" id="chatArkRow" hidden>
+              <div class="chat-ark-head">
+                <label>模板
+                  <select id="chatArkTpl">
+                    <!-- 默认就是图文卡片：不需要 Ark 权限，开箱能用；Ark 模板要手动选 -->
+                    <option value="tuwen" selected>图文卡片（msg_type=8）</option>
+                    <option value="23">Ark 23</option>
+                    <option value="24">Ark 24</option>
+                  </select>
+                </label>
+                <span class="hint">留空的字段不会发出去</span>
+              </div>
+              <div class="chat-ark-fields" id="chatArkFields"></div>
+            </div>
+            <!-- 富媒体：多文件，类型按 MIME/扩展名自动判定（对齐锅巴） -->
+            <div class="chat-media-row" id="chatMediaRow" hidden>
+              <div class="chat-media-head">
+                <button type="button" class="btn small" id="chatMediaPick">选择文件</button>
+                <input type="file" id="chatMediaFile" multiple hidden>
+                <span class="hint">图片 / 视频 / 音频 / 其它文件都行，按类型自动选段</span>
+              </div>
+              <div class="chat-media-list" id="chatMediaList"></div>
+            </div>
+            <div class="chat-actions">
+              <button type="button" class="btn small primary" id="chatSend">发送</button>
+            </div>
+            <div class="chat-emoji-panel" id="chatEmojiPanel" hidden>
+              <div class="chat-emoji-tabs">
+                <button type="button" class="btn small active" data-emoji-tab="recent">最近使用</button>
+                <button type="button" class="btn small" data-emoji-tab="emoji">Emoji</button>
+                <button type="button" class="btn small" data-emoji-tab="saved">收藏表情</button>
+                <button type="button" class="btn small" data-emoji-tab="media">素材库</button>
+              </div>
+              <div class="chat-emoji-list" id="chatEmojiList"></div>
+              <!-- 插入尺寸：宽/高都可自己填，留空按原图；只填一边另一边按比例算 -->
+              <div class="chat-emoji-size">
+                <span class="chat-size-label">插入大小</span>
+                <input type="number" id="chatEmojiW" min="1" max="2000" step="1" placeholder="宽" inputmode="numeric">
+                <span class="chat-size-x">×</span>
+                <input type="number" id="chatEmojiH" min="1" max="2000" step="1" placeholder="高" inputmode="numeric">
+                <span class="chat-size-unit">px</span>
+                <button type="button" class="btn small" data-size-preset="120">小</button>
+                <button type="button" class="btn small" data-size-preset="240">中</button>
+                <button type="button" class="btn small" data-size-preset="360">大</button>
+                <button type="button" class="btn small" data-size-preset="">自动</button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+    <!-- 头像信息卡：面板内弹窗，不用浏览器原生 alert -->
+    <dialog id="chatPersonDlg" class="chat-person-dlg">
+      <div class="box-hd"><h3>人物档案</h3><button type="button" class="btn small" id="chatPersonClose">关闭</button></div>
+      <div id="chatPersonBody"></div>
+    </dialog>
+    <!-- 原始消息弹窗：白名单字段，不整包 payload -->
+    <dialog id="chatRawDlg" class="chat-raw-dlg">
+      <div class="box-hd"><h3>原始消息</h3><button type="button" class="btn small" id="chatRawClose">关闭</button></div>
+      <pre id="chatRawText"></pre>
+    </dialog>
+    <!-- 图片放大预览：点气泡里的图打开，支持缩放/下载 -->
+    <dialog id="chatLightbox" class="chat-lightbox">
+      <div class="chat-lb-bar">
+        <button type="button" class="btn small" id="chatLbZoomOut">−</button>
+        <button type="button" class="btn small" id="chatLbZoomReset">100%</button>
+        <button type="button" class="btn small" id="chatLbZoomIn">＋</button>
+        <button type="button" class="btn small" id="chatLbRotate">旋转</button>
+        <button type="button" class="btn small" id="chatLbDownload">下载</button>
+        <span class="chat-gap"></span>
+        <button type="button" class="btn small" id="chatLbClose">关闭</button>
+      </div>
+      <div class="chat-lb-stage"><img id="chatLbImg" alt="图片预览"></div>
+    </dialog>
   </section>
 
   <!-- 事件账本 -->
@@ -2303,5 +2528,8 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
 <script src="/vendor/qrcode.js"></script>
 <script src="/app.js"></script>
 
+<!-- 右键菜单必须挂 body 下：#tab-chat 的 transform 会创建包含块，
+     让 position:fixed 相对它定位，菜单会偏移整块面板的位置 -->
+<div id="chatMenu" class="chat-menu" hidden></div>
 </body>
 </html>

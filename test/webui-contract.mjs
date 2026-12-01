@@ -36,7 +36,7 @@ const REQUIRED_IDS = [
   'botTrigger', 'botMenu', 'botList', 'newBotMask', 'pluginPanelMask',
 ];
 const REQUIRED_FNS = [
-  'function activateTab', 'function closeTabMenus', 'function tabButton',
+  'function activateTab', 'function setGroupCollapsed', 'function tabButton',
   // 主题入口在「外观」改版里从 setTheme 换成了 applyAppearance（唯一写入口）
   'function loadPluginPages', 'function pluginPageUrl', 'function applyAppearance', 'function initAppearance',
   'function connectStream', 'function pollStatus',

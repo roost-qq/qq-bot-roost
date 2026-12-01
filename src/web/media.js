@@ -85,6 +85,39 @@ export async function handleMediaList({ runtimes = [], query = {}, fallbackRunti
     }
 }
 /**
+ * 按文件头判真实图片格式，返回扩展名（含点），判不出来返回空串。
+ *
+ * 面板上传的 `name` 来自浏览器，**不可信**：从网页复制一张 JPEG，剪贴板
+ * 常常照样报 `image/png`，前端于是落成 `.png`；`inspectImageFormat` 按字节
+ * 判出 image/jpeg 就直接拒（「扩展名 .png 与实际格式 image/jpeg 不符」，
+ * 官方错误码 40035001）。用户看到的是「粘贴图片失败」，实际只是名字写错了。
+ */
+export function sniffImageExt(buf) {
+    const b = buf;
+    if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47)
+        return '.png';
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff)
+        return '.jpg';
+    if (b.length >= 4 && b.toString('ascii', 0, 4) === 'GIF8')
+        return '.gif';
+    if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP')
+        return '.webp';
+    return '';
+}
+/**
+ * 把文件名的扩展名换成**字节说**的那个。
+ *
+ * 判不出格式就原样返回，让 `inspectImageFormat` 去报它该报的错——
+ * 这里只纠正「名字写错」，不负责放行坏图。
+ */
+export function withRealImageExt(name, buf) {
+    const ext = sniffImageExt(buf);
+    if (!ext)
+        return name;
+    const base = name.replace(/\.[^./\\]*$/, '') || 'image';
+    return `${base}${ext}`;
+}
+/**
  * POST /api/media-images/upload —— body:{ bot?, name, data(base64) }
  *
  * retain:true 是刻意的：面板里上传的是「想留着复用」的素材，不是发一条消息
@@ -99,7 +132,6 @@ export async function handleMediaUpload({ runtimes = [], body = {}, fallbackRunt
     if (!rawName || rawName.length > 200 || /[\\/]/.test(rawName)) {
         return { code: 400, body: { ok: false, error: '文件名不合法（1–200 字符，不能带路径）' } };
     }
-    const name = rawName;
     const data = String(body?.data ?? '');
     if (!data || data.length > MEDIA_B64_MAX || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
         return { code: 400, body: { ok: false, error: '图片数据不是合法的 base64，或超过 10MB 上限' } };
@@ -108,6 +140,11 @@ export async function handleMediaUpload({ runtimes = [], body = {}, fallbackRunt
     if (!buf.length || buf.length > MEDIA_IMAGE_MAX) {
         return { code: 400, body: { ok: false, error: '图片为空或超过 10MB 上限' } };
     }
+    /**
+     * 扩展名按字节纠正：浏览器报的 MIME 不可信（剪贴板里 JPEG 常报 image/png），
+     * 名字对不上真实格式时官方接口会以 40035001 拒掉，而用户只是想传这张图。
+     */
+    const name = withRealImageExt(rawName, buf);
     const t0 = Date.now();
     try {
         const out = await rt.api.uploadMarkdownImageBytes(buf, { fileName: name, retain: true });

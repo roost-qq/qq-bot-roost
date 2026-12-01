@@ -7,8 +7,10 @@ import { normalizeDashboard } from './dashboard.js';
 import { createToolCaller } from './tools.js';
 import { createMailApi, sharedMail } from '../mail/service.js';
 import { wrapApiForLedger } from './api-record.js';
+import { pushRich } from './push-rich.js';
 import { getDevPlatform } from '../host/dev.js';
 import { resolveCommandName, fitCommandName } from './manifest.js';
+import { upsertPerson, filterPeople, sortPeople, isUinQuery, isOpenidQuery } from '../people-search.js';
 
 
 /**
@@ -23,14 +25,55 @@ import { resolveCommandName, fitCommandName } from './manifest.js';
  */
 function readOnlyLedger(ledger) {
   return Object.freeze({
-    /** 某会话最近 N 条（正序）。`beforeSeq` 用于翻页 */
+    /**
+     * 某会话最近 N 条（正序）。`beforeSeq` 游标翻页，`offset` 页码翻页。
+     *
+     * `withPeople: true` 会把发言人拆成 `author_nickname` / `author_card` /
+     * `author_avatar` 三列（读的是报文里的 `payload.author`）。面板列表
+     * 默认要这个——一串 openid 谁也认不出来。
+     */
     recent: (opts) => ledger.recent(opts),
     /** 以某条为锚点取前后邻文，`unknown` 时间的锚点返回空 */
     timeline: (opts) => ledger.timeline(opts),
+    /**
+     * 按官方引用索引 `msg_idx` 查被引用的那条（带 `msgId`）。
+     * 兼容层回放历史时用它把 `ref_msg_idx` 换成 msg_id —— 被引用的那条
+     * 常常不在当前返回的那一批里。
+     */
+    byMsgIdx: (msgIdx) => ledger.byMsgIdx(msgIdx),
     /** 按事件 id 取一条完整记录（含原始 payload 之外的字段） */
     get: (id) => ledger.get(id),
     /** 总量、时间范围、未解析引用数、保留天数 */
     stats: () => ledger.stats(),
+    /**
+     * 检索。参数见 `src/ledger.js` 的 `search()`：
+     * `{ terms, mode, openids, name, chatId, kind, since, beforeSeq, limit, withPeople }`。
+     *
+     * 插件拿它做「这个人说过什么」「这个群最近谁在聊」。**`withPeople` 默认 true**，
+     * 所以要昵称/头像的调用方不用额外传。
+     */
+    search: (opts) => ledger.search(opts),
+    /**
+     * 某个人最近 N 条（不分会话）。
+     *
+     * 和 `search({openids:[id]})` 的区别：这个按 `at` 倒序取最新，不套 LIKE，
+     * 而且**不返回作者三列**（本来就是他自己的记录，再拆一遍浪费）。
+     * 做「信息卡」时和 `ctx.people()` 的档案配合用。
+     */
+    byUser: (opts) => ledger.byUser(opts),
+    /** 某会话一共多少条（面板算总页数用） */
+    countOf: (opts) => ledger.countOf(opts),
+    /**
+     * 某会话最近 N 条**带原始报文**的历史（`payload` 一起返回）。
+     *
+     * 和 `recent()` 的差别：`recent()` 只给 `content`，图片/语音/引用全丢；这里能把
+     * `payload.attachments` 还原成消息段，用于「模拟历史消息接口」——OneBot 兼容层和
+     * yunzai-compat（锅巴「消息记录」页）都靠它。
+     *
+     * `beforeSeq` 是账本自己的 `seq`（数字），拿上一条记录的 `seq` 当游标往后翻。
+     * 返回按时间正序（旧 → 新）。
+     */
+    history: (opts) => ledger.history(opts),
   });
 }
 
@@ -454,7 +497,7 @@ export class PluginStorage {
 /**
  * 插件上下文：插件能用的全部能力都在这里，不暴露内部实现。
  */
-export function createContext({ meta, paths, registry, api, cfg, config, configStore, groups, roles, levels, outbound, session, pipeline, reach, ledger, gate, delivery, identity, isOwner, pages = null, routes = null, state = null, extBridge = null }) {
+export function createContext({ meta, paths, registry, api, cfg, config, configStore, groups, roles, levels, outbound, session, pipeline, reach, ledger, gate, delivery, identity, isOwner, pages = null, routes = null, state = null, extBridge = null, peopleList = null }) {
   const id = meta.id;
   // 日志 tag 带机器人 id，多机器人下同名插件的日志不会串
   const logger = createLogger(`plugin:${paths?.id ?? '-'}:${id}`);
@@ -465,6 +508,94 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
 
   // 面板「运行数据」：插件用 ctx.setDashboard() 推的最后一份
   let dashboardCache = null;
+
+  /**
+   * 人物档案：三个来源合成一份，**口径与宿主面板 `/api/people/search` 一致**。
+   *
+   * 为什么插件需要它：官方没有好友列表接口，`RoostMessage` 里也只有发言人的
+   * 昵称。要做「联系人 / 群成员 / 信息卡」，必须自己从三处拼——
+   *
+   *   ① `identity`：面板绑过的号码与人工备注。名字最可信，但只有绑过的人有；
+   *   ② `recent`（`peopleList`，bot 内存里最近 200 个说话的人）：
+   *      带 `avatar` / `card`（群名片）/ `nickname`，是头像的唯一来源；
+   *   ③ `ledger.search`：账本里的历史残影，只在前两处都给不出名字时兜底。
+   *
+   * 顺序不能换：`upsertPerson` 是「先到先得」，人工备注名必须压过报文昵称。
+   *
+   * 三个都是**只读**的：插件能查人，但改不了「谁是谁」。绑定只能从面板做。
+   */
+  const buildPeople = async ({ q = '', limit = 200 } = {}) => {
+    const bot = String(paths?.id ?? '');
+    const lim = Math.min(Math.max(Number(limit) || 200, 1), 500);
+    const map = new Map();
+
+    /* ① 绑定表 */
+    try {
+      for (const rec of (await identity?.list?.('user')) ?? []) {
+        const claims = (Array.isArray(rec.claims) ? rec.claims : []).filter((c) => c.state === 'active');
+        const mine = claims.find((c) => String(c.botId) === bot) ?? claims[0];
+        if (!mine?.openid) continue;
+        const hit = upsertPerson(map, mine.openid, {
+          uin: String(rec.uin ?? ''),
+          name: String(rec.name ?? ''),
+          note: String(rec.note ?? ''),
+        }, 'identity');
+        if (hit) hit.bound = true;
+      }
+    } catch { /* 身份表没载入就跳过，后两个来源还在 */ }
+
+    /* ② 最近说过话的人 */
+    for (const p of peopleList?.(200) ?? []) {
+      upsertPerson(map, p.openid, {
+        uin: String(p.uin ?? ''),
+        card: String(p.card ?? ''),
+        nickname: String(p.nickname ?? ''),
+        avatar: String(p.avatar ?? ''),
+        ...(p.name ? { name: String(p.name) } : {}),
+      }, 'recent');
+    }
+
+    /* ③ 账本兜底：**按名字/号码在前两处都搜不到**时才翻账本 */
+    try {
+      /**
+       * 条件是「搜了但没结果」，不是「表是空的」——
+       * 表里有 5 个最近说话的人、要找的那个只在 7 天前的账本里，
+       * 按「表空」判就永远兜不到底了。
+       *
+       * 三种查询词走三条路，**不能一律 `name`**：`name` 搜的是发言人名字，
+       * 拿 QQ 号当名字去 LIKE 永远查不到。号码要先经绑定表换成 openid。
+       *
+       * `ledger.search` 是 async，**必须 await**：直接 `for (const r of promise)`
+       * 会抛「not iterable」，被下面的 catch 吞掉，表现为「账本兜底静默失效」。
+       */
+      if (q && filterPeople([...map.values()], q).length === 0) {
+        let rows = [];
+        if (isUinQuery(q)) {
+          const opid = String(identity?.openidOf?.(bot, q) ?? '');
+          if (opid) rows = (await ledger?.search?.({ openids: [opid], limit: 50 })) ?? [];
+        } else if (isOpenidQuery(q)) {
+          rows = (await ledger?.search?.({ openids: [q], limit: 5 })) ?? [];
+        } else {
+          rows = (await ledger?.search?.({ name: q, limit: 50 })) ?? [];
+        }
+        for (const r of rows) {
+          upsertPerson(map, r.userId, {
+            name: String(r.userName ?? ''),
+            card: String(r.card ?? ''),
+            nickname: String(r.nickname ?? ''),
+            avatar: String(r.avatar ?? ''),
+          }, 'ledger');
+        }
+      }
+    } catch { /* 账本关着就只给前两个来源 */ }
+
+    /**
+     * `total` 是**过滤后、截断前**的数量：面板要显示「共 N 位」，
+     * 先 slice 再取 length 会把它变成「这页有多少」。
+     */
+    const filtered = sortPeople(filterPeople([...map.values()], q));
+    return { items: filtered.slice(0, lim), q, total: filtered.length };
+  };
 
   /**
    * 工具调用器。`can` 依赖 ctx 自己（要按会话算权限等级），所以这里传的是
@@ -484,6 +615,14 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
     version: meta.version ?? '0.0.0',
     // 已与默认值合并的用户配置，来自 config/bots/<机器人id>/plugins/<id>.json
     config: config ?? meta.config ?? {},
+    /**
+     * 这只鸟的主人列表（**只读快照**），来自 config/bots/<机器人id>.json 的 owners。
+     *
+     * 官方接口只给 openid，所以这里通常也是 openid；要换成 QQ 号用
+     * `ctx.identity.uinOf(owner)`。只给读不给写：`ctx.isOwner()` 判的是宿主
+     * 内存里的那份配置，改这个副本既不会生效，还会让人误以为改了权限。
+     */
+    owners: Object.freeze(Array.isArray(cfg?.owners) ? [...cfg.owners] : []),
     /**
      * 插件自己的内存状态，**跨热重载保留**。
      *
@@ -539,6 +678,36 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
      * 注意保留期（默认 7 天），超出范围查不到是正常的，不是 bug。
      */
     ledger: ledger ? readOnlyLedger(ledger) : null,
+    /**
+     * 人物档案（**只读**）：把绑定表、最近说话的人、账本兜底合成一份。
+     *
+     *   const { items } = await ctx.people({ q: '倦飞', limit: 100 });
+     *   // → [{ openid, uin, name, card, nickname, note, avatar, bound, sources }]
+     *
+     * 每条字段的含义：
+     *   · `name`      显示名（绑定表的人工备注优先，其次群名片）
+     *   · `card`      群名片，`nickname` QQ 昵称，`avatar` 头像原图 URL
+     *   · `uin`       QQ 号，**空串表示这个机器人下没绑过**
+     *   · `bound`     是否在面板绑过号码
+     *   · `sources`   这份档案由哪几个来源拼成（identity / recent / ledger）
+     *
+     * 三种搜索口径互斥，顺序 openid → QQ号 → 昵称模糊，见 `src/people-search.js`。
+     * **限制**：官方没有好友列表接口，这里给的是「跟机器人互动过的人」，
+     * 不是这个号的好友全集；`recent` 那一路只保留最近 200 人，重启即清空
+     * （想让某个人长期在表里，去面板绑一次号码）。
+     */
+    people: buildPeople,
+    /**
+     * 群档案（**只读**）：机器人所在、且有过事件的群。
+     *
+     *   const groups = await ctx.listGroups();
+     *   // → [{ groupOpenid, name, memberNum, fingerMemo, tags, ownerOpenid, lastActiveAt, ... }]
+     *
+     * 数据落 `groups.json`，重启不丢。`name` / `memberNum` 来自群信息接口，
+     * 没查过就是空——官方**没有查群成员列表的接口**，`memberNum` 是群里显示的
+     * 人数，不是你能逐个点开的名册。
+     */
+    listGroups: async () => (groups?.list ? await groups.list() : []),
     /**
      * 身份对照（**只读**）：QQ号 / 群号 ↔ openid。
      *
@@ -970,27 +1139,20 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
      * 注意：受每日额度限制，额度用完会抛错，定时任务请自行 catch。
      *
      *   await ctx.push(groupOpenid, '今天的魂兽森林刷新了')
+     *   await ctx.push(groupOpenid, ['今日素材：', { type: 'image', file: './out/a.png' }])
+     *
+     * `content` 传字符串时与以前完全一致（`msg_type=0`，单个字段 `content`）；
+     * 传段数组时：文本合并成一条、每个媒体各发一条 `msg_type=7`。
+     * 富媒体只支持 `group` / `c2c`，频道会明确报错（官方没有频道侧的 files 端点）。
      */
-    push(chatId, text, { kind = 'group', requestId = '' } = {} as any) {
+    push(chatId, content, { kind = 'group', requestId = '' } = {} as any) {
       if (!outbound) throw new Error('当前环境不支持主动推送');
-      return outbound.send({
-        kind,
-        target: chatId,
-        chatKey: `${kind}:${chatId}`,
-        payload: { content: String(text ?? '') },
-        /**
-         * 幂等键（阶段 5）。同一个 id 再推一次只发一条——
-         * 调用方（`qq_send`）知道「一段话」的语义边界，只有它给得出这个 id。
-         */
-        ...(requestId ? { requestId: String(requestId) } : {}),
-        /**
-         * 账本归属（v3）：这条是哪个插件发的。
-         *
-         * `ctx.push` 是插件主动推送的入口，`msg.reply` 那条路走 `flushReplies`，
-         * 两处都要带——否则账本里「谁说的」会一半有一半没有。
-         */
-        ...(id ? { plugin: id } : {}),
-      });
+      return pushRich(
+        { api, outbound, pluginId: id, log: logger },
+        String(chatId ?? ''),
+        content,
+        { kind, requestId },
+      );
     },
 
     /** 这个会话还剩多少条主动消息额度 */

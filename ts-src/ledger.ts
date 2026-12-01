@@ -555,8 +555,10 @@ export class EventLedger {
    * 一张图几 MB 下载几秒，串进主链路会让整个群等她。
    *
    * @param {{id:string}} rec `append()` 的返回值
-   * @param {Array<string|{url?:string,path?:string,ct?:string,w?:number,h?:number}>} sources
-   *   URL（`https:` 开头）走下载，其它当本地路径读。
+   * @param {Array<string|{url?:string,path?:string,buf?:Buffer,ct?:string,w?:number,h?:number}>} sources
+   *   URL（`https:` 开头）走下载，`buf` 直接用字节，其它当本地路径读。
+   *   `buf` 是给面板出站图片用的：图发出去之后原始字节就只剩请求体里那一份了
+   *   （富媒体直传只回 `file_info`，markdown 素材发完即删），没有路径可读。
    * @returns {Promise<Array<object>>} 存下来的条目（失败的跳过，不抛）
    */
   async saveMedia(rec, sources) {
@@ -566,15 +568,17 @@ export class EventLedger {
     const saved = [];
     /** 一条消息最多存 9 张：正常图文远到不了，封顶防畸形报文一次拉爆磁盘 */
     for (const s of sources.slice(0, 9)) {
-      const one = typeof s === 'string'
+      const one: any = typeof s === 'string'
         ? (/^https?:/i.test(s) ? { url: s } : { path: s })
         : (s ?? {});
       try {
-        const got = one.url
-          ? await store.saveFromUrl(one.url, one)
-          : one.path
-            ? await store.saveFromFile(one.path, one)
-            : null;
+        const got = one.buf
+          ? await store.saveBuffer(one.buf, one)
+          : one.url
+            ? await store.saveFromUrl(one.url, one)
+            : one.path
+              ? await store.saveFromFile(one.path, one)
+              : null;
         if (got) saved.push(got);
       } catch (e: any) {
         log.debug(`图片没存下来：${e.message}`);
@@ -962,14 +966,14 @@ export class EventLedger {
     const rows = beforeSeq
       ? this.db
           .prepare(
-            `SELECT ${EVENT_COLS}, payload
+            `SELECT ${EVENT_COLS}, msg_id, ref_msg_idx, quoted, payload
                FROM events WHERE bot_id = ? AND chat_id = ? AND seq < ? AND kind != 'notice'
               ORDER BY seq DESC LIMIT ?`,
           )
           .all(this.botId, String(chatId), Number(beforeSeq), lim)
       : this.db
           .prepare(
-            `SELECT ${EVENT_COLS}, payload
+            `SELECT ${EVENT_COLS}, msg_id, ref_msg_idx, quoted, payload
                FROM events WHERE bot_id = ? AND chat_id = ? AND kind != 'notice'
               ORDER BY seq DESC LIMIT ?`,
           )
@@ -982,7 +986,22 @@ export class EventLedger {
       } catch {
         payload = null;
       }
-      return { ...mapRow(r), payload };
+      /**
+       * 三个**历史接口专用**的字段（`EVENT_COLS` 里没有，单独加列）：
+       *
+       *   · `msgId`     官方消息 id —— 调用方要靠它和实时那份对上号（锅巴拿
+       *                 `messageId` 去重，给账本 UUID 的话同一条会显示两遍）；
+       *   · `refMsgIdx` 被引用消息的 `msg_idx` —— 用它能在这一批里找到被引用的那条，
+       *                 再把它的 `msgId` 填进 reply 段，前端才显示得出引用内容；
+       *   · `quoted`    被引用消息的正文（关联不上时的兜底线索）。
+       */
+      return {
+        ...mapRow(r),
+        payload,
+        msgId: String((r as any).msg_id ?? ''),
+        refMsgIdx: String((r as any).ref_msg_idx ?? ''),
+        quoted: String((r as any).quoted ?? ''),
+      };
     });
   }
 
@@ -1037,6 +1056,33 @@ export class EventLedger {
       return r ? mapRow(r) : null;
     } catch (e: any) {
       log.warn(`按 msg_id 查账本失败：${e.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * 按官方引用索引 `msg_idx` 找那一行（返回 `msgId` 供引用段用）。
+   *
+   * 消息里的 `ref_msg_idx` 指向被引用的那条，而官方引用段要的是那条
+   * 的 msg_id —— 这两个不同。兼容层回放历史时，被引用的那条经常不在
+   * 当前返回的 20 条里（实测最近 20 条引用有 9 条反查不到），
+   * 只能按 msg_idx 全库查（2026-11-30）。
+   *
+   * @param {string} msgIdx `REFIDX_...`
+   * @returns {object|null}
+   */
+  byMsgIdx(msgIdx) {
+    if (!this.available || this.closed) return null;
+    const idx = String(msgIdx ?? '').trim();
+    if (!idx) return null;
+    try {
+      const r = this.db
+        .prepare(`SELECT ${EVENT_COLS}, msg_id FROM events WHERE bot_id = ? AND msg_idx = ? LIMIT 1`)
+        .get(this.botId, idx) as any;
+      if (!r) return null;
+      return { ...mapRow(r), msgId: String(r.msg_id ?? '') };
+    } catch (e: any) {
+      log.warn(`按 msg_idx 查账本失败：${e.message}`);
       return null;
     }
   }
@@ -1232,6 +1278,13 @@ export class EventLedger {
             .run(chat, chat, keep).changes ?? 0,
         );
         this._dropMediaFiles(keepFiles);
+      } else if (chat && !keep && !ts) {
+        /** 只给 chatId（面板「删除整个会话」）：countFor 数得出 N，以前这里没分支所以 removed=0 */
+        const chatFiles = this._mediaFilesOf('chat_id = ?', [chat]);
+        removed += Number(
+          this.db.prepare('DELETE FROM events WHERE chat_id = ?').run(chat).changes ?? 0,
+        );
+        this._dropMediaFiles(chatFiles);
       } else if (ts) {
         const beforeWhere = `at < ?${chat ? ' AND chat_id = ?' : ''}`;
         const beforeFiles = this._mediaFilesOf(beforeWhere, chat ? [ts, chat] : [ts]);

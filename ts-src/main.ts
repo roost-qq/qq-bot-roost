@@ -877,7 +877,8 @@ function createMockApi(botName, metrics = null) {
         imageId,
         url: `qqbot-media://image/v1/${imageId}`,
         fileName,
-        previewUrl: '',
+        /** mock 没真 CDN：data URL 让 <img> 直接显示（真机这里是官方短时效预签名） */
+        previewUrl: `data:${fileName.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'};base64,${buf.toString('base64')}`,
         createdAt: now,
         expiresAt: now + 7776000_000,
       };

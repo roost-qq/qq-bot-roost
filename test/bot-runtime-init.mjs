@@ -38,16 +38,16 @@ test('图片留档：saveImages 开着就建 store，落在 data/bots/<id>/ledge
 
   assert.ok(store, 'saveImages 开着就该建出 store');
   assert.equal(store.dirOf(), path.join(DATA, 'ledger-media'));
-  assert.equal(store.maxBytes, 2048 * 1024, '默认单张上限 2MB');
+  assert.equal(store.maxBytes, 20480 * 1024, '默认单张上限 20MB（2MB 会挡掉 QQ 收藏表情）');
 });
 
 test('图片留档：上限夹在 64KB–50MB，写歪了也不照着歪跑', () => {
   const kb = (imageMaxKb) => createBotMediaStore({ ledger: { saveImages: true, imageMaxKb } }, DATA).maxBytes / 1024;
 
   assert.equal(kb(1), 64, '小于 64KB 抬到 64KB');
-  assert.equal(kb(0), 2048, '0 当没写，回默认 2048');
+  assert.equal(kb(0), 20480, '0 当没写，回默认 20480');
   assert.equal(kb(100000), 51200, '大于 50MB 压到 50MB');
-  assert.equal(kb(undefined), 2048);
+  assert.equal(kb(undefined), 20480);
 });
 
 test('图片留档：关着或没写，一律不建 store', () => {

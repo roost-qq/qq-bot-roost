@@ -307,3 +307,29 @@ test('导出再导入：content_raw 与 media 原样带回', async (t) => {
   assert.equal(back.contentRaw, raw);
   assert.equal(back.media.length, 1);
 });
+
+test('同一张图跨天复用同一份文件（内容哈希全局去重）', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dedupe-'));
+  const store = createMediaStore({ dir: tmp, fetchImpl: () => { throw new Error('no net'); } });
+  /** 1x1 PNG */
+  const png = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001',
+    'hex',
+  );
+  const a = await store.saveBuffer(png, { ct: 'image/png', w: 1, h: 1 });
+  assert.ok(a?.file, '第一次存成功');
+
+  /** 模拟隔天：把文件挪到另一个日期目录，再起一个新 store（索引重新扫） */
+  const day = a.file.split('/')[0];
+  const name = a.file.split('/')[1];
+  const other = path.join(tmp, '29991231');
+  fs.mkdirSync(other, { recursive: true });
+  fs.renameSync(path.join(tmp, a.file), path.join(other, name));
+  fs.rmSync(path.join(tmp, day), { recursive: true, force: true });
+
+  const store2 = createMediaStore({ dir: tmp, fetchImpl: () => { throw new Error('no net'); } });
+  const b = await store2.saveBuffer(png, { ct: 'image/png', w: 1, h: 1 });
+  assert.equal(b?.file, `29991231/${name}`, '复用旧文件，不写第二份');
+  assert.equal(fs.readdirSync(other).length, 1, '目录里只有一个文件');
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

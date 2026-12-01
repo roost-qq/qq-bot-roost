@@ -680,11 +680,51 @@ async function testSendAndCred() {
   });
   ok('发送: 缺 target 回 400', empty.status === 400, `status=${empty.status}`);
 
+  /**
+   * 富媒体档：面板给的是**原始字节**，服务端要先 `uploadMedia` 拿 `file_info`
+   * 再按 `msg_type=7` 发。以前把面板那个对象原样塞进 `payload.media`、
+   * `msg_type` 还留在 0，报文对不上，这条链路静默失败（面板上就是「点了没反应」）。
+   */
+  const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const md = await api('/api/send', {
+    method: 'POST',
+    body: JSON.stringify({
+      scene: 'group',
+      target: 'g-e2e-media',
+      media: { fileType: 1, fileData: PNG_1PX, fileName: 'e2e.png' },
+    }),
+  });
+  ok('发送: 富媒体可发（先上传拿 file_info）', md.status === 200 && md.data?.ok === true, md.data?.error || '');
+  ok('发送: 富媒体带正文也能发（图文一条）', (await api('/api/send', {
+    method: 'POST',
+    body: JSON.stringify({
+      scene: 'group',
+      target: 'g-e2e-media',
+      content: '带字',
+      media: { fileType: 1, fileData: PNG_1PX, fileName: 'e2e2.png' },
+    }),
+  })).status === 200);
+  const noData = await api('/api/send', {
+    method: 'POST',
+    body: JSON.stringify({ scene: 'group', target: 'g-e2e-media', media: { fileType: 1 } }),
+  });
+  ok('发送: 富媒体缺字节回 400', noData.status === 400, `status=${noData.status}`);
+
   const rc = await api('/api/gateway/reconnect', { method: 'POST', body: '{}' });
   ok('网关: 重连接口可用', rc.status === 200, rc.data?.error || '');
 
   const tk = await api('/api/credential/refresh', { method: 'POST', body: '{}' });
   ok('凭证: 刷新接口可用', tk.status === 200 || tk.status === 400, tk.data?.error || '');
+
+  /**
+   * 表情图**不随安装包分发**（250 张 PNG 有 4MB，多数人根本不看聊天记录）。
+   * 状态接口必须能读——面板靠它决定「画小黄脸还是画 [微笑]」。
+   */
+  const fst = await api('/api/faces/status');
+  ok('表情图: 状态接口可用', fst.status === 200 && typeof fst.data?.total === 'number', JSON.stringify(fst.data).slice(0, 80));
+  ok('表情图: 带「是否下过」标记', typeof fst.data?.ready === 'boolean');
+  const bundled = await fs.readdir(path.join(ROOT, 'web', 'faces'));
+  ok('表情图: 安装包里不带 png', !bundled.some((f) => f.endsWith('.png')), bundled.filter((f) => f.endsWith('.png')).slice(0, 3).join(','));
 }
 
 /* ---------------- 统计与插件页面 ---------------- */
@@ -1019,19 +1059,24 @@ async function testNav() {
   const res = await fetch(BASE);
   const html = await res.text();
 
-  // 2026-11-06 布局重构：导航改成 5 个分组（运行/诊断/管理/扩展/系统），
-  // 三档布局共用同一份 DOM。这里验结构语义，不再写死旧分组名 data/settings。
+  // 2026-11-06 布局重构：导航改成 5 个分组，三档布局共用同一份 DOM。
+  // 2026-11-30 侧栏分组重排：插件 / 数据 / 排查 / 配置 / 系统，另加置顶三项
+  // （概览·消息·日志）和吸底的「关于」。这里验结构语义，不写死旧分组名。
   const groups = [...html.matchAll(/data-group="([^"]+)"/g)].map((m) => m[1]);
   ok('导航: 有 5 个分组', groups.length === 5, groups.join(','));
-  ok('导航: 插件分组仍叫 plugins', groups.includes('plugins'));
+  ok('导航: 插件分组仍叫 plugin', groups.includes('plugin'));
   ok('导航: 插件页面有独立容器', html.includes('id="pluginPageItems"'));
   ok('导航: 分组按钮带 aria-expanded', /aria-haspopup="true"/.test(html));
+  // 置顶区与吸底区：前者不进手风琴，后者不参与折叠
+  ok('导航: 有置顶区', html.includes('class="nav-pinned"'));
+  ok('导航: 关于在吸底区', /class="nav-foot"[\s\S]*?data-tab="about"/.test(html));
 
-  // 14 个页签一个不少，且每个都有对应 section（点了不能是空白）
-  const tabs = ['overview', 'stats', 'config', 'plugins', 'events', 'groups', 'roles',
-    'logs', 'about', 'reach', 'delivery', 'ledger', 'identity', 'notify'];
+  // 21 个页签一个不少，且每个都有对应 section（点了不能是空白）
+  const tabs = ['overview', 'chat', 'logs', 'plugins', 'stats', 'ledger', 'search', 'media',
+    'events', 'reach', 'delivery', 'sandbox', 'onebot',
+    'config', 'groups', 'identity', 'roles', 'notify', 'dev', 'appearance', 'about'];
   const missing = tabs.filter((t) => !html.includes(`data-tab="${t}"`));
-  ok('导航: 14 个页面一个没少', missing.length === 0, missing.join(','));
+  ok('导航: 21 个页面一个没少', missing.length === 0, missing.join(','));
 
   // 页签和 section 必须成对，否则点了是空白
   const orphan = tabs.filter((t) => !html.includes(`id="tab-${t}"`));

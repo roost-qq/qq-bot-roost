@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createLogger } from './logger.js';
 import { DELIVERY_STATE, digestOf } from './delivery.js';
 import { DIRS } from './paths.js';
+import { AUDIT_CODES, businessCodeOf } from './qq-result.js';
 
 const log = createLogger('outbound');
 
@@ -59,7 +60,6 @@ const PASSIVE_SAFE_MS = {
 export const CHANNEL_DAILY_ACTIVE = Object.freeze({ guild: 20, dm: 2 });
 
 /** 主动消息进入审核的返回码，属于正常结果 */
-const CODE_AUDIT = 304023;
 
 /**
  * 把出站 payload 压成一行人能看懂的文字，用于日志。
@@ -77,7 +77,18 @@ function briefOf(payload) {
   if (b.markdown?.content) {
     parts.push(`[markdown] ${String(b.markdown.content).replace(/\s+/g, ' ').trim()}`);
   }
-  if (b.ark) parts.push('[ark 卡片]');
+  /**
+   * Ark 卡片带上 template_id。
+   *
+   * 官方只有 23 / 24 / 37 三个模板，行为差别很大（24 是缩略图小卡、37 是大图
+   * 975×540）。日志里只写「[ark 卡片]」时，用户报「大图卡片不支持」，根本
+   * 分不清他发的是哪个模板——排查第一步就卡住。
+   */
+  if (b.ark) {
+    const tid = b.ark?.template_id;
+    const kvCount = Array.isArray(b.ark?.kv) ? b.ark.kv.length : 0;
+    parts.push(tid != null ? `[ark 卡片 #${tid} · ${kvCount} 个变量]` : '[ark 卡片]');
+  }
   /**
    * 官方图文卡片（msg_type=8）**没有正文**：content 必须为空，四个字段都在
    * card 里。以前 briefOf 不认它，日志里就只剩「发出 …：(空)」，排查时
@@ -147,6 +158,13 @@ function uncertainOf(e) {
   if (status >= 400 && status < 500) return false;
   /** 5xx：服务端可能已经处理了一部分，宁可按未知处理 */
   if (status >= 500) return true;
+  /** 没带 status 时从错误文本补一层：HTTP 401/403/404 是明确拒绝，判 failed */
+  const http = /^HTTP\s+([1-5]\d{2})\b/i.exec(String(e.message ?? ''));
+  if (http) {
+    const s = Number(http[1]);
+    if (s >= 400 && s < 500) return false;
+    if (s >= 500) return true;
+  }
 
   /**
    * 没有 HTTP 状态说明失败发生在连接层或本地。看机器码：
@@ -164,6 +182,27 @@ function uncertainOf(e) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 进程级全局发送闸门（P2-6）：跨机器人共用一个 1 秒窗口，默认 100 QPS，0 关闭 */
+const GLOBAL_SEND_LOG: number[] = [];
+const GLOBAL_SEND_LOCK = { chain: Promise.resolve() };
+async function takeGlobalSlot(qps: number) {
+  if (!qps || qps <= 0) return;
+  const run = GLOBAL_SEND_LOCK.chain.then(async () => {
+    for (;;) {
+      const now = Date.now();
+      while (GLOBAL_SEND_LOG.length && now - GLOBAL_SEND_LOG[0] >= 1000)
+        GLOBAL_SEND_LOG.shift();
+      if (GLOBAL_SEND_LOG.length < qps) {
+        GLOBAL_SEND_LOG.push(now);
+        return;
+      }
+      await sleep(1000 - (now - GLOBAL_SEND_LOG[0]) + 5);
+    }
+  });
+  GLOBAL_SEND_LOCK.chain = run.then(() => {}, () => {});
+  return run;
+}
 
 /**
  * 这条消息从哪个口子出去的（账本 v4）。
@@ -223,19 +262,21 @@ class QuotaLedger {
     d[day] ??= {};
     d[day][chatKey] = (d[day][chatKey] ?? 0) + n;
     this.#scheduleSave();
-    return d[day][chatKey];
+    /** 返回扣款当天：退款必须退同一天，不能退调用 refund 那天（P3-9） */
+    return day;
   }
 
   /**
    * 退还额度。发送失败时用——「先扣后发」不退还的话，一次网络抖动就白扣一条。
+   * @param day 扣款时的日期键（consume 的返回值）；不传才退回今天，仅老调用方兼容
    */
-  async refund(chatKey, n = 1) {
+  async refund(chatKey, n = 1, day: string | null = null) {
     const d = await this.#load();
-    const day = dateKey();
-    if (!d[day]?.[chatKey]) return 0;
-    d[day][chatKey] = Math.max(0, d[day][chatKey] - n);
+    const key = day || dateKey();
+    if (!d[key]?.[chatKey]) return 0;
+    d[key][chatKey] = Math.max(0, d[key][chatKey] - n);
     this.#scheduleSave();
-    return d[day][chatKey];
+    return d[key][chatKey];
   }
 
   async snapshot() {
@@ -344,6 +385,8 @@ export class Outbound {
     // 官方没有「每会话每秒 N 条」这条限制（那只适用于文字子频道），接口级是 100 QPS；
     // 这里压到 4 条/秒纯属自家的保守策略，给其他来源留一点余量
     this.perSec = Math.max(1, o.perSec ?? 4);
+    /** 全局 QPS 闸门：默认 100（README 口径），设 0 关闭 */
+    this.globalQps = Math.max(0, Number(o.globalQps ?? 100));
     /**
      * 主动消息额度。官方文档（`autogen/api/.../messages.post`）写的是两个维度：
      *
@@ -513,6 +556,8 @@ export class Outbound {
       this.delivery.settle(requestId, uncertainOf(e) ? DELIVERY_STATE.UNKNOWN : DELIVERY_STATE.FAILED, {
         /** 原始异常没有 `code`，把真实原因（业务码 / HTTP 状态）落到面板「原因码」列 */
         code: e?.code || (e?.qqCode ? `qq-${e.qqCode}` : e?.status ? `http-${e.status}` : 'error'),
+        /** 官方链路 id：面板「投递」页靠它去腾讯侧核对 */
+        traceId: e?.traceId || '',
       });
       throw e;
     }
@@ -603,6 +648,16 @@ export class Outbound {
            * 它本来要回的还是那条消息。主动推送没有 `msgId`，落 NULL。
            */
           replyTo: String(opts.replyTo || opts.payload?.msgId || ''),
+          /**
+           * 引用边（`ref_msg_idx` + 被引用正文）。
+           *
+           * 入站消息这两列由 `message.js` 从官方报文里解出来；出站报文
+           * **只有 `message_reference.message_id`**，解不出序号和正文，
+           * 只能由调用方（面板的 `/api/send`）反查账本后传下来。
+           * 不记的话，自己发的引用回复在聊天记录里就是一条普通消息。
+           */
+          refMsgIdx: String(opts.quote?.msgIdx ?? ''),
+          quoted: String(opts.quote?.content ?? ''),
         },
         { timeBasis: 'observation' },
       );
@@ -616,7 +671,20 @@ export class Outbound {
        * 不 await：存图比发消息慢，账本记一行不该等它。
        */
       if (rec && Array.isArray(opts.mediaSrc) && opts.mediaSrc.length) {
-        this.ledger.saveMedia(rec, opts.mediaSrc).catch(() => {});
+        /**
+         * 存不上要说一声。
+         *
+         * 以前是 `.catch(() => {})` 一把吞掉：图存失败时面板只显示「图片未留存」，
+         * 日志里一个字都没有，排查只能靠猜（格式？大小？账本没开？）。
+         * 现在至少留下「几张里存下几张」，一句话就能定位。
+         */
+        this.ledger.saveMedia(rec, opts.mediaSrc)
+          .then((saved: any) => {
+            const got = Array.isArray(saved) ? saved.length : 0;
+            if (got < opts.mediaSrc.length)
+              log.warn(`出站图只存下 ${got}/${opts.mediaSrc.length} 张（面板会显示「图片未留存」）`);
+          })
+          .catch((e: any) => log.warn(`出站图留档失败：${e?.message ?? e}`));
       }
     } catch (e: any) {
       log.warn(`出站没记进账本（不影响发送）：${e.message}`);
@@ -644,8 +712,9 @@ export class Outbound {
     }
 
     const body = { ...payload };
-    // 约定：payload 用 api.js 的驼峰字段（msgId / msgSeq），由 api.js 转成 msg_id / msg_seq
-    const wantPassive = Boolean(body.msgId);
+    // 约定：payload 用 api.js 的驼峰字段（msgId / eventId / msgSeq），由 api.js 转成下划线字段
+    /** P0-2：`event_id` 回复也是被动消息，不能只认 msgId，否则白扣主动额度 */
+    const wantPassive = Boolean(body.msgId || body.eventId);
     let active = !wantPassive;
     let degraded = false;
 
@@ -663,6 +732,7 @@ export class Outbound {
         }
         delete body.msgId;
         delete body.msgSeq;
+        delete body.eventId;
         active = true;
         degraded = true;
         this.stats.degraded += 1;
@@ -675,6 +745,8 @@ export class Outbound {
     // 2) 排队 + 限速 + 额度扣减 + 实际发送
     //    额度的「查」和「扣」都放在队列里，避免两个并发推送同时通过检查后超额
     return this.#enqueue(chatKey, async () => {
+      /** 本次扣款的日期键，失败时退到同一天（P3-9） */
+      let consumedDay: string | null = null;
       // 被动回复次数不在本地设上限：官方 2026-11-17 起群消息在开发者为群主 /
       // 管理员时每条可达 50 次，而框架查不到这个条件（canManageGroup 查的是
       // 机器人自己在群里的角色，不是开发者账号）。真超了服务端会回 40034128，
@@ -715,19 +787,21 @@ export class Outbound {
             'rate',
           );
         }
-        if (!isWakeup) await this.quota.consume(chatKey);
+        if (!isWakeup) consumedDay = await this.quota.consume(chatKey);
       }
 
       try {
         const r = await this.#post(kind, target, body, active ? '主动' : '被动', fileType);
+        /** 成功后才提交分钟坑位（P2-4：失败不占坑） */
+        if (active) this.#commitActiveSlot(chatKey);
         if (active) this.stats.active += 1;
         else this.stats.passive += 1;
         if (r?.pending) this.stats.audit += 1;
         return { ...r, degraded };
       } catch (e: any) {
-        // 主动消息是「先扣后发」，发失败要把额度退回去（互动召回没扣，不退）
-        if (active && !isWakeup) await this.quota.refund(chatKey).catch(() => {});
-        // 被动回复被服务端判定过期（本地时钟差或排队等太久），再降级试一次
+        // 主动消息「先扣后发」，失败退到扣款那天（P3-9）
+        if (active && !isWakeup && consumedDay)
+          await this.quota.refund(chatKey, 1, consumedDay).catch(() => {});
         const canRetry =
           wantPassive && !active && this.downgrade && this.#looksExpired(e);
         if (!canRetry) throw e;
@@ -740,16 +814,25 @@ export class Outbound {
             'expired',
           );
         }
-        await this.quota.consume(chatKey);
+        const degradedDay = isWakeup ? null : await this.quota.consume(chatKey);
         const fallback = { ...body };
         delete fallback.msgId;
         delete fallback.msgSeq;
+        delete fallback.eventId;
         log.warn(`被动回复被拒（${e.message}），改发主动消息 · ${chatKey}`);
-        const r = await this.#post(kind, target, fallback, '降级主动', fileType);
-        this.stats.degraded += 1;
-        this.stats.active += 1;
-        if (r?.pending) this.stats.audit += 1;
-        return { ...r, degraded: true };
+        try {
+          const r = await this.#post(kind, target, fallback, '降级主动', fileType);
+          this.#commitActiveSlot(chatKey);
+          this.stats.degraded += 1;
+          this.stats.active += 1;
+          if (r?.pending) this.stats.audit += 1;
+          return { ...r, degraded: true };
+        } catch (e2) {
+          /** P2-3：第二次 #post 失败也要退额度 */
+          if (degradedDay)
+            await this.quota.refund(chatKey, 1, degradedDay).catch(() => {});
+          throw e2;
+        }
       }
     });
   }
@@ -771,14 +854,23 @@ export class Outbound {
     /** 顶层 fileType 不进 body（会被 api 当未知字段带出去），只用于日志与账本 */
     const what = briefOf({ ...body, ...(fileType != null ? { fileType } : {}) }) || '(空)';
 
-    // 主动消息需要审核，接口会用业务码返回「审核中」，这不是失败
-    /** 304023 主动、304024 被动进入审核，都不是失败（官方 send.html 明确写在 data 里返回） */
-    if (r && typeof r === 'object' && (Number(r.code) === CODE_AUDIT || Number(r.code) === 304024)) {
+    // 主动/被动消息进入审核，都不是失败（官方 send.html 明确写在 data 里返回）
+    if (r && typeof r === 'object' && AUDIT_CODES.includes(businessCodeOf(r))) {
       log.info(`发出 ${kind} →${where}（${how}·审核中）：${what}`);
       return { pending: true, id: r.id ?? '', raw: r };
     }
+    /** P1-1 兜底：成功响应必须有平台消息 id，缺 id 按失败处理（兼容 msgId 写法） */
+    if (!r?.id && !r?.msgId) {
+      const err = new Error(`发送接口没有返回消息 id，按失败处理（${how} · ${kind} →${where}）`);
+      (err as any).status = 200;
+      (err as any).qqCode = businessCodeOf(r);
+      (err as any).traceId = r?.__traceId || '';
+      (err as any).body = r;
+      log.error(`发送无 id：${what}${(err as any).traceId ? ` · trace ${(err as any).traceId}` : ''}`);
+      throw err;
+    }
     log.info(`发出 ${kind} →${where}${how ? `（${how}）` : ''}：${what}`);
-    return { id: r?.id ?? '', raw: r };
+    return { id: r?.id ?? r?.msgId, raw: r };
   }
 
   /**
@@ -818,24 +910,27 @@ export class Outbound {
   /**
    * 主动消息分钟级限流。官方单关系维度是 20/qpm，
    * 日额度够但一分钟内猛发照样会被服务端 40034100 拦下，本地先挡。
-   * @returns {boolean} 这一分钟还允许发吗（允许时顺便占一个坑）
+   * P2-4：检查不占坑，成功后才提交——失败不该把会话锁满一分钟。
+   * @returns {boolean} 这一分钟还允许发吗（只读）
    */
   #allowActiveThisMinute(chatKey) {
     if (this.activePerMin <= 0) return true;
     const now = Date.now();
     const list = (this.activeLog.get(chatKey) ?? []).filter((t) => now - t < 60_000);
-    if (list.length >= this.activePerMin) {
-      this.activeLog.set(chatKey, list);
-      return false;
-    }
+    return list.length < this.activePerMin;
+  }
+
+  /** 发送成功后提交分钟坑位（与 #allowActiveThisMinute 配套） */
+  #commitActiveSlot(chatKey) {
+    if (this.activePerMin <= 0) return;
+    const now = Date.now();
+    const list = (this.activeLog.get(chatKey) ?? []).filter((t) => now - t < 60_000);
     list.push(now);
     this.activeLog.set(chatKey, list);
-    // 会话数很多时别让这张表无限长
     if (this.activeLog.size > 500) {
       const oldest = this.activeLog.keys().next().value;
       if (oldest !== undefined) this.activeLog.delete(oldest);
     }
-    return true;
   }
 
   /** 被动次数表不能无限长，超了丢最旧的（和 api.js 的 seqMap 一个套路） */
@@ -858,6 +953,8 @@ export class Outbound {
     const gen = q.idleGen;
     const run = q.chain.then(async () => {
       await this.#throttle(q);
+      /** P2-6：全局闸门在每会话节流之后、真正发送之前取令牌 */
+      await takeGlobalSlot(this.globalQps);
       return task();
     });
     // 链不能因为某次失败就断掉
