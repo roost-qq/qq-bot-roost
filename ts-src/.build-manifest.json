@@ -125,7 +125,7 @@
     "update-scope.ts": "e0023787e0ce72b344d6ffa7cddaf4bcda1b80a0f8fb2a35dfae8655d2a7b44b",
     "updater.ts": "343a3665f93a37578f7c6b7a2e6d475ed1de0b681b3ddd791290f053343abcaa",
     "web/key-strength.ts": "4582db996dd77de57dd6288addb731c4dee400af73c85225d21fe3abff3ee2d2",
-    "web/media.ts": "b862287effe41b922f37b8ffcbfe48567073b4672b22461dbe9d6fe664b6022a",
+    "web/media.ts": "5cbcdb71b51bea3e7c82c5de887701693d8701ba44efd854525c7abdbee73e9e",
     "web/page-theme.ts": "acb691888406289f69c845c889f218dfc38d167fbd0eac0d0d788de1f43b3873",
     "web/qq-call.ts": "7508c5da807ffbf733f666d12c3807f1efd836df82a4cc68265b7e4dff5269e7",
     "web/server.ts": "6ab529b2afb5c08ec4f045fee1ea37fe27746cf5198b9b8344ea5a7943743bba",

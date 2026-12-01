@@ -8,9 +8,14 @@ import {
   handleMediaDelete,
   findMediaImage,
   humanMediaError,
+  sniffImageExt,
+  withRealImageExt,
 } from '../src/web/media.js';
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const JPEG = Buffer.from('ffd8ffe000104a464946', 'hex');
+const GIF = Buffer.from('47494638396101000100', 'hex');
+const WEBP = Buffer.from('524946462400000057454250565038', 'hex');
 
 function runtime(impl = {}) {
   const calls = [];
@@ -95,6 +100,45 @@ test('upload 在解码前按 base64 长度挡住超过 10MB 的图片', async ()
     runtimes: [rt],
     body: { name: 'big.png', data: 'A'.repeat(Math.ceil((10 * 1024 * 1024) / 3) * 4 + 4) },
     fallbackRuntime: rt,
+  });
+  assert.equal(out.code, 400);
+  assert.equal(calls.length, 0);
+});
+
+test('扩展名按字节说话：sniffImageExt 认四种白名单格式', () => {
+  assert.equal(sniffImageExt(PNG), '.png');
+  assert.equal(sniffImageExt(JPEG), '.jpg');
+  assert.equal(sniffImageExt(GIF), '.gif');
+  assert.equal(sniffImageExt(WEBP), '.webp');
+  assert.equal(sniffImageExt(Buffer.from('nope')), '');
+});
+
+test('withRealImageExt 只换扩展名，保留原文件名', () => {
+  assert.equal(withRealImageExt('paste-1.png', JPEG), 'paste-1.jpg');
+  assert.equal(withRealImageExt('kline', PNG), 'kline.png');
+  assert.equal(withRealImageExt('a.b.png', WEBP), 'a.b.webp');
+  // 判不出格式就原样返回，让后面的格式校验去报错，别偷偷改成 .png 放行
+  assert.equal(withRealImageExt('x.png', Buffer.from('nope')), 'x.png');
+});
+
+test('upload 纠正浏览器报错的扩展名：JPEG 被叫成 .png 也能传', async () => {
+  const { rt, calls } = runtime();
+  const out = await handleMediaUpload({
+    runtimes: [rt],
+    body: { bot: 'main', name: 'paste-1700000000000-1.png', data: JPEG.toString('base64') },
+    fallbackRuntime: null,
+  });
+  assert.equal(out.code, 200);
+  // 剪贴板里 JPEG 常被报成 image/png，照抄就会撞上「扩展名与实际格式不符」
+  assert.equal(calls[0][2].fileName, 'paste-1700000000000-1.jpg');
+});
+
+test('upload 仍拒路径分隔符（改名发生在路径校验之后）', async () => {
+  const { rt, calls } = runtime();
+  const out = await handleMediaUpload({
+    runtimes: [rt],
+    body: { bot: 'main', name: '../a.png', data: JPEG.toString('base64') },
+    fallbackRuntime: null,
   });
   assert.equal(out.code, 400);
   assert.equal(calls.length, 0);

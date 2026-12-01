@@ -12365,28 +12365,106 @@ async function chatMenuAction(action, m) {
   }
 }
 
-/** 复制图片：优先走本地代理字节转 dataURL 进剪贴板（对齐锅巴） */
+/**
+ * 按文件头判真实图片格式，返回扩展名（不含点），判不出来返回空串。
+ *
+ * 剪贴板 / 拖拽拿到的 `File.type` 不可信：从网页复制一张 JPEG，浏览器
+ * 常常照样报 `image/png`。照着它起文件名，后端按字节判出 image/jpeg 就会
+ * 报「扩展名 .png 与实际格式 image/jpeg 不符」（官方 40035001），
+ * 用户看到的是「粘贴图片失败」，其实只是名字写错了。扩展名一律按字节说话。
+ */
+function sniffImageExt(bytes) {
+  const b = bytes || [];
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'png';
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+  if (b.length >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'gif';
+  if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46
+    && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'webp';
+  return '';
+}
+
+/**
+ * 把任意图片字节重编码成 PNG。
+ *
+ * 剪贴板只认 PNG。`new ClipboardItem({ 'image/gif': blob })` 会直接抛
+ * "Type image/gif not supported on write"，webp / jpeg 在各浏览器上支持面也不齐。
+ * 所以复制前一律解码再编码成 PNG —— 代价是动图只剩首帧，这一点在提示里说明。
+ */
+async function blobToPng(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error('图片解码失败'));
+      img.src = url;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) throw new Error('图片尺寸未知');
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('画布不可用');
+    // 透明底的 PNG / webp 直接画就行，不需要铺白底：剪贴板里的 PNG 支持 alpha
+    ctx.drawImage(img, 0, 0);
+    const out = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+    if (!out) throw new Error('PNG 编码失败');
+    return out;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** 复制图片：优先走本地代理字节转 PNG 进剪贴板（对齐锅巴） */
 async function chatCopyImages(m) {
   const imgs = (Array.isArray(m?.media) ? m.media : [])
     .filter((x) => x?.url && String(x?.t || x?.type || '').startsWith('image')).slice(0, 9);
   if (!imgs.length) { toast('这条消息没有图片', 'error'); return; }
+
+  /**
+   * 先判能力再抓图。原来是把 `new ClipboardItem(...)` 放在 try 里逐张试，
+   * http 环境下 ClipboardItem 根本不存在，于是每张图都先下载一遍再被丢掉，
+   * 最后才走「复制链接」的兜底——白下载一轮。
+   */
+  if (!(globalThis.ClipboardItem && navigator.clipboard?.write)) {
+    try {
+      await navigator.clipboard?.writeText(imgs.map((x) => x.url).join('\n'));
+      toast('已复制图片链接（当前环境不支持复制图片字节）', 'ok');
+    } catch (e) { toast(`复制失败：${errText(e)}`, 'error'); }
+    return;
+  }
+
   try {
-    const items = await Promise.all(imgs.map(async (x) => {
+    let gifDown = false;
+    let picked = null;
+    /**
+     * 剪贴板一次只放得下一张图。
+     *
+     * 原实现是 `clipboard.write([item1, item2, ...])`，Chromium 直接抛
+     * "Support for multiple ClipboardItems is not implemented"——一条消息里
+     * 有两张图就整条复制失败。改成按顺序试到第一张能解码的就停：既不炸，
+     * 也不用把整条消息的图都下下来。
+     */
+    for (const x of imgs) {
       try {
         const blob = await fetch(x.url).then((r) => r.blob());
-        return new ClipboardItem({ [blob.type || 'image/png']: blob });
-      } catch { return null; }
-    }));
-    const valid = items.filter(Boolean);
-    if (valid.length && globalThis.ClipboardItem && navigator.clipboard?.write) {
-      await navigator.clipboard.write(valid);
-      toast(`已复制 ${valid.length} 张图片`, 'ok');
-    } else {
-      /** http 下 ClipboardItem 不可用：退回复制图片 URL */
-      const urls = imgs.map((x) => x.url).join('\n');
-      await navigator.clipboard?.writeText(urls);
-      toast('已复制图片链接（当前环境不支持复制图片字节）', 'ok');
+        const isGif = blob.type === 'image/gif';
+        // PNG 原样用，其它格式（gif/webp/jpeg/未知类型）一律转 PNG
+        const png = blob.type === 'image/png' ? blob : await blobToPng(blob);
+        picked = new ClipboardItem({ 'image/png': png });
+        gifDown = isGif;
+        break;
+      } catch { /* 这张坏了，试下一张 */ }
     }
+    if (!picked) { toast('复制失败：图片解码不了', 'error'); return; }
+    await navigator.clipboard.write([picked]);
+    const notes = [];
+    if (imgs.length > 1) notes.push(`共 ${imgs.length} 张，剪贴板一次只能放一张`);
+    if (gifDown) notes.push('GIF 只复制首帧');
+    const head = imgs.length > 1 ? '已复制第 1 张' : '已复制图片';
+    toast(notes.length ? `${head}（${notes.join('；')}）` : head, 'ok');
   } catch (e) { toast(`复制失败：${errText(e)}`, 'error'); }
 }
 
@@ -13357,7 +13435,9 @@ function chatBind() {
     }
     e.preventDefault();
     /** 每张图走和表情一样的链路：上传拿 qqbot-media，再插真图片节点 */
+    let idx = 0;
     for (const file of imgs) {
+      idx += 1;
       try {
         const data = await new Promise((resolve, reject) => {
           const fr = new FileReader();
@@ -13365,9 +13445,15 @@ function chatBind() {
           fr.onerror = reject;
           fr.readAsDataURL(file);
         });
+        /**
+         * 扩展名按文件头定，不看 `file.type`——剪贴板里的 JPEG 常常被报成
+         * image/png，照抄就会撞上「扩展名与实际格式不符」。判不出来才退回 png。
+         */
+        const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+        const ext = sniffImageExt(head) || 'png';
         const r = await api('/api/media-images/upload', {
           method: 'POST',
-          body: JSON.stringify({ name: `paste-${Date.now()}.png`, data }),
+          body: JSON.stringify({ name: `paste-${Date.now()}-${idx}.${ext}`, data }),
         });
         const url = String(r?.image?.url || '');
         if (!url) throw new Error('没拿到 qqbot-media 地址');

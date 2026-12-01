@@ -295,6 +295,30 @@ test('右键菜单扩展 + 状态提示', () => {
   assert.match(app, /加载中…/, '加载按钮状态');
 });
 
+test('复制图片：剪贴板只认 PNG，非 PNG 先转码（GIF 会抛 not supported）', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  assert.match(app, /function blobToPng/, '要有转码函数');
+  // ClipboardItem 的键必须写死 image/png：照抄 blob.type 会在 image/gif 上抛
+  // "Type image/gif not supported on write"
+  assert.match(app, /new ClipboardItem\(\{ 'image\/png': png \}\)/, 'ClipboardItem 固定 image/png');
+  assert.ok(
+    !/new ClipboardItem\(\{ \[blob\.type/.test(app),
+    '不能再用 blob.type 当 ClipboardItem 的键',
+  );
+  // Chromium 不支持一次写多个 item，多图必须只写一张
+  assert.match(app, /navigator\.clipboard\.write\(\[picked\]\)/, '一次只写一张');
+});
+
+test('粘贴图片：扩展名按文件头定，不照抄 File.type', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  assert.match(app, /function sniffImageExt/, '要有文件头嗅探');
+  assert.match(app, /name: `paste-\$\{Date\.now\(\)\}-\$\{idx\}\.\$\{ext\}`/, '粘贴文件名带嗅探出的扩展名');
+  assert.ok(
+    !/name: `paste-\$\{Date\.now\(\)\}\.png`/.test(app),
+    '不能写死 .png：剪贴板里的 JPEG 常被报成 image/png，后端会报「扩展名与实际格式不符」',
+  );
+});
+
 test('真 @：用官方 markdown 标签 qqbot-at-user，openid 直接用不需转 QQ 号', () => {
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   assert.match(app, /qqbot-at-user id=/, '用官方 at 标签');
@@ -705,7 +729,7 @@ test('粘贴图片：上传拿 qqbot-media 并插真图片节点', () => {
   assert.match(app, /addEventListener\('paste', async/, '粘贴处理');
   assert.ok(app.includes("it.kind === 'file'"), '识别剪贴板文件项');
   assert.ok(app.includes("startsWith('image/')"), '只认图片');
-  assert.match(app, /paste-\$\{Date\.now\(\)\}\.png/, '上传文件名带扩展名');
+  assert.match(app, /name: `paste-\$\{Date\.now\(\)\}-\$\{idx\}\.\$\{ext\}`/, '上传文件名带（嗅探出来的）扩展名');
 });
 
 test('@ 昵称兜底：本条没有昵称时用同人的其它消息', () => {
