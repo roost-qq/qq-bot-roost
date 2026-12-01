@@ -11658,6 +11658,24 @@ function chatRefreshLastMsgId() {
   chat.current.lastMsgId = last ? String(last.msgId) : '';
 }
 
+/**
+ * 被动回复用的 `msg_id`：**只能是别人发的消息**。
+ *
+ * 官方被动回复的 `msg_id` 是「用户发给机器人那条」的官方 id，拿机器人自己发出去
+ * 的 id 去回复官方不认。所以：
+ *   · 引用的是**别人的**消息 → 用被引用那条（回复关系最准，窗口也按那条算）
+ *   · 引用的是**自己的**消息 → 引用关系照旧走 `message_reference`，
+ *     被动标识退回本会话最新一条**用户**消息；一条都没有就不带（走主动）
+ *
+ * 不这么分的话，「引用机器人自己刚说的话」会拿自己的 id 当被动标识，
+ * 官方要么报错要么当成主动消息——用户看到的是「引用自己消息发不出去」。
+ */
+function chatPassiveMsgId() {
+  const q = chat.quote;
+  if (q?.msgId && !q.self) return String(q.msgId);
+  return String(chat.current?.lastMsgId || '');
+}
+
 function chatDedupe(list) {
   const seen = new Set();
   const out = [];
@@ -11668,6 +11686,36 @@ function chatDedupe(list) {
     out.push(m);
   }
   return out.sort((a, b) => (Number(a?.at) || 0) - (Number(b?.at) || 0));
+}
+
+/**
+ * 给 `refMsgIdx` 补上 `refMsgId`。
+ *
+ * 引用条要跳转，靠的是被引用那条的**官方 msgId**（`data-ref`）。但两个来源里
+ * 只有一个是全的：
+ *   · `/api/ledger/chat` 会按 `ref_msg_idx` 反查好 `refMsgId`；
+ *   · **SSE 实时推送只带 `refMsgIdx`**（消息序号），没有 `msgId`。
+ *
+ * 于是刚推过来的消息点引用条就是「被引用的消息不在已加载范围内」——因为
+ * `data-ref` 是空串。这里用内存里的消息按 `msgIdx → msgId` 建一次索引补齐。
+ *
+ * 被引用那条不在内存（更早的页）就补不上，点击时的提示是对的。
+ */
+function chatLinkRefIds(list) {
+  const byIdx = new Map();
+  for (const m of list) {
+    const idx = String(m?.msgIdx || '').trim();
+    const id = String(m?.msgId || '').trim();
+    if (idx && id) byIdx.set(idx, id);
+  }
+  for (const m of list) {
+    if (m?.refMsgId) continue;
+    const idx = String(m?.refMsgIdx || '').trim();
+    if (!idx) continue;
+    const id = byIdx.get(idx);
+    if (id) m.refMsgId = id;
+  }
+  return list;
 }
 
 /**
@@ -12337,7 +12385,7 @@ function chatPaintMsgs() {
   const anchor = chat.follow ? null : chatCaptureAnchor(box);
   const wasAtBottom = chat.follow || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   chat.painting = true;
-  chat.msgs = chatDedupe(chat.msgs);
+  chat.msgs = chatLinkRefIds(chatDedupe(chat.msgs));
   const total = chat.msgs.length;
   /** 小会话全渲染；大会话只渲染窗口 [start, end) */
   let start = 0, end = total;
@@ -12465,7 +12513,13 @@ async function chatMenuAction(action, m) {
     const text = String(m?.content || '');
     navigator.clipboard?.writeText(text).then(() => toast('已复制', 'ok'));
   } else if (action === 'quote') {
-    chat.quote = { msgId: m?.msgId || '', text: String(m?.content || '').slice(0, 60) };
+    /**
+     * `self` 要记下来：引用自己的消息时，**引用关系照旧**（`message_reference`），
+     * 但**不能拿它当被动回复的 `msg_id`**——官方被动回复要的是「用户发给机器人
+     * 那条」的 id，机器人自己发出去的 id 传过去会被当成无效/走主动。
+     * 具体取值见 `chatPassiveMsgId()`。
+     */
+    chat.quote = { msgId: m?.msgId || '', text: String(m?.content || '').slice(0, 60), self: m?.self === true };
     const q = $('#chatQuote');
     if (q) {
       q.hidden = false;
@@ -12993,7 +13047,7 @@ async function chatSendText(text) {
     requestId: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     markdown: { content: String(text || '') },
   };
-  const replyId = chat.quote?.msgId || chat.current?.lastMsgId || '';
+  const replyId = chatPassiveMsgId();
   if (replyId) body.msgId = replyId;
   try {
     const r = await api('/api/send', { method: 'POST', body: JSON.stringify(body) });
@@ -13399,7 +13453,7 @@ async function chatSend() {
      *   · 没引用   → 用本会话最新一条官方 msgId 回
      * 后端 outbound 在超出被动窗口时会自动降级成主动消息，不用前端判断。
      */
-    const replyId = chat.quote?.msgId || chat.current?.lastMsgId || '';
+    const replyId = chatPassiveMsgId();
     if (replyId) body.msgId = replyId;
     if (chat.quote?.msgId) {
       body.messageReference = { message_id: chat.quote.msgId };
@@ -14505,9 +14559,28 @@ function chatBind() {
     /** 引用条：滚到被引用消息并高亮 */
     const ref = e.target?.closest?.('.chat-quote-ref');
     if (ref) {
-      const id = ref.dataset.ref || '';
-      const target = id && [...document.querySelectorAll('#chatMsgs .chat-msg')]
-        .find((el) => chat.msgs.find((m) => chatMsgKey(m) === el.dataset.key)?.msgId === id);
+      const id = String(ref.dataset.ref || '');
+      if (!id) {
+        /** SSE 刚推来、还没来得及补 `refMsgId`（或者被引用那条根本不在账本里） */
+        toast('这条引用没有可跳转的原文', 'ok');
+        return;
+      }
+      /**
+       * 先在**内存**里定位，再找 DOM。
+       *
+       * 以前直接遍历已渲染的 `.chat-msg`——但大会话只渲染虚拟窗口里的 80 条
+       * （`CHAT_VWIN`），被引用的那条明明已经加载、只是不在窗口里，也会被
+       * 报成「不在已加载范围内」。先按 msgId 找到下标，必要时把窗口挪过去重绘。
+       */
+      const idx = chat.msgs.findIndex((m) => String(m?.msgId || '') === id);
+      if (idx < 0) { toast('被引用的消息不在已加载范围内', 'ok'); return; }
+      if (idx < chat.renderStart || idx >= chat.renderStart + CHAT_VWIN) {
+        chat.follow = false;
+        chat.vstart = Math.max(0, Math.min(idx - Math.floor(CHAT_VWIN / 3), Math.max(0, chat.msgs.length - CHAT_VWIN)));
+        chatPaintMsgs();
+      }
+      const key = chatMsgKey(chat.msgs[idx]);
+      const target = [...document.querySelectorAll('#chatMsgs .chat-msg')].find((el) => el.dataset.key === key);
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
         target.classList.add('chat-hit');
