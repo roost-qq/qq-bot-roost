@@ -60,7 +60,13 @@
     不要复制出第二套 [data-tab] 按钮 —— activateTab() 用 `b === btn` 高亮，
     重复 data-tab 会导致只有第一处亮。
     .tab-group / .tab-parent / .tab-menu 三件套和 #pluginPageItems 是
-    closeTabMenus()、loadPluginPages() 的硬依赖，类名与 id 一律不能改。
+    setGroupCollapsed()、loadPluginPages() 的硬依赖，类名与 id 一律不能改。
+    data-group 的值同时是 localStorage 里「哪几组折起来了」的键，改名等于丢用户偏好。
+
+    结构分三段：
+      .nav-pinned  置顶三项，不进手风琴（每天要点几十次，折叠一层就多一次点击）
+      .tab-group   5 个可折叠分组，标题上的 .nav-count 是项数
+      .nav-foot    吸底的「关于」，不参与折叠
   -->
   <nav class="app-nav" id="mainNav" aria-label="主导航">
     <div class="nav-head">
@@ -73,31 +79,81 @@
     </div>
 
     <div class="nav-scroll">
-      <div class="tab-group" data-group="run">
-        <button class="tab tab-parent" data-icon="运" aria-label="运行" aria-haspopup="true" aria-expanded="false">
+      <!--
+        置顶：每天都要看的，不折进分组，始终直接可见。
+        带图标是为了 60px 图标条那一档（平板）——那里只放得下图标，
+        没有图标的项会退化成两三个字挤在 60px 里。
+      -->
+      <div class="nav-pinned">
+        <button class="tab-item active" data-tab="overview" data-primary>
           <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
-            <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            <path d="M4 11l8-6.5 8 6.5v8.5a1 1 0 0 1-1 1h-4.5V14h-5v6.5H5a1 1 0 0 1-1-1z"/>
           </svg>
-          <span class="nav-label">运行</span>
+          <span class="nav-label">概览</span>
+        </button>
+        <button class="tab-item" data-tab="chat" data-primary>
+          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.5 11.6a7.9 7.9 0 0 1-11.6 7L4.5 20l1.3-4.2A7.9 7.9 0 1 1 20.5 11.6z"/>
+          </svg>
+          <span class="nav-label">消息</span>
+        </button>
+        <button class="tab-item" data-tab="logs" data-primary>
+          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 6h16M4 12h16M4 18h10"/>
+          </svg>
+          <span class="nav-label">日志</span>
+        </button>
+      </div>
+
+      <div class="tab-group" data-group="plugin">
+        <button class="tab tab-parent" data-icon="插" aria-label="插件" aria-haspopup="true" aria-expanded="false">
+          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 4h6v2a2 2 0 1 0 4 0V4h6v6h-2a2 2 0 1 0 0 4h2v6h-6v-2a2 2 0 1 0-4 0v2H4v-6h2a2 2 0 1 0 0-4H4V4z"/>
+          </svg>
+          <span class="nav-label">插件</span>
+          <span class="nav-count" id="navCountPlugin">1</span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
         <div class="tab-menu" hidden>
-          <button class="tab-item active" data-tab="overview" data-primary>概览</button>
-          <button class="tab-item" data-tab="stats">统计</button>
-          <button class="tab-item" data-tab="logs" data-primary>日志</button>
+          <button class="tab-item" data-tab="plugins">插件管理</button>
+          <!-- 插件注册的页面挂到这里，见 loadPluginPages() -->
+          <div class="tab-menu-sep" id="pluginPageSep" hidden></div>
+          <div class="tab-menu-label" id="pluginPageLabel" hidden>插件页面</div>
+          <div class="tab-menu-sub" id="pluginPageItems"></div>
         </div>
       </div>
 
-      <div class="tab-group" data-group="diagnose">
-        <button class="tab tab-parent" data-icon="诊" aria-label="诊断" aria-haspopup="true" aria-expanded="false">
+      <div class="tab-group" data-group="data">
+        <button class="tab tab-parent" data-icon="数" aria-label="数据" aria-haspopup="true" aria-expanded="false">
+          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 20V11M10 20V5M16 20v-6M22 20H2"/>
+          </svg>
+          <span class="nav-label">数据</span>
+          <span class="nav-count" id="navCountData">4</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 9l6 6 6-6"/>
+          </svg>
+        </button>
+        <div class="tab-menu" hidden>
+          <button class="tab-item" data-tab="stats">统计</button>
+          <button class="tab-item" data-tab="ledger">账本</button>
+          <button class="tab-item" data-tab="search">查询</button>
+          <!-- 素材：机器人级 Markdown 图床，上传后得到 qqbot-media:// 引用 -->
+          <button class="tab-item" data-tab="media">素材</button>
+        </div>
+      </div>
+
+      <div class="tab-group" data-group="probe">
+        <button class="tab tab-parent" data-icon="查" aria-label="排查" aria-haspopup="true" aria-expanded="false">
           <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M2 12h4l3-7 4 14 3-7h6"/>
           </svg>
-          <span class="nav-label">诊断</span>
+          <span class="nav-label">排查</span>
+          <span class="nav-count" id="navCountProbe">5</span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 9l6 6 6-6"/>
@@ -107,81 +163,67 @@
           <button class="tab-item" data-tab="events">事件</button>
           <button class="tab-item" data-tab="reach">可达性</button>
           <button class="tab-item" data-tab="delivery">投递</button>
-          <button class="tab-item" data-tab="ledger">账本</button>
-          <button class="tab-item" data-tab="chat">消息</button>
-          <button class="tab-item" data-tab="search">查询</button>
           <!-- 沙盒：不接真 QQ 就能往管线里喂假消息，验证命令/中间件/插件 -->
           <button class="tab-item" data-tab="sandbox">沙盒</button>
-        </div>
-      </div>
-
-      <div class="tab-group" data-group="manage">
-        <button class="tab tab-parent" data-icon="管" aria-label="管理" aria-haspopup="true" aria-expanded="false">
-          <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3"/>
-            <circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>
-          </svg>
-          <span class="nav-label">管理</span>
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 9l6 6 6-6"/>
-          </svg>
-        </button>
-        <div class="tab-menu" hidden>
-          <button class="tab-item" data-tab="config" data-primary>配置</button>
-          <!-- 开放平台：开发者后台里的机器人配置（资料/回调/白名单），
-               和「配置」页不是一回事——那边改的是本机运行时 -->
-          <button class="tab-item" data-tab="dev">开放平台</button>
-          <!-- 身份：QQ号 / 群号 ↔ openid。常用页而不是设置项 -->
-          <button class="tab-item" data-tab="identity">身份</button>
-          <button class="tab-item" data-tab="groups">群组</button>
-          <button class="tab-item" data-tab="roles">权限</button>
-          <!-- 素材：机器人级 Markdown 图床，上传后得到 qqbot-media:// 引用 -->
-          <button class="tab-item" data-tab="media">素材</button>
-          <!-- 通知：SMTP 邮箱配置 + 普通成员自助绑定 -->
-          <button class="tab-item" data-tab="notify">通知</button>
           <!-- 外接：上=自有宿主协议，下=OneBot v11，共用按需依赖 -->
           <button class="tab-item" data-tab="onebot">外接</button>
         </div>
       </div>
 
-      <div class="tab-group" data-group="plugins">
-        <button class="tab tab-parent" data-icon="扩" aria-label="扩展" aria-haspopup="true" aria-expanded="false">
+      <div class="tab-group" data-group="setup">
+        <button class="tab tab-parent" data-icon="配" aria-label="配置" aria-haspopup="true" aria-expanded="false">
           <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 4h6v2a2 2 0 1 0 4 0V4h6v6h-2a2 2 0 1 0 0 4h2v6h-6v-2a2 2 0 1 0-4 0v2H4v-6h2a2 2 0 1 0 0-4H4V4z"/>
+            <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3"/>
+            <circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>
           </svg>
-          <span class="nav-label">扩展</span>
+          <span class="nav-label">配置</span>
+          <span class="nav-count" id="navCountSetup">5</span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
         <div class="tab-menu" hidden>
-          <button class="tab-item" data-tab="plugins" data-primary>插件管理</button>
-          <!-- 插件注册的页面挂到这里，见 loadPluginPages() -->
-          <div class="tab-menu-sep" id="pluginPageSep" hidden></div>
-          <div class="tab-menu-label" id="pluginPageLabel" hidden>插件页面</div>
-          <div class="tab-menu-sub" id="pluginPageItems"></div>
+          <button class="tab-item" data-tab="config">配置</button>
+          <button class="tab-item" data-tab="groups">群组</button>
+          <!-- 身份：QQ号 / 群号 ↔ openid。常用页而不是设置项 -->
+          <button class="tab-item" data-tab="identity">身份</button>
+          <button class="tab-item" data-tab="roles">权限</button>
+          <!-- 通知：SMTP 邮箱配置 + 普通成员自助绑定 -->
+          <button class="tab-item" data-tab="notify">通知</button>
         </div>
       </div>
 
       <div class="tab-group" data-group="system">
         <button class="tab tab-parent" data-icon="系" aria-label="系统" aria-haspopup="true" aria-expanded="false">
           <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>
+            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>
           </svg>
           <span class="nav-label">系统</span>
+          <span class="nav-count" id="navCountSystem">2</span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
         <div class="tab-menu" hidden>
+          <!-- 开放平台：开发者后台里的机器人配置（资料/回调/白名单），
+               和「配置」页不是一回事——那边改的是本机运行时 -->
+          <button class="tab-item" data-tab="dev">开放平台</button>
           <!-- 外观：明暗 / 底色 / 配色 / 导入导出。纯本机浏览器偏好，不碰服务端 -->
           <button class="tab-item" data-tab="appearance">外观</button>
-          <button class="tab-item" data-tab="about">关于</button>
         </div>
       </div>
+    </div>
+
+    <!-- 吸底：关于不参与折叠，永远贴在侧栏最下面 -->
+    <div class="nav-foot">
+      <button class="tab-item" data-tab="about">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>
+        </svg>
+        <span class="nav-label">关于</span>
+      </button>
     </div>
 
     <button class="nav-more" id="navMore" aria-label="全部功能" aria-expanded="false">

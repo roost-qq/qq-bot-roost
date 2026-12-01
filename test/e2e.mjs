@@ -1019,19 +1019,24 @@ async function testNav() {
   const res = await fetch(BASE);
   const html = await res.text();
 
-  // 2026-11-06 布局重构：导航改成 5 个分组（运行/诊断/管理/扩展/系统），
-  // 三档布局共用同一份 DOM。这里验结构语义，不再写死旧分组名 data/settings。
+  // 2026-11-06 布局重构：导航改成 5 个分组，三档布局共用同一份 DOM。
+  // 2026-11-30 侧栏分组重排：插件 / 数据 / 排查 / 配置 / 系统，另加置顶三项
+  // （概览·消息·日志）和吸底的「关于」。这里验结构语义，不写死旧分组名。
   const groups = [...html.matchAll(/data-group="([^"]+)"/g)].map((m) => m[1]);
   ok('导航: 有 5 个分组', groups.length === 5, groups.join(','));
-  ok('导航: 插件分组仍叫 plugins', groups.includes('plugins'));
+  ok('导航: 插件分组仍叫 plugin', groups.includes('plugin'));
   ok('导航: 插件页面有独立容器', html.includes('id="pluginPageItems"'));
   ok('导航: 分组按钮带 aria-expanded', /aria-haspopup="true"/.test(html));
+  // 置顶区与吸底区：前者不进手风琴，后者不参与折叠
+  ok('导航: 有置顶区', html.includes('class="nav-pinned"'));
+  ok('导航: 关于在吸底区', /class="nav-foot"[\s\S]*?data-tab="about"/.test(html));
 
-  // 14 个页签一个不少，且每个都有对应 section（点了不能是空白）
-  const tabs = ['overview', 'stats', 'config', 'plugins', 'events', 'groups', 'roles',
-    'logs', 'about', 'reach', 'delivery', 'ledger', 'identity', 'notify'];
+  // 21 个页签一个不少，且每个都有对应 section（点了不能是空白）
+  const tabs = ['overview', 'chat', 'logs', 'plugins', 'stats', 'ledger', 'search', 'media',
+    'events', 'reach', 'delivery', 'sandbox', 'onebot',
+    'config', 'groups', 'identity', 'roles', 'notify', 'dev', 'appearance', 'about'];
   const missing = tabs.filter((t) => !html.includes(`data-tab="${t}"`));
-  ok('导航: 14 个页面一个没少', missing.length === 0, missing.join(','));
+  ok('导航: 21 个页面一个没少', missing.length === 0, missing.join(','));
 
   // 页签和 section 必须成对，否则点了是空白
   const orphan = tabs.filter((t) => !html.includes(`id="tab-${t}"`));

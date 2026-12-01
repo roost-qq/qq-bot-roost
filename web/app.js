@@ -1537,17 +1537,6 @@ function tabButton(name) {
   );
 }
 
-/** 收起所有下拉，except 那个分组留着 */
-function closeTabMenus(except = null) {
-  $$('.tab-group').forEach((g) => {
-    if (g === except) return;
-    g.classList.remove('open');
-    g.querySelector('.tab-parent')?.setAttribute('aria-expanded', 'false');
-    const menu = g.querySelector('.tab-menu');
-    if (menu) menu.hidden = true;
-  });
-}
-
 /**
  * 页面级错误边界。
  *
@@ -1638,7 +1627,6 @@ function activateTab(name) {
     g.classList.toggle('has-active', on);
     g.querySelector('.tab-parent')?.classList.toggle('active', on);
   });
-  closeTabMenus();
   $$('.panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
   /** 消息记录页要全宽（像 QQ），给 main 打标；不用 :has，老浏览器也认 */
   document.querySelector('main')?.classList.toggle('wide-main', name === 'chat');
@@ -1741,26 +1729,28 @@ $('nav')?.addEventListener('click', (e) => {
   history.replaceState(null, '', `#${btn.dataset.tab}`);
 });
 
-/* ---------------- 分组下拉 ---------------- */
+/* ---------------- 分组开合 ---------------- */
 
-$$('.tab-group').forEach((g) => {
-  const parent = g.querySelector('.tab-parent');
-  const menu = g.querySelector('.tab-menu');
-  if (!parent || !menu) return;
+/**
+ * 分组开合只有一条通路：`initNavChrome` 里给 .tab-parent 绑的手风琴。
+ *
+ * 这里原本还有一套「点标题弹浮层」的下拉逻辑（`.open` + `menu.hidden`），
+ * 和手风琴叠在同一批元素上，靠 CSS 特异性压住其中一套——两边都会写
+ * `hidden` 和 `aria-expanded`，改哪边都要先猜另一边，所以整套删掉了。
+ * 现在 `.tab-menu` 上的 `hidden` 只是「这是个菜单」的语义标记，
+ * 开合状态一律由 `.group-collapsed` 决定（见 style.css 的侧栏段）。
+ */
 
-  parent.addEventListener('click', (e) => {
-    e.stopPropagation(); // 别让 document 的「点外面就收起」立刻把它关掉
-    const open = !g.classList.contains('open');
-    closeTabMenus(g);
-    g.classList.toggle('open', open);
-    parent.setAttribute('aria-expanded', String(open));
-    menu.hidden = !open;
-  });
-});
-
-document.addEventListener('click', () => closeTabMenus());
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeTabMenus();
+/**
+ * 概览页那张「外接协议」卡：补上它一直缺的点击。
+ *
+ * 卡片自带 `cursor:pointer` 和「点击查看外接协议状态」的 title，但从加进来
+ * 就没绑过事件——点了什么都不发生。以前「外接」在侧栏是一级项，用户还能
+ * 自己在导航里找到；现在它收进「排查」组，这张卡就是最该能点的入口。
+ */
+$('#hostStatusCard')?.addEventListener('click', () => {
+  activateTab('onebot');
+  history.replaceState(null, '', '#onebot');
 });
 
 // 支持直接打开 /#config 这类地址
@@ -3356,6 +3346,13 @@ async function loadPluginPages() {
   const label = $('#pluginPageLabel');
   if (sep) sep.hidden = !hasPages;
   if (label) label.hidden = !hasPages;
+
+  /**
+   * 分组标题上的项数：插件这一组是「插件管理 + N 个插件页面」，动态算。
+   * 其余 4 组是静态 HTML 写死的数字，只有这一组会随插件安装变化。
+   */
+  const cnt = $('#navCountPlugin');
+  if (cnt) cnt.textContent = String(1 + nav.children.length);
 
   // 正停在被删掉的那个插件页上（插件卸载了），退回概览，别让内容区空着
   if (activeId.startsWith('page:') && !tabButton(activeId)) activateTab('overview');
@@ -8364,28 +8361,46 @@ const NAV_GROUPS_KEY = 'roost_nav_groups';
 function setGroupCollapsed(group, on) {
   if (!group) return;
   group.classList.toggle('group-collapsed', on);
-  const key = group.dataset.group;
-  if (!key) return;
-  let list = [];
-  try { list = JSON.parse(localStorage.getItem(NAV_GROUPS_KEY) || '[]'); } catch {}
-  if (!Array.isArray(list)) list = [];
-  const next = on ? [...new Set([...list, key])] : list.filter((x) => x !== key);
-  try { localStorage.setItem(NAV_GROUPS_KEY, JSON.stringify(next)); } catch {}
+  // aria-expanded 跟着走：视觉上收起来了，读屏也该说「已收起」
+  group.querySelector('.tab-parent')?.setAttribute('aria-expanded', String(!on));
+  /**
+   * 存的是「当前哪些组收着」的全量快照，不是增量。
+   *
+   * 增量写法（往列表里加/删这一组的 key）在「默认全折叠」下会出事：
+   * 首屏没有 localStorage，5 组都是靠默认值收起的；这时点开其中一组，
+   * 增量写进去的是一个**空数组**——等于告诉下次「一组都没收」，
+   * 刷新后 5 组全部摊开，用户会以为面板把自己的选择忘了。
+   */
+  const list = $$('.app-nav .tab-group')
+    .filter((g) => g.classList.contains('group-collapsed'))
+    .map((g) => g.dataset.group);
+  try { localStorage.setItem(NAV_GROUPS_KEY, JSON.stringify(list)); } catch {}
 }
 
-/** 恢复上次的收起 / 折叠状态；当前页所在组强制展开 */
+/**
+ * 恢复上次的收起 / 折叠状态；当前页所在组强制展开。
+ *
+ * 没有历史偏好时**默认全折叠**。21 项平铺下来侧栏 816px 高，一屏塞不满还得滚，
+ * 而绝大多数人日常只用置顶那三项 + 一两个分组——先给一张目录，比先给一堵墙好。
+ */
 function applyNavPrefs() {
+  let list = null;
   try {
     if (localStorage.getItem(NAV_COMPACT_KEY) === '1') {
       document.body.classList.add('nav-compact');
     }
-    const list = JSON.parse(localStorage.getItem(NAV_GROUPS_KEY) || '[]');
-    if (Array.isArray(list)) {
-      $$('.app-nav .tab-group').forEach((g) => {
-        if (list.includes(g.dataset.group)) g.classList.add('group-collapsed');
-      });
+    const raw = localStorage.getItem(NAV_GROUPS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
     }
   } catch {}
+  $$('.app-nav .tab-group').forEach((g) => {
+    // 没有历史偏好时全折叠；有偏好就照偏好来
+    const collapsed = list ? list.includes(g.dataset.group) : true;
+    g.classList.toggle('group-collapsed', collapsed);
+    g.querySelector('.tab-parent')?.setAttribute('aria-expanded', String(!collapsed));
+  });
   const active = $('.app-nav .tab-item.active')?.closest('.tab-group');
   if (active) setGroupCollapsed(active, false);
 }
@@ -8490,18 +8505,30 @@ function initThemeColor() {
     }
   });
 
-  // 分组标题点击 = 折叠 / 展开下级菜单（snowluma 那种手风琴）
+  // 分组标题点击 = 折叠 / 展开下级菜单（手风琴）
   $$('.app-nav .tab-parent').forEach((p) => {
     p.addEventListener('click', (e) => {
       e.stopPropagation();
       const g = p.closest('.tab-group');
       if (!g) return;
-      // 收起态下点分组图标 = 「我想看这一组」，直接展开侧栏并展开该组
+      // 手机抽屉是全量清单，分组一律摊开，点标题不做开合（免得点了没反应）
+      if (nav.classList.contains('drawer-open')) return;
+      // 桌面收起态下点分组图标 = 「我想看这一组」，直接展开侧栏并展开该组
       if (document.body.classList.contains('nav-compact')
         && window.matchMedia('(min-width: 1024px)').matches) {
         document.body.classList.remove('nav-compact');
         try { localStorage.setItem(NAV_COMPACT_KEY, '0'); } catch {}
         setGroupCollapsed(g, false);
+        return;
+      }
+      /**
+       * 平板图标条（721–1023）不跑手风琴：那一档折叠时只露图标，
+       * 点图标的本意就是「把这组列出来」，所以直接把 240px 浮层拉起来、
+       * 该组保持展开。再让它去 toggle 折叠状态，用户会看到浮层里只有标题。
+       */
+      if (window.matchMedia('(min-width: 721px) and (max-width: 1023px)').matches) {
+        setGroupCollapsed(g, false);
+        setOpen(true);
         return;
       }
       setGroupCollapsed(g, !g.classList.contains('group-collapsed'));
