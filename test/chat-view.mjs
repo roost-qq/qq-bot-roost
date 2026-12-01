@@ -301,9 +301,15 @@ test('真 @：用官方 markdown 标签 qqbot-at-user，openid 直接用不需�
   assert.match(app, /chat\.atList\.push\(\{ openid/, 'atList 存 openid');
   assert.match(app, /chatRichInsertAt/, '@ 插入原子节点');
   assert.match(app, /chat\.atList = \[\]/, '发送后清空 atList');
-  /** 参考：框架/适配层早就有同一结论 */
-  const compat = fs.readFileSync(path.resolve('plugins/yunzai-compat/lib/at-openid.mjs'), 'utf8');
-  assert.match(compat, /qqbot-at-user/, '锅巴适配同一方案');
+  /**
+   * 参考对照：插件适配层早就有同一结论。
+   * `plugins/` 整个目录在 .gitignore 里（不随框架分发），CI 上没有这份文件，
+   * 所以这里只能「本地存在才校验」，不能当硬断言。
+   */
+  const compatPath = path.resolve('plugins/yunzai-compat/lib/at-openid.mjs');
+  if (fs.existsSync(compatPath)) {
+    assert.match(fs.readFileSync(compatPath, 'utf8'), /qqbot-at-user/, '锅巴适配同一方案');
+  }
 });
 
 test('历史加载竞态：快速切会话时旧响应不能覆盖新会话 + 失败可见提示', () => {
