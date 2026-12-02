@@ -502,7 +502,7 @@
     <div class="box">
       <div class="box-hd">
         <h3>测试邮件通知</h3>
-        <span class="hint">发送一封测试邮件到「主人邮箱」</span>
+        <span class="hint">发送一封测试邮件到「主人邮箱」；会先把上面表单里的当前值保存一次</span>
       </div>
       <div class="cred-actions">
         <span class="hint" id="notifyTestMsg"></span>
@@ -837,6 +837,16 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
           <div class="hint" id="devBoundAppid"></div>
         </div>
         <div class="hint" id="devBotMeta" style="align-self:end"></div>
+      </div>
+      <!--
+        一个 QQ 号名下可能有好几只机器人。以前面板只会认「本机配置里那只」，
+        账号里其它几只连看都看不到。这里给一个切换入口，选谁就改谁。
+      -->
+      <div class="form-inline" id="devBotPickRow" style="margin-top:10px" hidden>
+        <label style="display:flex;align-items:center;gap:8px">
+          <span class="hint">改哪一只</span>
+          <select id="devBotPick"></select>
+        </label>
       </div>
       <p class="hint" id="devBoundMsg"></p>
     </div>

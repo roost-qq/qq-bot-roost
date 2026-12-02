@@ -1101,6 +1101,17 @@ export function createDevPlatform({ log = (() => {}) as any, fetchImpl = fetch, 
     }
 
     out.botCount = bots.length;
+    /**
+     * 账号下的机器人清单。
+     *
+     * 以前只回数量，面板只能认「本机配置里那只」，一个号名下的其它机器人
+     * 在界面上完全不可见。多机器人是常见情况（测试号 + 正式号），
+     * 只给数量等于告诉用户「你有 3 只，但只能改 1 只」。
+     */
+    (out as any).bots = bots.map((b: any) => ({
+      appid: String(b?.appid ?? ''),
+      name: String(b?.name ?? ''),
+    }));
     if (!appid) {
       return {
         ...out, state: 'no-appid', code: 'NO_LOCAL_APPID',

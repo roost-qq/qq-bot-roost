@@ -3476,10 +3476,9 @@ async function loadNotify() {
   }
 }
 
-$('#notifyForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const payload = {
+/** 通知表单 → 保存载荷。测试邮件也走这一份，避免两处各写一遍字段 */
+function notifyPayload(f) {
+  return {
     enabled: f.enabled.checked,
     host: f.host.value.trim(),
     port: Number(f.port.value) || 587,
@@ -3489,24 +3488,51 @@ $('#notifyForm').addEventListener('submit', async (e) => {
     fromName: f.fromName.value.trim(),
     ownerEmail: f.ownerEmail.value.trim(),
   };
+}
+
+/** 保存通知配置。返回是否成功——测试邮件要先确认这一步过了再发 */
+async function saveNotifyForm({ silent = false } = {}) {
+  const f = $('#notifyForm');
+  if (!f) return false;
   const btn = f.querySelector('button[type=submit]');
-  btn.disabled = true;
-  $('#notifyMsg').textContent = '保存中…';
+  if (btn) btn.disabled = true;
+  if (!silent) $('#notifyMsg').textContent = '保存中…';
   try {
-    await api('/api/notify', { method: 'PUT', body: JSON.stringify(payload) });
-    $('#notifyMsg').textContent = '已保存，立即生效（不用重启）';
+    await api('/api/notify', { method: 'PUT', body: JSON.stringify(notifyPayload(f)) });
+    if (!silent) {
+      $('#notifyMsg').textContent = '已保存，立即生效（不用重启）';
+      setTimeout(() => ($('#notifyMsg').textContent = ''), 4000);
+    }
     await loadNotify();
-    setTimeout(() => ($('#notifyMsg').textContent = ''), 4000);
+    return true;
   } catch (err) {
     $('#notifyMsg').textContent = '保存失败: ' + err.message;
+    return false;
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
+}
+
+$('#notifyForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saveNotifyForm();
 });
 
 $('#btnNotifyTest').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
   btn.disabled = true;
+  /**
+   * 先存再发。以前直接调 `/api/notify/test`，用的是**已保存**的配置：
+   * 用户刚把服务器和授权码填进表单、点了「发送」，信发不出去还找不到原因——
+   * 填的东西根本没落盘。现在把这一步显式做掉，测试发的就是眼前这份配置。
+   */
+  $('#notifyTestMsg').textContent = '正在保存配置…';
+  const saved = await saveNotifyForm({ silent: true });
+  if (!saved) {
+    $('#notifyTestMsg').textContent = '配置没保存成功，先修上面的错误再测试';
+    btn.disabled = false;
+    return;
+  }
   $('#notifyTestMsg').textContent = '正在发送…';
   try {
     const r = await api('/api/notify/test', { method: 'POST', body: '{}' });
@@ -7244,40 +7270,32 @@ async function openGroupPlugins(chatId, name = '') {
 
 $('#btnReloadGroups')?.addEventListener('click', loadGroups);
 
-// 手动登记群：官方没有「列出所在群」的接口，只能靠事件被动发现
+/**
+ * 手动登记群：官方没有「列出所在群」的接口，只能靠事件被动发现。
+ *
+ * 全页只留这一个入口（带备注框的那套）。以前「群列表」卡片底下还有一个
+ * 只填 openid 的框，两个入口行为还不一样：一个能写备注、一个把备注写死成
+ * 「手动登记」。同一个动作两套实现，用户不知道该用哪个。
+ */
 $('#btnAddGroup')?.addEventListener('click', async () => {
   const gid = $('#groupOpenidInput')?.value.trim();
   const note = $('#groupNoteInput')?.value.trim();
-  if (!gid) return alert('群 openid 不能为空');
+  if (!gid) return toast('群 openid 不能为空', 'error');
   try {
     await api('/api/groups', { method: 'POST', body: JSON.stringify({ groupOpenid: gid, note }) });
     if ($('#groupOpenidInput')) $('#groupOpenidInput').value = '';
     if ($('#groupNoteInput')) $('#groupNoteInput').value = '';
     await loadGroups();
+    toast('已登记', 'ok');
   } catch (e) {
-    alert(`登记失败：${e.message}`);
+    toast(`登记失败：${e.message}`, 'error');
   }
 });
-
-async function addGroupManually() {
-  const input = $('#groupInput');
-  const id = input.value.trim();
-  if (!id) return;
-  try {
-    await api(`/api/groups/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify({ enabled: true, note: '手动登记' }),
-    });
-    input.value = '';
-    await loadGroups();
-  } catch (e) {
-    alert('登记失败: ' + e.message);
-  }
-}
-
-$('#btnAddGroupManual')?.addEventListener('click', addGroupManually);
-$('#groupInput')?.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); addGroupManually(); }
+/** 排查段里的「去登记」：把焦点送回上面那个唯一的入口 */
+$('#lnkGotoGroupAdd')?.addEventListener('click', () => {
+  const input = $('#groupOpenidInput');
+  input?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  input?.focus();
 });
 
 /* ---------------- 权限 ---------------- */
@@ -10590,6 +10608,37 @@ function scheduleDevWake(ms) {
   }, Math.max(1000, Number(ms) || 66_000));
 }
 
+/**
+ * 账号下多只机器人时，给一个「改哪一只」的下拉。
+ *
+ * 只有一只（或者平台没回清单）就整行隐藏——多一个只有单个选项的下拉，
+ * 只会让人以为还有别的地方可选。
+ */
+function paintDevBotPick(st) {
+  const row = $('#devBotPickRow');
+  const sel = $('#devBotPick');
+  const list = Array.isArray(st?.bots) ? st.bots.filter((b) => b?.appid) : [];
+  if (!row || !sel) return;
+  if (list.length < 2) { row.hidden = true; return; }
+  row.hidden = false;
+  sel.innerHTML = list
+    .map((b) => `<option value="${escapeHtml(b.appid)}">${escapeHtml(b.name || '未命名')}（${escapeHtml(b.appid)}）</option>`)
+    .join('');
+  sel.value = DEV_CURRENT || list[0].appid;
+}
+
+$('#devBotPick')?.addEventListener('change', async (e) => {
+  const appid = String(e.target.value || '');
+  if (!appid || appid === DEV_CURRENT) return;
+  /**
+   * 只切「面板在看哪一只」，不动本机配置里绑的那只。
+   * 后面所有操作（改配置、改沙箱名单）都读 `DEV_CURRENT`，所以切完直接重拉一遍即可。
+   */
+  DEV_CURRENT = appid;
+  await loadDevBot(appid);
+  await loadDevScope(appid);
+});
+
 async function loadDevBots() {
   let st;
   try {
@@ -10602,6 +10651,7 @@ async function loadDevBots() {
   paintDevBound();
   $('#devBotsBox').hidden = false;
   $('#devBotCount').textContent = st?.botCount == null ? '' : `账号下共 ${st.botCount} 只`;
+  paintDevBotPick(st);
 
   if (st?.state === 'ready') {
     if (devWakeTimer) { clearTimeout(devWakeTimer); devWakeTimer = null; }
