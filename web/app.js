@@ -140,8 +140,15 @@ function confirmDialog({ title = '确认', message = '', okText = '确定', dang
   $('#modalTitle').textContent = title;
   $('#modalBody').innerHTML = message;
   btnOk.textContent = okText;
-  // danger 是兜底：万一 btn-danger 的规则被拿掉，至少还退成红描边，不会变成普通按钮
-  btnOk.classList.toggle('danger', danger);
+  /**
+   * 危险按钮有两套，是**分工**不是重复（详见 style.css `.btn.danger` 上方注释）：
+   * 行内小按钮用 `.danger`（红描边），一屏一个的主操作用 `.btn-danger`（实心红）。
+   * 确认键属于后者。
+   *
+   * `remove('danger')` 不能省：`#modalOk` 在 HTML 里的初始 class 就带 `danger`，
+   * 不清掉的话非危险场景会残留一圈红描边。
+   */
+  btnOk.classList.remove('danger');
   btnOk.classList.toggle('btn-danger', danger);
   btnOk.classList.toggle('primary', !danger);
   btnOk.hidden = false;
@@ -283,7 +290,17 @@ function renderBotMenu(keyword = '') {
     })
     .join('');
 
-  $('#botEmpty').hidden = items.length > 0;
+  /**
+   * 空态文案分两种：搜出来的空和真的没有。以前一律「没有匹配的机器人」，
+   * 第一次打开面板、一只鸟都没有时也这么说，等于让人去搜一个不存在的东西。
+   */
+  const emptyEl = $('#botEmpty');
+  if (emptyEl) {
+    emptyEl.hidden = items.length > 0;
+    emptyEl.textContent = kw
+      ? `没有匹配「${kw}」的机器人`
+      : '还没有机器人。点下面「新建机器人」，填 AppID 就能开始。';
+  }
   // 项目多时才显示搜索框，少的时候别占地方
   $('#botSearch').hidden = BOTS.length <= 3;
 
@@ -8380,8 +8397,8 @@ function renderIdentity(d) {
             const off = rec.status === 'disabled' ? ' <span class="badge off">已停用</span>' : '';
             return `<tr data-kind="${rec.kind}" data-uin="${escapeHtml(uin)}">
               <td>${isGroup ? '群' : '人'}${off}</td>
-              <td class="mono">${escapeHtml(uin)}</td>
-              <td class="mono" title="${escapeHtml(mine?.openid ?? '')}">${
+              <td class="mono" data-copy="${escapeHtml(uin)}" title="点一下复制">${escapeHtml(uin)}</td>
+              <td class="mono"${mine ? ` data-copy="${escapeHtml(mine.openid)}" title="点一下复制完整 openid"` : ` title="${escapeHtml(mine?.openid ?? '')}"`}>${
                 mine ? escapeHtml(shortId(mine.openid)) : '<span class="badge off">这只鸟没绑</span>'
               }</td>
               <td>${active.length} 条</td>
@@ -12201,6 +12218,8 @@ function bindJumpRows(sel) {
     if (!tr || !tr.dataset.chat) return;
     /** 点「重试」这类行内按钮时不跳转，让按钮自己的 handler 干活 */
     if (e.target.closest('button, a')) return;
+    /** 点了「可复制」单元格：复制优先，别顺手跳页（document 上的复制监听比这里晚，拦不住） */
+    if (e.target.closest('td[data-copy]')) return;
     openChatAt({
       kind: tr.dataset.kind,
       chatId: tr.dataset.chat,
@@ -12211,6 +12230,22 @@ function bindJumpRows(sel) {
 }
 bindJumpRows('#srchRows');
 bindJumpRows('#ledgerRows');
+
+/**
+ * 单元格点了就复制。
+ *
+ * 面板里到处是 openid、群号、请求 ID 这类长串：显示时截断成 `abc123…`，
+ * 想拿去别处用只能手动选中——而这些格子往往还是表格里的，一拖就串行。
+ * 约定：`<td data-copy="完整值">` 单击写剪贴板，`title` 里挂完整值备查。
+ */
+document.addEventListener('click', async (e) => {
+  const cell = e.target?.closest?.('td[data-copy]');
+  if (!cell) return;
+  const v = String(cell.dataset.copy || '');
+  if (!v) return;
+  const ok = await copyToClipboard(v);
+  toast(ok ? '已复制' : '复制失败，请手动选中', ok ? 'ok' : 'error');
+});
 
 async function chatLoadHistory({ reset = false, keepScroll = false } = {}) {
   if (!chat.current) return;
