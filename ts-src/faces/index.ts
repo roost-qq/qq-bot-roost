@@ -69,8 +69,14 @@ const PARTIAL_RE = /【表情[^】]*$/;
 /** `0x14` + 一个码元 */
 const CHAR_RE = /\u0014([\s\S])/g;
 
-/** 官方入站格式：`<faceType=1,faceId="187",ext="…">` */
-const TAG_RE = /<faceType=(\d+),faceId="(\d+)"(?:,ext="([^"]*)")?\s*\/?>/g;
+/**
+ * 官方入站格式：`<faceType=1,faceId="187",ext="…">`。
+ *
+ * `faceId` 允许空串：表情包 / emoji 这类非小黄脸类型会推 `faceId=""`
+ * （真实报文：`<faceType=4,faceId="",ext="eyJ0ZXh0IjoiW+S8keaBr10ifQ==">`）。
+ * 用 `\d+` 会让整条标签漏匹配，原样落进正文。
+ */
+const TAG_RE = /<faceType=(\d+),faceId="(\d*)"(?:,ext="([^"]*)")?\s*\/?>/g;
 
 /**
  * 名字 → 协议 faceId。老名字走别名表。
@@ -203,7 +209,48 @@ function nameFromExt(b64) {
 }
 
 /**
- * 把官方入站的表情标签翻成 `【表情: 名字】`。
+ * 系统小黄脸的 `faceType`。
+ *
+ * 官方报文里 `faceType` 才是「这是哪一种表情」，`faceId` 只在同一种类型内可比：
+ *
+ *   · `1` 系统小黄脸 —— `faceId` 与 `table.js` 是同一套 id；
+ *   · `4` 表情包 —— 官方名字放在 `ext` 里，常带方括号（`[休息]`）；
+ *   · `6` 表情包 / 超级表情 —— `faceId` 固定 `"0"`、`ext` 为空，真正的图在附件里。
+ *
+ * 以前这里不看 `faceType`、一律拿 `faceId` 查小黄脸表，于是 `faceId=0`
+ * 全部命中「惊讶」：群里每一个表情包在账本和模型上下文里都变成了
+ * 「【表情: 惊讶】」。**id 空间是分开的，跨类型查表必错。**
+ */
+const FACE_TYPE_SYSTEM = 1;
+
+/**
+ * 非小黄脸类型（表情包 / emoji）从 `ext` 里取显示名。
+ *
+ * 和 `nameFromExt()` 的区别：官方给表情包的名字常带方括号（`[休息]`），
+ * 严格字符集会把它们整条拒掉。这里只挡控制字符和尖括号，长度同样卡 12。
+ *
+ * @param {string} b64
+ * @returns {string} 取不到返回空串
+ */
+function extTextOf(b64) {
+  if (!b64 || b64.length > 512) return '';
+  try {
+    const json = Buffer.from(b64, 'base64').toString('utf8');
+    const text = String(JSON.parse(json)?.text ?? '').trim();
+    if (!text || text.length > 12) return '';
+    if (/[<>\u0000-\u001f]/.test(text)) return '';
+    return text.replace(/^\[|\]$/g, '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 把官方入站的表情标签翻成人话。
+ *
+ * 只有 `faceType=1` 翻成 `【表情: 名字】`（出站语法，模型能原样学回去）；
+ * 表情包一律标 `[表情包]` / `[表情包: 名字]`，**绝不查小黄脸表**——
+ * 那会让模型以为对方发的是小黄脸，回一个完全不相干的表情。
  *
  * @param {string} text
  * @returns {string}
@@ -211,8 +258,13 @@ function nameFromExt(b64) {
 export function decodeFaceTags(text) {
   const s = String(text ?? '');
   if (!s || !s.includes('<faceType')) return s;
-  return s.replace(TAG_RE, (whole, _faceType, idStr, ext) => {
-    const name = nameFromExt(ext) || faceNameOf(Number(idStr));
+  return s.replace(TAG_RE, (whole, faceType, idStr, ext) => {
+    if (Number(faceType) !== FACE_TYPE_SYSTEM) {
+      const alias = extTextOf(ext);
+      return alias ? `[表情包: ${alias}]` : '[表情包]';
+    }
+    /** 空 faceId 也是非小黄脸形态，别让 `Number('')` 落成 0=惊讶 */
+    const name = nameFromExt(ext) || (String(idStr) !== '' ? faceNameOf(Number(idStr)) : '');
     return name ? `【表情: ${name}】` : whole;
   });
 }

@@ -413,6 +413,14 @@ async function selectBot(id) {
   updateBotTrigger();
   // SSE 在连接建立时就绑死了机器人，切换后必须重建，否则状态还是旧的
   connectStream();
+  /**
+   * 日志缓冲跟着机器人走：不在这里清，切过去看到的是上一只鸟的记录，
+   * 而且是混在一起的——排障时最容易把人带偏。initLogs 会重新拉当前这只的。
+   */
+  logBuf = [];
+  if (logView) logView.innerHTML = '';
+  /** 群名同理：不同机器人所在的群不一样，串了会显示成别人的群名 */
+  GROUP_NAMES.clear();
   // 所有页签的数据都跟机器人走，重拉一遍
   await pollStatus();
   // 插件注册的页面也跟着机器人走：不同机器人启用的插件不一样
@@ -3881,6 +3889,8 @@ async function loadStats() {
   let d;
   try {
     d = await api(`/api/stats?days=${days}`);
+    /** 群名只拉一次（按机器人缓存），拉不到就用短码兜底，别让排行等它 */
+    if (!GROUP_NAMES.size) await loadGroupNames();
   } catch (e) {
     if (tip) {
       tip.hidden = false;
@@ -3932,13 +3942,54 @@ async function loadStats() {
      * （见 src/events.js 的 message 字段）。别写成 'channel'——那个值不存在。
      */
     const scopeName = (s) => (s === 'group' ? '群' : s === 'guild' ? '频道' : '私聊');
+    /**
+     * 会话名：以前一律 `chatId.slice(0,10)…`，一列 openid 前缀根本认不出是哪个群。
+     * 群名走 `/api/groups` 那份缓存（有就显示名字，没有才退回短码）。
+     */
     chats.innerHTML = renderStatList(
       d.topChats,
-      (x) => `${scopeName(x.scope)} ${x.chatId.slice(0, 10)}…`,
+      (x) => {
+        const nm = x.scope === 'group' ? (GROUP_NAMES.get(String(x.chatId)) || '') : '';
+        return nm ? `${nm}` : `${scopeName(x.scope)} ${shortId(String(x.chatId))}`;
+      },
       (x) => x.messages,
       ' 条',
     );
+    /**
+     * 行可点：直接跳到消息记录页的那个会话。
+     * 群聊/私聊才有对应的会话视图，频道和频道私信跳不过去，不给手型。
+     */
+    chats.querySelectorAll('.stat-row').forEach((row, i) => {
+      const x = d.topChats?.[i];
+      const kind = String(x?.scope ?? '') === 'group' ? 'group' : 'c2c';
+      if (!x?.chatId || (x.scope !== 'group' && x.scope !== 'c2c')) return;
+      row.dataset.chat = String(x.chatId);
+      row.dataset.kind = kind;
+      row.dataset.name = GROUP_NAMES.get(String(x.chatId)) || '';
+      row.title = '点开这个会话';
+      row.style.cursor = 'pointer';
+    });
   }
+}
+
+/**
+ * 群名缓存：openid → 群名。
+ *
+ * 统计页的会话排行、权限页的作用域下拉都要它。按机器人切换清空——
+ * 不同机器人所在的群不一样，串了会显示成别人的群名。
+ */
+const GROUP_NAMES = new Map();
+
+async function loadGroupNames() {
+  try {
+    const list = await api('/api/groups');
+    GROUP_NAMES.clear();
+    for (const g of list || []) {
+      const id = String(g?.groupOpenid || '');
+      const nm = String(g?.groupName || '').trim();
+      if (id && nm) GROUP_NAMES.set(id, nm);
+    }
+  } catch { /* 拉不到就退回短码，不影响排行本身 */ }
 }
 
 /* ---------------- 插件 ---------------- */
@@ -4920,7 +4971,7 @@ async function loadEvents() {
   sum.innerHTML = `
     <div class="ev-stat"><b>${d.total}</b><span>已登记事件</span></div>
     <div class="ev-stat"><b>${d.enabled.length}</b><span>已订阅 intent</span></div>
-    <div class="ev-stat"><b>${d.received}</b><span>收到过的事件</span></div>
+    <div class="ev-stat" title="内存计数，重启进程后归零"><b>${d.received}</b><span>本次启动收到过</span></div>
     <div class="ev-stat"><b>${d.intents}</b><span>intents 掩码</span></div>
   `;
 
@@ -6876,6 +6927,18 @@ async function loadDelivery() {
   }
 }
 
+/** 手动刷新：投递记录只增不减，页面开着时不会自己更新 */
+$('#btnRefreshDelivery')?.addEventListener('click', (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  loadDelivery().finally(() => { btn.disabled = false; });
+});
+$('#btnRefreshEvents')?.addEventListener('click', (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  loadEvents().finally(() => { btn.disabled = false; });
+});
+
 /**
  * 投递表的行内操作：复制请求 ID、查看单条详情。
  * 用事件委托——表格每次刷新都是整块 innerHTML 重建，逐行绑定会漏。
@@ -8808,7 +8871,65 @@ $('#logSearch').addEventListener('input', () => {
   clearTimeout(logSearchTimer);
   logSearchTimer = setTimeout(applyFilter, 180);
 });
-$('#btnClearLog').addEventListener('click', () => { logBuf = []; logView.innerHTML = ''; });
+$('#btnClearLog').addEventListener('click', async () => {
+  /**
+   * 清屏以前是直接清空：一屏排障信息点错就没了，也没有撤销。
+   * 这里问一句——它不是「删除数据」，但确实是不可逆的丢失。
+   */
+  if (!logBuf.length) return;
+  const ok = await confirmDialog({
+    title: '清空日志',
+    message: `将清空当前 ${logBuf.length} 条日志（只清这个页面上的，服务端日志文件不动）。`,
+    okText: '清空',
+    danger: true,
+  });
+  if (!ok) return;
+  logBuf = [];
+  logView.innerHTML = '';
+});
+
+/**
+ * 日志导出用的纯文本。
+ *
+ * 按**当前筛选条件**导出：用户搜了「超时」再导出，拿到的应该是超时那些，
+ * 而不是全量 600 条再让他自己挑。
+ */
+function logTextAll() {
+  return logBuf
+    .filter(logMatches)
+    .map((e) => `${e.time} [${(LEVEL_LABEL[e.level] ?? e.level)}]${e.tag ? ` ${e.tag}` : ''} ${e.msg}`)
+    .join('\n');
+}
+
+$('#btnCopyLog')?.addEventListener('click', async () => {
+  const text = logTextAll();
+  if (!text) return toast('当前筛选下没有日志', 'warn');
+  const ok = await copyToClipboard(text);
+  toast(ok ? `已复制 ${text.split('\n').length} 行` : '复制失败，可改用「导出」', ok ? 'ok' : 'error');
+});
+
+$('#btnExportLog')?.addEventListener('click', () => {
+  const text = logTextAll();
+  if (!text) return toast('当前筛选下没有日志', 'warn');
+  /**
+   * 用 Blob + <a download> 导出：面板没有下载路由，也不必为一次导出加一个接口。
+   * 文件名带时间戳，连着导几次不会互相覆盖。
+   */
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `roost-log-${stamp}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  /** 立刻 revoke 会让部分浏览器拿不到内容，延后一拍 */
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`已导出 ${text.split('\n').length} 行`, 'ok');
+});
 
 async function initLogs() {
   try {
@@ -8818,7 +8939,18 @@ async function initLogs() {
     logView.innerHTML = '';
     list.forEach(appendLog);
     logView.scrollTop = logView.scrollHeight;
-  } catch {}
+  } catch (e) {
+    /**
+     * 以前这里是 `catch {}`：接口挂了就留一块空白，和「还没开始记录」长得一样。
+     * 现在给失败态 + 重试——服务重启期间最容易撞上这个。
+     */
+    logView.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'empty';
+    box.innerHTML = `日志加载失败：${escapeHtml(errText(e))} · <button type="button" class="btn small" id="logRetry">重试</button>`;
+    logView.appendChild(box);
+    $('#logRetry')?.addEventListener('click', () => initLogs());
+  }
 }
 
 /* ---------------- SSE ---------------- */
@@ -12387,7 +12519,8 @@ async function openChatAt({ kind = 'group', chatId = '', seq = 0, name = '' } = 
 /** 结果表整行可点：事件委托，翻页新插入的行不用重新绑 */
 function bindJumpRows(sel) {
   $(sel)?.addEventListener('click', (e) => {
-    const tr = e.target?.closest?.('tr[data-chat]');
+    /** 表格行是 `tr[data-chat]`，统计页的排行是 `div.stat-row[data-chat]` */
+    const tr = e.target?.closest?.('tr[data-chat], .stat-row[data-chat]');
     if (!tr || !tr.dataset.chat) return;
     /** 点「重试」这类行内按钮时不跳转，让按钮自己的 handler 干活 */
     if (e.target.closest('button, a')) return;
@@ -12403,6 +12536,7 @@ function bindJumpRows(sel) {
 }
 bindJumpRows('#srchRows');
 bindJumpRows('#ledgerRows');
+bindJumpRows('#statsTopChats');
 
 /**
  * 单元格点了就复制。
@@ -12672,10 +12806,67 @@ function chatHighlightAt(text) {
   return out.replace(/\u0000(\d+)\u0000/g, (_, i) => real[Number(i)] ?? '');
 }
 
-/** Ark 卡片渲染：把官方 kv 按 key 排成可读列表（对齐锅巴的模板说明） */
+/**
+ * Ark 卡片渲染。
+ *
+ * 两种形状都得认：
+ *
+ *   · **出站 / 官方元素**：`{ template_id, kv: [{key, value, obj}] }`；
+ *   · **入站**（`parseArk()` → `safeArk()`）：扁平字段
+ *     `{ type, name, prompt, title, desc, url, fields }`，**没有 kv**。
+ *
+ * 以前只认第一种，于是群里每张卡片（小黑盒 / B 站 / 小程序分享）都渲染成
+ * 「Ark 卡片 · 模板 0」加一句「（无内容）」——2026-12-03 主人截图报的就是这个。
+ */
 function chatArkHtml(ark) {
-  const tpl = Number(ark?.template_id) || 0;
-  const kv = Array.isArray(ark?.kv) ? ark.kv : [];
+  if (!ark || typeof ark !== 'object') return '';
+  const tpl = Number(ark.template_id) || 0;
+  const kv = Array.isArray(ark.kv) ? ark.kv : [];
+  /** 只放行 http(s)，挡 `javascript:` 等点击型 XSS */
+  const safeUrl = (u) => {
+    try {
+      const x = new URL(String(u || ''));
+      return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : '';
+    } catch { return ''; }
+  };
+
+  /** 入站：扁平字段，按 QQ 那张分享卡片的样子排（标题 / 描述 / 缩略图 / 来源） */
+  if (!kv.length) {
+    const f = ark.fields && typeof ark.fields === 'object' ? ark.fields : {};
+    const title = String(ark.title || f.title || '').trim();
+    const desc = String(ark.desc || f.desc || '').trim();
+    const tag = String(f.tag || '').trim();
+    const url = safeUrl(ark.url || f.jump_url);
+    /** 缩略图：官方 news 模板放在 `preview`，各家的叫法不统一，能认的都认 */
+    const pic = safeUrl(f.preview || f.pic || f.pic_url || f.image || '');
+    const PIC_KEYS = ['preview', 'pic', 'pic_url', 'image'];
+    /** fields 里其它可读字段也排出来，别让信息白白丢掉 */
+    const extra = Object.entries(f)
+      .filter(([k, v]) => !['title', 'desc', 'tag', 'jump_url', ...PIC_KEYS].includes(k) && typeof v === 'string' && v.trim())
+      .map(([k, v]) => `<div class="chat-ark-row"><span class="chat-ark-k">${escapeHtml(k)}</span><span class="chat-ark-v">${escapeHtml(v)}</span></div>`)
+      .join('');
+    const body = [
+      title ? `<div class="chat-card-t">${escapeHtml(title)}</div>` : '',
+      desc ? `<div class="chat-card-d">${escapeHtml(desc)}</div>` : '',
+      extra,
+      tag ? `<div class="chat-card-src">${escapeHtml(tag)}</div>` : '',
+    ].join('');
+    if (!body) return '';
+    /**
+     * 对齐 QQ：**整张卡片就是链接**（点哪儿都能跳），不再在下面挂一行裸 URL
+     * ——那行长链接比卡片本身还抢眼，而且 QQ 那边从来不显示。
+     * `name`（「图文H5」这类内部类型名）也不显示，只留 tag 当来源。
+     */
+    const thumb = pic
+      ? `<img class="chat-card-pic" src="${escapeHtml(pic)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+      : '';
+    const cls = 'chat-ark-card chat-card';
+    const inner = `<div class="chat-card-row">${thumb}<div class="chat-card-body">${body}</div></div>`;
+    return url
+      ? `<a class="${cls} chat-card-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${inner}</a>`
+      : `<div class="${cls}">${inner}</div>`;
+  }
+
   const rows = kv.filter((k) => k?.value || k?.obj).map((k) => {
     let val = escapeHtml(String(k.value ?? ''));
     if (Array.isArray(k?.obj) && k.obj.length) {
@@ -12683,14 +12874,10 @@ function chatArkHtml(ark) {
         const items = Array.isArray(o?.obj_kv) ? o.obj_kv : [];
         const desc = items.find((x) => x?.key === 'desc')?.value || '';
         const link = items.find((x) => x?.key === 'link')?.value || '';
-        /** 只放行 http(s)，挡 javascript: 等点击型 XSS */
-        let linkHtml = '';
-        try {
-          const u = new URL(String(link));
-          if (u.protocol === 'https:' || u.protocol === 'http:') {
-            linkHtml = ` <a href="${escapeHtml(u.href)}" target="_blank" rel="noopener noreferrer">链接</a>`;
-          }
-        } catch { /* 非法链接不输出 */ }
+        const href = safeUrl(link);
+        const linkHtml = href
+          ? ` <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">链接</a>`
+          : '';
         return `<div class="chat-ark-list-item">${escapeHtml(String(desc))}${linkHtml}</div>`;
       }).join('');
     }
@@ -12759,10 +12946,22 @@ function chatBubbleHtml(m) {
    * **不能用 `m.card`**：那是账本的群名片字段（`authorCard`），
    * 拿它判断会把每条带群名片的消息都渲染成一张空卡片。
    */
-  if (m?.tuwenCard) parts.push(chatCardHtml(m.tuwenCard));
-  if (m?.ark) parts.push(chatArkHtml(m.ark));
+  /**
+   * 卡片画出来之后，正文里官方给的 `[卡片消息] 图文H5\n摘要: …` 描述就是
+   * 重复信息（同一份 title/desc 再来一遍）。`cardDrawn` 用来把它剥掉。
+   */
+  let cardDrawn = false;
+  if (m?.tuwenCard) {
+    const h = chatCardHtml(m.tuwenCard);
+    if (h) { parts.push(h); cardDrawn = true; }
+  }
+  if (m?.ark) {
+    const h = chatArkHtml(m.ark);
+    if (h) { parts.push(h); cardDrawn = true; }
+  }
 
-  const text = String(m?.content || '');
+  let text = String(m?.content || '');
+  if (cardDrawn && /^\[卡片消息\]/.test(text)) text = '';
   const raw = String(m?.contentRaw || '');
   const els0 = Array.isArray(m?.elements) ? m.elements : [];
   const hasStructuredForward = els0.some((e) => e?.type === 'chatRecord');

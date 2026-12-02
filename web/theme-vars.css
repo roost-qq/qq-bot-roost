@@ -435,11 +435,14 @@ html[data-bg="image"][data-theme="dark"] {
   /* 黑夜：纯 panel 压在深色照片上会糊成一团，抬一档到 panel-2 附近 */
   --panel-solid: #1a1a1a;
   /**
-   * 透明度下限 82%：滑杆仍可往实了调（到 96%），但不允许低于 82%。
-   * 底图是亮色时（照片、浅色插画），78% 的卡片会让 --muted 文字掉到 2:1 左右，
-   * 直接读不出来——主人 2026-11-19 的截图就是这个情况。
+   * 透明度**全程跟随滑杆**（60%–96%）。
+   *
+   * 这里原本是 `clamp(82%, …)`：底图是亮色时 78% 的卡片会让 --muted 掉到
+   * 2:1 左右（2026-11-19 主人截图）。代价是滑杆 60–81 这一段完全没反应，
+   * 看起来就是「不透明度调不动」——2026-12-03 主人要求放开，可读性交给
+   * 用户自己判断（滑杆本身就写着「面板不透明度」）。
    */
-  --glass-alpha: clamp(82%, var(--surface-alpha), 96%);
+  --glass-alpha: var(--surface-alpha, 78%);
   --glass-sheen: color-mix(in srgb, #ffffff 9%, transparent);
   --glass-shadow: 0 10px 30px rgba(0, 0, 0, .38), 0 2px 8px rgba(0, 0, 0, .22);
 }

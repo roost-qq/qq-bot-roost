@@ -3745,9 +3745,25 @@ html[data-bg="image"] .chat-msg.self .chat-bubble {
 .chat-card-row { display: flex; gap: 8px; align-items: flex-start; }
 .chat-card-pic { flex: none; width: 64px; height: 64px; object-fit: cover; border-radius: var(--radius); background: var(--panel-3); }
 .chat-card-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.chat-card-t { font-size: 13px; font-weight: 600; }
-.chat-card-d { font-size: 12px; color: var(--muted); }
+.chat-card-t { font-size: 14px; font-weight: 600; line-height: 1.4; }
+.chat-card-d { font-size: 12px; color: var(--muted); line-height: 1.5; }
 .chat-card-u { font-size: 11px; color: var(--primary); word-break: break-all; }
+/**
+ * 入站分享卡片（小黑盒 / B 站 / 小程序…）：**整张卡片就是链接**，点哪儿都能跳，
+ * 对齐 QQ。不再在下面挂一行裸 URL —— 那行长链接比卡片本身还抢眼。
+ */
+.chat-card-link {
+  display: block; text-decoration: none; color: inherit;
+  transition: border-color .12s var(--ease), background-color .12s var(--ease);
+}
+.chat-card-link:hover { border-color: var(--primary); background: var(--panel-3); }
+.chat-card-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/** 来源行（「小黑盒」这种）：底部一条分隔线，和 QQ 的卡片脚一致 */
+.chat-card-src {
+  margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 11px; color: var(--muted);
+}
 /* 富媒体：多文件 chip，窄屏自动换行 */
 .chat-media-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .chat-media-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

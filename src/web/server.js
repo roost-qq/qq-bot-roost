@@ -4153,6 +4153,22 @@ mail = null, mock = false, }) {
                                 ? `/api/ledger/media?bot=${encodeURIComponent(String(r.botId || rt?.id || ''))}&file=${encodeURIComponent(String(m.file))}`
                                 : '',
                         }));
+                        /**
+                         * 卡片：账本里存的是官方原始 `ark_data`（`{ark_type, ark_name, fields, prompt}`），
+                         * 这里转成和 `message-bus` 的 `safeArk()` 同一形状，前端一套渲染就够。
+                         * 以前不返回这个字段，历史消息里的卡片在面板上只剩一行
+                         * `[卡片消息] 图文H5 摘要: …` 的纯文字。
+                         */
+                        const arkData = p?.ark_data && typeof p.ark_data === 'object' ? p.ark_data : null;
+                        const ark = arkData ? {
+                            type: String(arkData.ark_type ?? ''),
+                            name: String(arkData.ark_name ?? ''),
+                            prompt: String(arkData.prompt ?? ''),
+                            title: String(arkData.fields?.title ?? ''),
+                            desc: String(arkData.fields?.desc ?? ''),
+                            url: String(arkData.fields?.jump_url ?? ''),
+                            fields: arkData.fields && typeof arkData.fields === 'object' ? arkData.fields : {},
+                        } : null;
                         return {
                             seq: Number(r?.seq) || 0,
                             msgId: String(r?.msgId ?? ''),
@@ -4175,6 +4191,7 @@ mail = null, mock = false, }) {
                             media,
                             attachments: cleanAttachments(p.attachments),
                             elements: cleanElements(p.elements),
+                            ark,
                             source: String(r?.source ?? ''),
                             replyTo: String(r?.replyTo ?? ''),
                             /**
