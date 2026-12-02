@@ -35,8 +35,19 @@
   /* 文字：深褐而非纯黑 */
   --text: #251d19;
   --text-2: #534b45;
+  /* --muted 是「次级信息」层：在 --panel / --panel-2 上过 AA，
+     但在 --panel-3 上不过（最差 3.69）。所以**不要把承载信息的文字放在
+     panel-3 背景上还用 --muted**——那种场景用 --text-weak。 */
   --muted: #787069;
+  /* --faint 是装饰层：分隔符、禁用态、背景色块、删除线。
+     WCAG 对装饰性文字豁免对比度要求，所以它可以很浅。
+     **承载信息的文字不要用它**，用 --text-weak。 */
   --faint: #a39d97;
+  /* 弱文字：时间戳、placeholder、hint、表格副信息。
+     必须 >=4.5:1，因此不能用 --faint。
+     这里是兜底值（a 配色实测）；支持 color-mix 时由下方 @supports 覆盖成
+     从 --muted 派生，五套配色和自定义 seed 自动跟随。 */
+  --text-weak: #675f59;
   /* 等宽字体 / 成功色：历史代码里有 var 引用，补定义免得悬空 */
   --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
   --success: #2e7d32;
@@ -61,7 +72,7 @@
 
   --log-bg: #fcfaf7;
   --log-hover: #f7f3ee;
-  --log-time: #a39d97;
+  --log-time: var(--text-weak);
   --log-debug: #787069;
 
   /* 模块色：色相拉开，日志里一眼能分开 */
@@ -143,6 +154,26 @@
   --scrollbar-thumb-hover: var(--primary);
 }
 
+/**
+ * 派生覆盖：从 --muted / --primary 算出更精确的值。
+ *
+ * 为什么必须包 @supports：自定义属性的值不做语法校验，不支持的
+ * `color-mix()` 会被原样存下来、在 var() 引用处整条失效，**不会**回退到
+ * 前一行声明。所以不能写「先兜底值再 color-mix」的双声明技巧。
+ *
+ * 必须在 @layer 内部：插到层外就变成层外规则，按层叠规则无条件压过层内
+ * 所有声明，面板配色会整体错乱。
+ */
+@supports (color: color-mix(in oklab, red, blue)) {
+  :root {
+    /* --muted 往 --text 方向压 20%：五套配色最差 4.66（c 的 panel-3） */
+    --text-weak: color-mix(in oklab, var(--muted) 80%, var(--text));
+    /* --primary 直接当文字色时，on --primary-soft 只有 4.45（a 配色）。
+       往 --text 混 12% 压深一档，五套配色全部 >=5.17。 */
+    --primary-text: color-mix(in oklab, var(--primary), var(--text) 12%);
+  }
+}
+
 [data-theme="dark"] {
   color-scheme: dark;
 
@@ -173,6 +204,9 @@
   --text-2: #c8c8c8;
   --muted: #9e9e9e;
   --faint: #747474;
+  /* 暗色下 --text 是浅色，往它混会越混越亮、方向反了，所以给固定值。
+     实测 on --panel/--panel-2/--panel-3 = 5.34 / 4.94 / 4.55。 */
+  --text-weak: #8a8a8a;
 
   /* 主色 = 白：导航高亮 / 链接 / 焦点环；按钮是白底黑字 */
   --primary: #f2f2f2;
@@ -202,7 +236,7 @@
   /* 日志区比页面底再深一档（终端该是最暗的） */
   --log-bg: #070707;
   --log-hover: #171717;
-  --log-time: #5f5f5f;
+  --log-time: var(--text-weak);
   --log-debug: #8a8a8a;
 
   /* 模块色是「按来源区分」的信息色，同样保留 */

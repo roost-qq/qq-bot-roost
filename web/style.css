@@ -305,7 +305,8 @@ main.wide-main #tab-chat { margin-bottom: 0; }
   gap: 12px; margin-bottom: 12px; flex-wrap: wrap;
 }
 .box-hd h3 { margin: 0; font-size: 14.5px; font-weight: 600; }
-.hint { font-size: 12.5px; color: var(--muted); }
+/* 说明文字：12.5px 的小字本来就该比正文更清楚才合理，用 --text-weak（>=4.5:1） */
+.hint { font-size: 12.5px; color: var(--text-weak); }
 
 /* ---------- 表格 ---------- */
 .table-wrap { max-height: 320px; overflow: auto; }
@@ -342,7 +343,7 @@ input, select, textarea {
     box-shadow .14s var(--ease);
 }
 input:hover, select:hover, textarea:hover { border-color: var(--border-strong); }
-input::placeholder, textarea::placeholder { color: var(--faint); }
+input::placeholder, textarea::placeholder { color: var(--text-weak); }
 input:focus, select:focus, textarea:focus {
   border-color: var(--primary); background: var(--panel); box-shadow: 0 0 0 3px var(--primary-ring);
 }
@@ -402,11 +403,11 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 #tab-search .btn.active {
   background: var(--primary);
   border-color: var(--primary);
-  color: #fff;
+  color: var(--primary-ink);
 }
 /* 没拿到头像时的占位圆点，避免表格列宽跳动 */
 .who-av-none { display: inline-block; background: var(--panel-3); border-radius: 50%; }
-#tab-search .muted { color: var(--muted); }
+#tab-search .muted { color: var(--text-weak); }
 /* 「已绑定」小标签：比 chip 轻，只做标记 */
 .chip-tag {
   display: inline-block;
@@ -597,7 +598,7 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 .plugin-toggle:hover { border-color: var(--primary); }
 .plugin-toggle-knob {
   position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
-  border-radius: 50%; background: var(--panel); box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+  border-radius: 50%; background: var(--panel); box-shadow: var(--shadow-sm);
   transition: transform .16s ease;
 }
 .plugin-toggle.on { background: var(--ok); border-color: var(--ok); }
@@ -615,7 +616,7 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 /* 作者 / credits 是次级信息：单行截断、悬停看全文，长署名不撑高卡片、不挤掉标签行 */
 .plugin-meta .plugin-author { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-credits {
-  font-size: 11.5px; color: var(--faint); margin-top: 6px;
+  font-size: 11.5px; color: var(--text-weak); margin-top: 6px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .plugin-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
@@ -873,7 +874,7 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
   overflow: hidden;
 }
 .card-foot { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 4px; }
-.card-grp { font-size: 10.5px; color: var(--faint); }
+.card-grp { font-size: 10.5px; color: var(--text-weak); }
 
 .pill {
   font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
@@ -1014,13 +1015,13 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 
 .ev-desc { flex: 1; font-size: 12.5px; color: var(--text-2); min-width: 0; }
 .ev-meta {
-  display: block; font-size: 11px; color: var(--faint);
+  display: block; font-size: 11px; color: var(--text-weak);
   font-style: normal; margin-top: 1px;
 }
 .ev-right { flex: none; text-align: right; font-size: 11.5px; }
 .ev-count { color: var(--ok); font-weight: 600; margin-right: 6px; }
 .ev-ago { color: var(--muted); }
-.ev-never { color: var(--faint); }
+.ev-never { color: var(--text-weak); }
 
 @media (max-width: 720px) {
   .ev-name { width: auto; max-width: 45%; }
@@ -1141,7 +1142,7 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
   color: var(--text); outline: none;
 }
 .log-search:focus { border-color: var(--primary-border); background: var(--panel); width: 190px; }
-.log-search::placeholder { color: var(--faint); }
+.log-search::placeholder { color: var(--text-weak); }
 @media (max-width: 860px) {
   .log-search { width: 100px; }
   .log-search:focus { width: 130px; }
@@ -1219,7 +1220,7 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
   position: fixed; z-index: 9001; width: 300px; padding: 12px 14px;
   border: 1px solid var(--border); border-radius: 10px;
   background: var(--panel-solid, var(--panel)); color: var(--text);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-lg);
 }
 .tour-step { font-size: 11.5px; color: var(--muted); margin-bottom: 2px; }
 .tour-title { font-size: 13.5px; font-weight: 600; margin-bottom: 4px; }
@@ -1266,7 +1267,7 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 .dash-k { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
 .dash-v { font-size: 21px; font-weight: 600; color: var(--text); line-height: 1.2; }
 .dash-unit { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 3px; }
-.dash-hint { font-size: 11.5px; color: var(--faint); margin-top: 4px; }
+.dash-hint { font-size: 11.5px; color: var(--text-weak); margin-top: 4px; }
 .dash-note {
   margin: 12px 0 0; padding: 10px 12px; border-radius: 8px;
   background: var(--panel-2); border: 1px solid var(--border);
@@ -1387,7 +1388,7 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 .bar-wrap:hover .bar { opacity: .75; }
 
 .bar-day {
-  font-size: 10px; color: var(--faint);
+  font-size: 10px; color: var(--text-weak);
   margin-top: 5px; white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -2209,7 +2210,7 @@ main.wide-main > #tab-chat .chat-box { height: 100%; }
   .app-nav.drawer-open .nav-foot .nav-ico { display: block; opacity: .8; }
   .app-nav.drawer-open .tab-parent {
     display: flex; height: auto; padding: 6px 10px;
-    font-size: 11px; color: var(--faint);
+    font-size: 11px; color: var(--text-weak);
   }
   /* 抽屉里全部分组都是摊开的，箭头会误导成「点一下能收起来」 */
   .app-nav.drawer-open .tab-group .tab-parent .chev { display: none; }
@@ -2558,7 +2559,7 @@ main { transition: margin-left .34s var(--ease); }
   height: 18px;
   border-radius: 50%;
   background: var(--panel);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+  box-shadow: var(--shadow-sm);
   transition: transform .16s ease;
 }
 .switch-slider input:checked + .track {
@@ -3239,7 +3240,7 @@ input.ap-range {
 .chat-session-texts { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
 .chat-session-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .chat-session-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-session-time { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--faint); flex: none; }
+.chat-session-time { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--text-weak); flex: none; }
 .chat-session-pin { color: var(--muted); font-size: 11px; }
 .chat-session-sum-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .chat-session-sum { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
@@ -3285,7 +3286,7 @@ input.ap-range {
 .chat-msg.self .chat-bubble-wrap { text-align: right; }
 .chat-sender { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
 /* 群昵称后面的小字：QQ 全局昵称（和群名片不一样时才显示） */
-.chat-sender-nick { margin-left: 6px; font-size: 10.5px; color: var(--faint); font-weight: 400; }
+.chat-sender-nick { margin-left: 6px; font-size: 10.5px; color: var(--text-weak); font-weight: 400; }
 .chat-bubble {
   display: inline-block; padding: 8px 12px;
   border-radius: var(--radius);
@@ -3293,7 +3294,7 @@ input.ap-range {
   border: 1px solid var(--border);
   color: var(--text); font-size: 14px; line-height: 1.6;
   word-break: break-word; text-align: left; cursor: context-menu;
-  box-shadow: 0 1px 2px rgba(0,0,0,.06);
+  box-shadow: var(--shadow-sm);
 }
 .chat-msg.self .chat-bubble {
   background: var(--primary-fill, var(--panel-3));
@@ -3328,7 +3329,7 @@ input.ap-range {
   font-size: 12px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.chat-forward-count { font-size: 11px; color: var(--faint); }
+.chat-forward-count { font-size: 11px; color: var(--text-weak); }
 .chat-forward-body {
   border-top: 1px solid var(--border); padding: 8px 10px;
   max-height: 420px; overflow-y: auto; background: var(--panel);
@@ -3340,7 +3341,7 @@ input.ap-range {
 .chat-forward-who { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
 .chat-forward-text { font-size: 12.5px; line-height: 1.6; word-break: break-word; }
 .chat-forward-img { display: block; max-width: 100%; max-height: 220px; border-radius: 6px; margin: 5px 0; }
-.chat-msg-time { font-size: 12px; color: var(--faint); margin-top: 3px; }
+.chat-msg-time { font-size: 12px; color: var(--text-weak); margin-top: 3px; }
 /**
  * 底部悬浮 pill（对齐 QQ 的「↑ 955 条新消息」）：
  * 居中浮在消息区底部，不占额外高度（负 margin 叠上去），半透明 + 毛玻璃。
@@ -3351,7 +3352,7 @@ input.ap-range {
   background: color-mix(in srgb, var(--panel-solid) 86%, transparent);
   border: 1px solid var(--border-strong, var(--border));
   color: var(--text);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
+  box-shadow: var(--shadow);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   cursor: pointer;
@@ -3488,7 +3489,7 @@ input.ap-range {
 .chat-emoji-size input[type=number] {
   width: 64px; padding: 3px 6px; font-size: 12px; text-align: center;
 }
-.chat-size-x, .chat-size-unit { font-size: 12px; color: var(--faint); }
+.chat-size-x, .chat-size-unit { font-size: 12px; color: var(--text-weak); }
 .chat-emoji-size .btn.small { padding: 2px 7px; font-size: 11px; }
 .chat-emoji-size .btn.small.active { border-color: var(--primary); color: var(--primary); }
 /* 输入框里的表情缩略图：压到一行高，跟着文字走 */
@@ -3622,7 +3623,7 @@ input.ap-range {
 .chat-img-wrap.is-sticker .chat-media-img { width: 72px; height: 72px; object-fit: cover; }
 .chat-img-wrap.is-long .chat-media-img { max-height: 440px; object-fit: cover; object-position: top; }
 .chat-img-more { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px; font-size: 11px; text-align: center; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.7)); }
-.chat-day-mark { text-align: center; margin: 12px 0 6px; font-size: 11px; color: var(--faint); }
+.chat-day-mark { text-align: center; margin: 12px 0 6px; font-size: 11px; color: var(--text-weak); }
 .chat-video { max-width: 100%; max-height: 320px; border-radius: 8px; }
 .chat-audio { min-width: 220px; }
 .chat-audio audio { width: 100%; height: 34px; }
@@ -3634,7 +3635,7 @@ input.ap-range {
 .chat-ark-card { border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; background: var(--panel-2); max-width: 100%; }
 .chat-ark-title { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
 .chat-ark-row { display: flex; gap: 8px; font-size: 12px; line-height: 1.6; }
-.chat-ark-k { flex: none; width: 90px; color: var(--faint); font-family: ui-monospace, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-ark-k { flex: none; width: 90px; color: var(--text-weak); font-family: ui-monospace, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-ark-v { min-width: 0; word-break: break-word; }
 .chat-ark-list-item { padding: 2px 0; }
 .chat-msg.recalled .chat-bubble { opacity: .55; border-style: dashed; }
@@ -3695,7 +3696,7 @@ input.ap-range {
 .chat-menu {
   position: fixed; z-index: 100; min-width: 150px; padding: 4px;
   background: var(--panel-solid); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm); box-shadow: 0 8px 28px rgba(0,0,0,.24);
+  border-radius: var(--radius-sm); box-shadow: var(--shadow-lg);
 }
 .chat-menu-item {
   display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 5px;
@@ -3708,7 +3709,7 @@ input.ap-range {
 .img-size-row + .img-size-row { margin-top: 8px; }
 .img-size-row label { display: flex; align-items: center; gap: 4px; }
 .img-size-row input[type=number] { width: 62px; padding: 3px 6px; font-size: 12px; text-align: center; }
-.img-size-x, .img-size-unit { color: var(--faint); }
+.img-size-x, .img-size-unit { color: var(--text-weak); }
 .img-size-actions { justify-content: flex-end; }
 .chat-menu-item.danger { color: var(--err); }
 .chat-person-dlg {
