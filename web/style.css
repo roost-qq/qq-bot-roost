@@ -1,6 +1,16 @@
 /* 主题变量已移到 theme-vars.css（@layer roost-theme），由 index.html 与插件页共同引入。 */
 
 /*
+ * 横向溢出兜底。
+ * 用 clip 而不是 hidden：hidden 会让 html 变成滚动容器，.cfg-toc 的 sticky
+ * 会跟着失效；clip 只裁剪、不创建滚动容器。
+ */
+html { overflow-x: clip; }
+@supports not (overflow: clip) {
+  html { overflow-x: hidden; } /* 老浏览器退回去，代价是 sticky 可能失效 */
+}
+
+/*
  * 全局细圆角滚动条：与暖纸 / 琥珀配色一致，替掉浏览器默认的粗灰条。
  * 特异性刻意压到最低——卡片简介（6px 专属）和侧栏导航（整条隐藏）的特例继续生效。
  * WebKit / Blink 用伪元素；Firefox 走 scrollbar-width / scrollbar-color。
@@ -2129,6 +2139,15 @@ main.wide-main > #tab-chat .chat-box { height: 100%; }
   .status-pill { padding: 8px 10px; }
   .status-pill #connText, .status-pill .pill-sep, .status-pill #connAction { display: none; }
 
+  /*
+   * iOS Safari 对 <16px 的输入框聚焦时会把整页放大，松手还缩不回去。
+   * 锅巴走的是同一条（它用 !important 压 antd），我们这里是原生控件，直接给字号即可。
+   * 代价是窄容器里的 select 会变宽：.form-inline 已经 flex-wrap + min-width:0，
+   * 只有 .grid2 的子项要补（见下）。
+   */
+  input, select, textarea { font-size: 16px; }
+  .grid2 > label { min-width: 0; } /* grid 子项默认 min-width:auto，长 placeholder 会撑破列宽 */
+
   .app-nav {
     top: auto; bottom: 0; left: 0; right: 0; width: auto;
     height: calc(58px + env(safe-area-inset-bottom));
@@ -2169,12 +2188,27 @@ main.wide-main > #tab-chat .chat-box { height: 100%; }
     box-shadow: inset 0 2px 0 var(--primary);
   }
   .app-nav .nav-more {
+    position: relative;
     display: flex; flex: 0 0 58px; flex-direction: column;
     align-items: center; justify-content: center; gap: 2px;
     border: 0; background: none; color: var(--muted);
     font: inherit; font-size: 11px; cursor: pointer;
   }
   .app-nav .nav-more svg { width: 18px; height: 18px; }
+  /*
+   * 当前页在「更多」抽屉里时点亮第四个按钮，并把页名浮在它上面。
+   * 手机顶栏装不下页名（机器人切换已经吃满宽度），所以位置信息交给底栏。
+   * ::after 用 absolute 不占 flex 流，58px 的底栏高度不会被挤。
+   */
+  .app-nav .nav-more.has-active { color: var(--primary-text); }
+  .app-nav .nav-more.has-active::after {
+    content: attr(data-page);
+    position: absolute; top: 2px; left: 50%; transform: translateX(-50%);
+    font-size: 9px; line-height: 1; letter-spacing: .02em;
+    white-space: nowrap; pointer-events: none;
+  }
+  /* 手机顶栏 54px，目录贴在它下面 */
+  .cfg-toc { top: 54px; }
   main { margin-left: 0; padding: 14px 12px calc(74px + env(safe-area-inset-bottom)); }
   main > .panel { max-width: none; }
 
@@ -2668,8 +2702,12 @@ main { transition: margin-left .34s var(--ease); }
 }
 
 /* ---------- P1 · 配置页页内导航 / 未保存标记 ---------- */
+/*
+ * 页内导航。sticky 的 top 要等于顶栏高度，否则会被顶栏压住——
+ * 提 z-index 是反的（那会变成目录压在顶栏上）。
+ */
 .cfg-toc {
-  position: sticky; top: 0; z-index: 15;
+  position: sticky; top: 60px; z-index: 15;
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
   padding: 9px 12px; margin: 0 0 14px;
   background: var(--panel); border: 1px solid var(--border);
@@ -3759,7 +3797,12 @@ input.ap-range {
   /* 手机单栏：会话列表与消息流各占满一屏，返回键切换；整页不滚、容器内部滚 */
   main.wide-main > #tab-chat { height: auto; overflow: visible; }
   .chat-box { padding: 0; height: auto; }
-  .chat-body { display: block; height: calc(100vh - 92px); min-height: 0; }
+  .chat-body {
+    display: block;
+    height: calc(100vh - 92px);   /* 老浏览器兜底 */
+    height: calc(100dvh - 92px);  /* 地址栏收起/展开时不跳；普通属性可以双声明 */
+    min-height: 0;
+  }
   .chat-side, .chat-main { width: 100%; height: 100%; }
   .chat-side { border-right: 0; }
   .chat-main { display: none; }
@@ -3767,6 +3810,5 @@ input.ap-range {
   .chat-body.chat-detail .chat-main { display: flex; }
   .chat-back { display: inline-block; }
   .chat-bubble-wrap { max-width: 84%; }
-  .chat-composer textarea, .chat-composer input:not([type=file]), .chat-composer select { font-size: 16px; }
 }
 .chat-back { display: none; }

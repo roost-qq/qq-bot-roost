@@ -8649,7 +8649,13 @@ function syncNav(name) {
   }
   // 停在非高频页时，底栏「更多」给个提示态，免得用户以为没有当前页
   const more = $('#navMore');
-  if (more) more.classList.toggle('has-active', Boolean(btn) && !btn.hasAttribute('data-primary'));
+  if (more) {
+    const inMore = Boolean(btn) && !btn.hasAttribute('data-primary');
+    more.classList.toggle('has-active', inMore);
+    // ::after 用 attr(data-page) 显示页名；false 时必须清空，否则会残留上一页
+    more.dataset.page = inMore ? btn.textContent.trim().slice(0, 4) : '';
+    more.setAttribute('aria-label', inMore ? `全部功能（当前：${btn.textContent.trim()}）` : '全部功能');
+  }
   // 切到某个页签时把它所在的折叠组展开，否则用户看不到自己选中了哪一页
   const group = btn?.closest('.tab-group');
   if (group?.classList.contains('group-collapsed')) setGroupCollapsed(group, false);
