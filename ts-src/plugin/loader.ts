@@ -493,6 +493,19 @@ export class PluginManager {
     });
     const config = await configStore.load();
 
+    /**
+     * 必填项没填就别让插件跑起来（2026-12-02 补）。
+     *
+     * 以前 `validateConfig` 只在 `PluginConfig.set()`（面板保存）时调，加载路径完全不校验：
+     * 配置文件里缺必填项、插件升级后新增了必填项、或作者把默认值写成空串，插件照样进运行态，
+     * 然后在 setup 里抛一个看不出所以然的错，或者带着 undefined 干活。
+     *
+     * 抛出去即可：`load()` 外层 catch 会把它记进 `this.errors`，面板插件列表直接显示这条
+     * 中文说明（`list()` 的 error 字段），不用另开接口。只判必填、不判类型与正则。
+     */
+    const missing = configStore.validate({ onlyRequired: true });
+    if (missing) throw new Error(`${missing}（在「插件 → ${meta.name ?? meta.id}」里补齐后重新启用）`);
+
     this.registry.clearPlugin(meta.id);
     const ctx = createContext({
       meta,
@@ -623,6 +636,19 @@ export class PluginManager {
       log,
     });
     const config = await configStore.load();
+
+    /**
+     * 必填项没填就别让插件跑起来（2026-12-02 补）。
+     *
+     * 以前 `validateConfig` 只在 `PluginConfig.set()`（面板保存）时调，加载路径完全不校验：
+     * 配置文件里缺必填项、插件升级后新增了必填项、或作者把默认值写成空串，插件照样进运行态，
+     * 然后在 setup 里抛一个看不出所以然的错，或者带着 undefined 干活。
+     *
+     * 抛出去即可：`load()` 外层 catch 会把它记进 `this.errors`，面板插件列表直接显示这条
+     * 中文说明（`list()` 的 error 字段），不用另开接口。只判必填、不判类型与正则。
+     */
+    const missing = configStore.validate({ onlyRequired: true });
+    if (missing) throw new Error(`${missing}（在「插件 → ${meta.name ?? meta.id}」里补齐后重新启用）`);
 
     this.registry.clearPlugin(meta.id);
 
