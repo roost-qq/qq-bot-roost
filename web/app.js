@@ -2982,6 +2982,107 @@ async function bringBotOnline() {
   }
 }
 
+/* ---------------- 首次布局导览（2026-12-02 补） ---------------- */
+
+/**
+ * 三步走完：机器人 → 插件 → 配置。
+ *
+ * 为什么要有它：现在的首次引导只教「去哪拿 AppID/Secret」，配完之后新用户
+ * 找不到「插件」「全局设置」在哪，只能翻文档——这是持续的新手流失点。
+ *
+ * 锚点只用**稳定属性**（id 与 data-tab）：class 会随改版变动，
+ * 按层级 .a > .b 找更容易在下次重构时静默失效。
+ */
+const TOUR_STEPS = [
+  {
+    sel: '#botTrigger',
+    title: '这里是机器人',
+    text: '一台机器人一份配置。以后要再养一只，也从这里新建。',
+  },
+  {
+    sel: '.tab-item[data-tab="plugins"]',
+    title: '功能都在「插件管理」里',
+    text: '装插件、看它占用了哪些指令和工具、改它的设置，都在这页。',
+  },
+  {
+    sel: '.tab-item[data-tab="config"]',
+    title: '全局设置在这',
+    text: '端口、代理、账号权限这些「跟机器人本身有关」的，在「配置」页。',
+  },
+];
+
+const TOUR_FLAG = 'roost_tour_done';
+
+/** 定位到元素后画一个高亮框 + 说明卡 */
+function drawTourStep(step, index, total, onNext, onDone) {
+  const target = document.querySelector(step.sel);
+  /** 锚点不在（面板改版 / 这页没渲染）就跳过这一步，别把导览卡死 */
+  if (!target) { onNext(); return; }
+
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  const rect = target.getBoundingClientRect();
+  const pad = 6;
+
+  const box = document.createElement('div');
+  box.className = 'tour-hole';
+  Object.assign(box.style, {
+    top: rect.top - pad + 'px',
+    left: rect.left - pad + 'px',
+    width: rect.width + pad * 2 + 'px',
+    height: rect.height + pad * 2 + 'px',
+  });
+
+  const card = document.createElement('div');
+  card.className = 'tour-card';
+  /** 目标在下半屏就放上面，免得卡片被裁掉 */
+  const below = rect.bottom + 16;
+  const placeAbove = below + 150 > window.innerHeight;
+  Object.assign(card.style, {
+    top: (placeAbove ? Math.max(12, rect.top - 150) : below) + 'px',
+    left: Math.max(12, Math.min(rect.left, window.innerWidth - 320)) + 'px',
+  });
+  card.innerHTML = '<div class="tour-step">' + (index + 1) + ' / ' + total + '</div>'
+    + '<div class="tour-title"></div>'
+    + '<div class="tour-text"></div>'
+    + '<div class="tour-actions">'
+    + '  <button type="button" class="btn small" data-tour="skip">不再提示</button>'
+    + '  <button type="button" class="btn small primary" data-tour="next">'
+    + (index + 1 === total ? '知道了' : '下一步') + '</button>'
+    + '</div>';
+  /** 文案走 textContent：内容是常量，但别养成拼 HTML 的习惯 */
+  card.querySelector('.tour-title').textContent = step.title;
+  card.querySelector('.tour-text').textContent = step.text;
+
+  const teardown = () => { box.remove(); card.remove(); };
+  card.querySelector('[data-tour="skip"]').addEventListener('click', () => { teardown(); onDone(true); });
+  card.querySelector('[data-tour="next"]').addEventListener('click', () => {
+    teardown();
+    if (index + 1 === total) onDone(false);
+    else onNext();
+  });
+
+  document.body.appendChild(box);
+  document.body.appendChild(card);
+}
+
+/** 走一遍导览。已看过 / 点过「不再提示」就不再出现 */
+function maybeStartTour() {
+  try {
+    if (localStorage.getItem(TOUR_FLAG) === '1') return;
+    let i = 0;
+    const done = () => localStorage.setItem(TOUR_FLAG, '1');
+    const step = () => {
+      if (i >= TOUR_STEPS.length) return done();
+      drawTourStep(TOUR_STEPS[i], i, TOUR_STEPS.length, () => { i += 1; step(); }, done);
+    };
+    /** 等一帧，让凭证弹层先关掉，否则定位算在弹层后面 */
+    setTimeout(step, 120);
+  } catch (e) {
+    /** 导览只是锦上添花，任何异常都不该影响面板启动 */
+    console.warn('[tour] 起不来：', e && e.message ? e.message : e);
+  }
+}
+
 /**
  * 首次引导：只提交 AppID / AppSecret（后端是增量保存，其它字段不动），
  * 然后上线。二维码扫完后也走这里，和手填共用同一条落盘路径。
@@ -3002,6 +3103,8 @@ async function saveSetupCredentials(appId, appSecret, tipEl) {
     }
     const ok = await bringBotOnline();
     if (!ok && tipEl) tipEl.textContent = '凭证已保存，但上线失败；稍后可在「配置」页重试';
+    /** 配好凭证是新用户唯一的空窗期：这时候教布局，比让他自己翻文档强 */
+    if (ok) maybeStartTour();
     return ok;
   } catch (e) {
     if (tipEl) tipEl.textContent = '保存失败：' + errText(e);
@@ -5598,6 +5701,45 @@ function renderPPDash() {
     ).toLocaleTimeString()}</div>`;
 }
 
+/**
+ * 把配置里的时间值转成 `<input type="datetime-local">` 认的 `YYYY-MM-DDTHH:mm`。
+ *
+ * 存的是 ISO 字符串（带 Z 或时区），输入框只吃本地时间；直接塞 ISO 进去
+ * 浏览器会当成非法值、显示成空白，用户以为没存上。
+ */
+function toLocalInput(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return '';
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * 多选控件：一组复选框。
+ *
+ * 用容器 `data-multi="键名"` 标记，**不给每个复选框挂 `data-cfg`**——
+ * `savePPConfig` 是按 `[data-cfg]` 逐个取值的，同一键出现多次只会留下最后一个。
+ * 容器由 `savePPConfig` 单独收集成一个数组。
+ */
+function multiChecks(id, options, value) {
+  const picked = new Set(
+    (Array.isArray(value) ? value : value === undefined || value === null || value === '' ? [] : [value])
+      .map(String),
+  );
+  const items = (options || [])
+    .map((o) => (o && typeof o === 'object' ? { value: o.value, label: o.label ?? o.value } : { value: o, label: o }))
+    .map(({ value: val, label }) => {
+      const on = picked.has(String(val));
+      return `<label class="pp-check"><input type="checkbox" value="${escapeHtml(String(val))}" ${
+        on ? 'checked' : ''
+      }> ${escapeHtml(String(label))}</label>`;
+    })
+    .join('');
+  return `<span class="pp-multi" data-multi="${id}">${items || '<i>没有可选项（作者没写 options）</i>'}</span>`;
+}
+
 function renderPPConfig() {
   const keys = Object.keys(PP.schema || {});
   const box = $('#ppConfig');
@@ -5695,6 +5837,16 @@ function renderPPConfig() {
         input = `<textarea data-cfg="${id}" rows="4" ${
           s.placeholder ? `placeholder="${escapeHtml(s.placeholder)}"` : ''
         }>${escapeHtml(v ?? '')}</textarea>`;
+      } else if (s.type === 'date') {
+        /** 只取日期部分：存的值可能是 ISO 时间戳 */
+        input = `<input type="date" data-cfg="${id}" value="${escapeHtml(String(v ?? '').slice(0, 10))}" ${attrs}>`;
+      } else if (s.type === 'datetime') {
+        input = `<input type="datetime-local" data-cfg="${id}" value="${escapeHtml(toLocalInput(v))}" ${attrs}>`;
+      } else if (s.type === 'url') {
+        /** `type="url"` 让浏览器先拦一道明显的错；后端 set() 仍会按 pattern 校验 */
+        input = `<input type="url" data-cfg="${id}" value="${escapeHtml(v ?? '')}" ${attrs}>`;
+      } else if (s.type === 'multiselect') {
+        input = multiChecks(id, s.options, v);
       } else {
         input = `<input type="text" data-cfg="${id}" value="${escapeHtml(v ?? '')}" ${attrs}>`;
       }
@@ -5822,6 +5974,23 @@ async function savePPConfig() {
         bad = k;
       }
     } else patch[k] = el.value;
+  });
+
+  /**
+   * 多选：容器里勾中的值拼成数组。
+   * 这些复选框**没有** `data-cfg`（同一键出现多次会被上面那圈覆盖成最后一个），
+   * 所以在这里单独收一遍。
+   */
+  $$('[data-multi]').forEach((box) => {
+    const k = box.dataset.multi;
+    const boxes = Array.from(box.querySelectorAll('input[type="checkbox"]'));
+    /**
+     * 一个复选框都没有 = 作者写了 multiselect 却漏了 options。
+     * 此时**不能提交空数组**：用户只是点了下保存，这个键的原值就没了。
+     * 跳过它，键不出现在 patch 里，后端保持原值不动。
+     */
+    if (!boxes.length) return;
+    patch[k] = boxes.filter((i) => i.checked).map((i) => i.value);
   });
 
   if (bad) {

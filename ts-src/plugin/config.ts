@@ -54,7 +54,7 @@ function isDescriptor(v) {
      * 面板上显示成一坨 JSON 文本框。加新类型时记得同步这里。
      */
     (!('type' in v) ||
-      ['number', 'text', 'string', 'boolean', 'json', 'select', 'textarea'].includes(v.type))
+      ['number', 'text', 'string', 'boolean', 'json', 'select', 'textarea', 'date', 'datetime', 'multiselect', 'url'].includes(v.type))
   );
 }
 
@@ -63,6 +63,15 @@ function inferType(v) {
   if (typeof v === 'number') return 'number';
   if (typeof v === 'boolean') return 'boolean';
   if (typeof v === 'string') return 'text';
+  /**
+   * 日期**不靠推断**：默认值是字符串时，「2026-12-02」和一句普通文本没有区别，
+   * 猜错的代价是给用户一个日期选择器去改一段不该是日期的文本。要日期就显式写 type。
+   *
+   * 数组也**不推断成多选**（2026-12-02 修正）：多选控件靠 `options` 渲染复选框，
+   * 而数组默认值里没有可选项。没有复选框的容器在保存时会被收成空数组 ——
+   * 用户点一下「保存」，那个键就被清空了。数组一律按 JSON 文本处理（可读可改），
+   * 真要复选框就显式写 `type: 'multiselect'` 并给出 `options`。
+   */
   return 'json';
 }
 
@@ -96,16 +105,25 @@ export function resolveDefaults(defaults) {
  * 只检查「作者声明了规则」的项，没声明的一律放过——老插件不受影响。
  * 返回第一条错误的中文说明，没问题返回 null。
  *
+ * `onlyRequired`：**只判必填**，跳过数字范围与正则。
+ *
+ * 加载插件时用这一档。原因：类型/正则不合规常常是作者把默认值写错了
+ * （比如 `{ type:'number', default:'abc' }`），那种插件以前能跑，一升级
+ * 就被拦下来会成批变红；而「必填项是空的」才是用户必须动手的情况。
+ *
  * @param {object} values 合并后的完整配置
  * @param {object} schema schemaOf() 的结果
+ * @param {{onlyRequired?:boolean}} [opts]
  */
-export function validateConfig(values, schema) {
+export function validateConfig(values, schema, opts: { onlyRequired?: boolean } = {}) {
+  const onlyRequired = opts.onlyRequired === true;
   for (const [key, s] of (Object.entries(schema ?? {}) as any)) {
     const v = values?.[key] as any;
 
     if (s.required && (v === undefined || v === null || v === '')) {
       return `配置项 ${key} 是必填的`;
     }
+    if (onlyRequired) continue;
     if (v === undefined || v === null || v === '') continue;
 
     if (s.type === 'number') {
@@ -134,9 +152,17 @@ export function schemaOf(defaults) {
   const out = {} as any;
   for (const [k, v] of (Object.entries(defaults ?? {}) as any)) {
     if (isDescriptor(v)) {
+      // 统一成面板认识的类型名
+      let type = v.type === 'string' ? 'text' : (v.type ?? inferType(v.default));
+      /**
+       * 多选**必须有 options**：面板靠它渲染复选框，没有选项的容器在保存时
+       * 会被收成空数组 —— 用户只是点了下「保存」，这个键就没了。
+       * 作者只写了 `type: 'multiselect'` 没写 `options` 时退回 JSON 文本框：
+       * 至少能看见、能改、不会丢。
+       */
+      if (type === 'multiselect' && !(Array.isArray(v.options) && v.options.length)) type = 'json';
       out[k] = {
-        // 统一成面板认识的类型名
-        type: v.type === 'string' ? 'text' : (v.type ?? inferType(v.default)),
+        type,
         default: v.default ?? null,
         desc: v.desc ?? '',
         /**
@@ -231,6 +257,21 @@ export class PluginConfig {
   get(key, fallback = undefined) {
     const v = this.value?.[key];
     return v === undefined ? fallback : v;
+  }
+
+  /**
+   * 按作者声明校验**当前生效的配置**（不落盘、不改数据）。
+   *
+   * 给加载期用：`loader` 在 `load()` 之后调一次 `{ onlyRequired: true }`，
+   * 必填项缺了就拒绝进入运行态——否则插件带着 undefined 跑起来，用户看到的
+   * 是「加载失败」或运行时莫名报错，面板上还不知道是哪一项没填。
+   *
+   * 校验逻辑只在 `validateConfig` 一处，这里只负责把「合并后的值 + 声明的 schema」
+   * 两样东西凑齐，别在 loader 里自己 `schemaOf(meta.config)`——`meta.config` 与
+   * `rawDefaults` 不是同一条来源，容易对不上。
+   */
+  validate(opts: { onlyRequired?: boolean } = {}) {
+    return validateConfig(this.value, schemaOf(this.rawDefaults), opts);
   }
 
   /**
