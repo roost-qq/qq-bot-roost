@@ -2016,7 +2016,7 @@ function renderStatus(s) {
   }
   $('#i-node').textContent = `${s.node} (${s.platform})`;
   // 框架版本：status 里直接带，不用等用户点「检查更新」
-  if (s.version) $('#updCurrent').textContent = s.version;
+  if (s.version) { SELF_VERSION = String(s.version); $('#updCurrent').textContent = s.version; }
 
   /**
    * 闸状态跟着每 2 秒的 status 一起刷。
@@ -5329,6 +5329,18 @@ async function loadMarket({ reveal = true, force = false } = {}) {
 /** 市场数据与筛选状态 */
 const MARKET = { all: [], upd: {}, q: '', tag: '', sort: '', loaded: false, loading: null };
 
+/**
+ * 插件声明的框架版本要求，可能是 `1.2.0` / `>=1.2.0` / `^1.2` 三种写法。
+ * 只取第一段数字来比：面板不解析语义化范围，能挡住「装的框架太老」就够。
+ */
+function minFrameworkOf(spec) {
+  const m = String(spec || '').match(/(\d+(?:\.\d+)*)/);
+  return m ? m[1] : '';
+}
+
+/** 本框架版本：status 里带的，进市场页时用来判断插件声明的框架要求是否满足 */
+let SELF_VERSION = '';
+
 /** 搜索框和标签筛选都在前端做——索引就几十条，没必要每次都请求 */
 function matchMarket(p) {
   const tag = MARKET.tag;
@@ -5338,7 +5350,11 @@ function matchMarket(p) {
   }
   const q = MARKET.q.trim().toLowerCase();
   if (!q) return true;
-  return [p.id, p.name, p.description, p.author, ...(p.tags || [])]
+  /**
+   * 命令名也进搜索：用户往往记得「有个 /签到 的插件」，不记得插件叫什么。
+   * 索引里 22/30 带 commands，不搜它等于把最有用的线索扔了。
+   */
+  return [p.id, p.name, p.description, p.author, ...(p.tags || []), ...(p.commands || [])]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
@@ -5459,7 +5475,42 @@ function renderMarketRows() {
             ${verifyTag(p)}
             ${p.author ? `<span class="hint plugin-author" title="${escapeHtml('作者 ' + p.author)}">by ${escapeHtml(p.author)}</span>` : ''}
             ${u ? `<span class="hint">本地 v${escapeHtml(u.current)}</span>` : ''}
+            ${(() => {
+              /**
+               * 命令名：用户找插件常常只记得命令（「有个 /签到 的」），
+               * 记得插件名的反而是少数。索引里 22/30 带这个字段。
+               */
+              const cmds = (p.commands || []).filter(Boolean);
+              if (!cmds.length) return '';
+              const shownCmds = cmds.slice(0, 3).join(' ');
+              const more = cmds.length > 3 ? ` 等 ${cmds.length} 个` : '';
+              return `<span class="hint plugin-cmds" title="${escapeHtml(cmds.join('、'))}">${escapeHtml(shownCmds)}${escapeHtml(more)}</span>`;
+            })()}
+            ${(() => {
+              /**
+               * 框架版本要求：装错版本会在加载时报一堆看不懂的错，
+               * 不如在卡片上直接标出来。本框架版本太老就标红。
+               */
+              const need = minFrameworkOf(p.frameworkVersion);
+              if (!need) return '';
+              const low = Boolean(SELF_VERSION) && compareVersion(SELF_VERSION, need) < 0;
+              return low
+                ? `<span class="hint plugin-fw is-warn" title="${escapeHtml(`这个插件要求框架 ${need} 以上，当前 ${SELF_VERSION}。装上去可能直接报错。`)}">需框架 ${escapeHtml(need)}+</span>`
+                : `<span class="hint plugin-fw" title="插件声明的框架版本要求">需框架 ${escapeHtml(need)}+</span>`;
+            })()}
           </div>
+          ${(() => {
+            /**
+             * 更新说明：索引里目前 30 个插件一个都没填，所以只能显示占位。
+             * 有值时取前三行——卡片上放全文没人看，想看全的点进详情。
+             */
+            const raw = Array.isArray(p.changelog) ? p.changelog.join('\n') : String(p.changelog || '');
+            const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+            if (!lines.length) return '<div class="plugin-changelog is-empty">更新说明：作者未提供</div>';
+            const head = lines.slice(0, 3).map((l) => `<div>${escapeHtml(l)}</div>`).join('');
+            const rest = lines.length > 3 ? `<div class="hint">还有 ${lines.length - 3} 条</div>` : '';
+            return `<div class="plugin-changelog" title="${escapeHtml(raw)}">${head}${rest}</div>`;
+          })()}
           ${
             p.credits
               ? `<div class="plugin-credits" title="${escapeHtml(p.credits)}">${escapeHtml(p.credits)}</div>`
@@ -5521,20 +5572,37 @@ async function updateAllFromMarket() {
   });
   if (!ok) return;
 
+  /**
+   * 批量更新走一个接口：服务端只同步一次市场仓库，比前端循环 N 次快得多。
+   * 代价是拿不到逐条进度，所以按钮进 loading 态——否则几秒里界面一动不动，
+   * 用户会再点一次。结果也不再 `alert`（阻塞、还要多点一下），改成 toast：
+   * 成功一条汇总，失败逐条说清是哪个插件、为什么。
+   */
+  const btn = $('#lnkUpdateAll');
+  /** `<a>` 没有 disabled，用 aria-disabled + 样式表达「正在跑」，并挡住重复点 */
+  if (btn) {
+    if (btn.getAttribute('aria-disabled') === 'true') return;
+    btn.setAttribute('aria-disabled', 'true');
+    btn.classList.add('is-busy');
+    btn.textContent = `更新中…（共 ${count} 个）`;
+  }
+  toast(`开始更新 ${count} 个插件…`, 'ok');
   try {
     const r = await api('/api/market/update-all', { method: 'POST', body: '{}' });
-    const lines = [`更新完成：成功 ${r.updated?.length ?? 0} 个`];
-    if (r.skipped?.length) lines.push(`跳过 ${r.skipped.length} 个（已是最新或未安装）`);
-    if (r.failed?.length) {
-      lines.push(`失败 ${r.failed.length} 个：`);
-      for (const f of r.failed) lines.push(`  · ${f.id}：${f.error}`);
-    }
-    alert(lines.join('\n'));
+    const done = r.updated?.length ?? 0;
+    toast(`更新完成：成功 ${done} 个${r.skipped?.length ? `，跳过 ${r.skipped.length} 个` : ''}`, done ? 'ok' : 'warn');
+    for (const f of r.failed ?? []) toast(`${f.id} 更新失败：${f.error}`, 'error');
     await loadPlugins();
     // 市场页开着才刷，关着就别白等一次索引
     if (activeSubtab === 'market') await loadMarket({ force: true });
   } catch (e) {
-    alert('更新失败: ' + e.message);
+    toast('批量更新失败: ' + errText(e), 'error');
+  } finally {
+    if (btn) {
+      btn.removeAttribute('aria-disabled');
+      btn.classList.remove('is-busy');
+      btn.textContent = '全部更新';
+    }
   }
 }
 
@@ -5591,7 +5659,8 @@ async function installFromMarket(id, btn) {
   const ok = await confirmDialog({
     title: `安装插件「${id}」`,
     message:
-      '插件代码会从 GitHub 拉下来，并**在当前进程里运行**。\n\n' +
+      // 这里走 innerHTML：加粗要用 <b>，写 `**…**` 只会显示成两个星号
+      '插件代码会从 GitHub 拉下来，并<b>在当前进程里运行</b>。\n\n' +
       '只装你信得过的来源——它能读到机器人的全部数据。',
     okText: '确认安装',
   });
@@ -7288,6 +7357,32 @@ async function loadPeople() {
   }
 }
 
+/**
+ * 最近用过的权限作用域（最多 8 条，新的在前）。
+ *
+ * 只存在本机 localStorage：这是「用起来顺手」的缓存，不是权限数据本身，
+ * 丢了最多下次多打几个字，不该占配置项、也不该跟着机器人走。
+ */
+const ROLE_SCOPES_KEY = 'roost_role_scopes';
+
+function roleScopesRecent() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ROLE_SCOPES_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string' && x) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRoleScope(scope) {
+  const s = String(scope || '').trim();
+  if (!s) return;
+  try {
+    const next = [s, ...roleScopesRecent().filter((x) => x !== s)].slice(0, 8);
+    localStorage.setItem(ROLE_SCOPES_KEY, JSON.stringify(next));
+  } catch { /* 隐私模式下静默失败，不影响主流程 */ }
+}
+
 async function loadRoles() {
   const body = $('#roleBody');
   if (!body) return;
@@ -7302,6 +7397,8 @@ async function loadRoles() {
     // 作用域候选：global + 已知群
     const scopes = new Set(['global']);
     for (const r of rows) scopes.add(r.scope);
+    /** 最近用过的排前面：权限页最常做的是「再给同一个群加个人」 */
+    for (const s of roleScopesRecent()) scopes.add(s);
     try {
       for (const g of await api('/api/groups')) scopes.add(`group:${g.groupOpenid}`);
     } catch {}
@@ -7395,6 +7492,15 @@ $('#btnAddRole')?.addEventListener('click', async () => {
       await api('/api/owners/add', { method: 'POST', body: JSON.stringify({ openid }) });
     } else {
       if (!scope) return toast('作用域要填', 'error');
+      /**
+       * 作用域格式先挡一道：`group:xxx` / `c2c:xxx` / `guild:xxx` / `dm:xxx` 或 `global`。
+       *
+       * 后端不校验这个字段，写错的字符串会被原样存下来——这条权限永远不会命中，
+       * 而用户以为「给过了」。在这里拦下来，比事后排查「为什么他还是没权限」便宜得多。
+       */
+      if (scope !== 'global' && !/^(group|c2c|guild|dm):.+$/.test(scope)) {
+        return toast('作用域要写成 group:群openid / c2c:用户openid / guild:频道id / dm:…，或者 global', 'error');
+      }
       // 1 级管理员同样能改别人的权限，也要确认
       if (level <= 1) {
         const ok = await askDialog({
@@ -7411,6 +7517,8 @@ $('#btnAddRole')?.addEventListener('click', async () => {
         method: 'POST',
         body: JSON.stringify({ scope, openid, level }),
       });
+      /** 记下用过的 scope：下次打同一个群不用再翻群列表找 openid */
+      rememberRoleScope(scope);
     }
     $('#roleOpenid').value = '';
     await Promise.all([loadRoles(), loadRoster()]);
@@ -7495,7 +7603,9 @@ function renderPluginDeps(d, ov) {
     summary.innerHTML =
       `安装器：<code>${escapeHtml(kind)}</code>　依赖解析：${escapeHtml(mode)}` +
       `<br>共享存储 <code>${escapeHtml(ov?.dirs?.store ?? '')}</code> 占用 ${storeSize}` +
-      `　npm 缓存 ${npmSize}（缓存可随时清，清了只影响下次下载速度）`;
+      `　npm 缓存 ${npmSize}（缓存可随时清，清了只影响下次下载速度）` +
+      /** 上一次检查/重装的失败原因：重绘会冲掉它，所以每次都补回来 */
+      (depsLastError ? `<br><b class="deps-err">上次操作失败：${escapeHtml(depsLastError)}</b>` : '');
   }
 
   body.innerHTML = rows.length
@@ -7527,8 +7637,18 @@ function renderPluginDeps(d, ov) {
  * 重装走的是与加载时同一条 `ensurePluginDeps`：同样的 store、同样的
  * `--ignore-scripts`。装完接口里会带回新的检查结论，直接重绘即可。
  */
+/**
+ * 上一次依赖操作失败的原因。
+ *
+ * 以前失败信息直接写进 `#pluginDepsSummary`，紧接着 `finally` 里的
+ * `loadPluginDeps()` 整块重绘 summary，把这行字冲掉了——用户只看到「转了一下，
+ * 什么都没变」。现在存成状态，重绘时补回去，直到下一次操作才清。
+ */
+let depsLastError = '';
+
 async function pluginDepsAction(kind, id, btn) {
   const old = btn?.textContent;
+  depsLastError = '';
   if (btn) {
     btn.disabled = true;
     btn.textContent = kind === 'repair' ? '重装中…' : '检查中…';
@@ -7539,8 +7659,7 @@ async function pluginDepsAction(kind, id, btn) {
       body: JSON.stringify({ id }),
     });
   } catch (e) {
-    const summary = $('#pluginDepsSummary');
-    if (summary) summary.innerHTML = `<b>${escapeHtml(e.message)}</b>`;
+    depsLastError = `${id}：${e.message}`;
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -9188,22 +9307,26 @@ function initConfigNav() {
   form.addEventListener('change', onEdit);
 
   // 统一标记，别让「改了就生效」和「要点保存」靠散落的文字区分
-  const badge = () => {
+  const badge = (text = '改动即生效', kind = '') => {
     const b = document.createElement('span');
-    b.className = 'instant-badge';
-    b.textContent = '改动即生效';
+    b.className = `instant-badge${kind ? ` ${kind}` : ''}`;
+    b.textContent = text;
     return b;
   };
   /**
    * 只给「改动即存」的区块挂徽标。
    * 事件订阅**不能挂**：它要点「应用订阅」才生效（每次应用都会重连网关），
    * 挂上去等于告诉用户勾完就算数。
+   *
+   * 「面板与日志」也不能挂：监听地址和端口要**重启进程**才生效，区块里那句
+   * hint 说得没错，但顶上挂个绿色「改动即生效」把话盖过去了——用户照着徽标
+   * 改完端口、等半天没变，只会以为面板坏了。这里改成黄色「改完需重启」。
    */
-  // 除凭证区之外，每个区块标题都挂一个，省得用户找保存按钮
   $$('#cfgForm > .box').forEach((box) => {
     if (box.dataset.cfg === 'creds') return;
     const hd = box.querySelector('.box-hd h3');
-    if (hd && !hd.querySelector('.instant-badge')) hd.appendChild(badge());
+    if (!hd || hd.querySelector('.instant-badge')) return;
+    hd.appendChild(box.dataset.cfg === 'webui' ? badge('改完需重启', 'is-restart') : badge());
   });
 }
 
@@ -9228,27 +9351,78 @@ function initCommandPalette() {
 
   const entries = () => {
     const seen = new Set();
-    return $$('.tab[data-tab], .tab-item[data-tab]')
-      .map((b) => ({
-        name: b.dataset.tab,
-        label:
-          (b.getAttribute('aria-label') || b.textContent || '').replace(/\s+/g, ' ').trim() ||
-          b.dataset.tab,
-      }))
-      .filter((e) => (seen.has(e.name) ? false : (seen.add(e.name), true)));
+    const out = [];
+    /** ① 页签 */
+    for (const b of $$('.tab[data-tab], .tab-item[data-tab]')) {
+      const name = b.dataset.tab;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push({
+        key: `tab:${name}`,
+        label: (b.getAttribute('aria-label') || b.textContent || '').replace(/\s+/g, ' ').trim() || name,
+        hint: name,
+        run: () => { activateTab(name); history.replaceState(null, '', `#${name}`); },
+      });
+    }
+    /**
+     * ② 配置页的区块标题。
+     *
+     * 配置页一屏有八九个区块，滚到「群管能力」要翻半天；以前 Ctrl+K 只认页签，
+     * 搜「群管」什么都搜不到。这里把区块标题也编进索引，选中后直接滚过去。
+     */
+    for (const h of $$('#cfgForm > .box .box-hd h3')) {
+      const label = (h.textContent || '').trim();
+      if (!label) continue;
+      out.push({
+        key: `cfg:${label}`,
+        label: `配置 · ${label}`,
+        hint: 'config',
+        run: () => { activateTab('config'); setTimeout(() => cmdFlash(h.closest('.box') || h), 60); },
+      });
+    }
+    /** ③ 已安装插件 → 直接打开它的设置面板 */
+    for (const p of PLUGINS.all) {
+      if (!p?.id) continue;
+      out.push({
+        key: `plugin:${p.id}`,
+        label: `插件设置 · ${p.name || p.id}`,
+        hint: p.id,
+        run: () => { activateTab('plugins'); setTimeout(() => openPluginPanel(p.id), 80); },
+      });
+    }
+    /**
+     * ④ 正开着的插件设置面板里的字段。
+     * schema 长起来能有两屏，改某一项时滚来滚去；这时按 Ctrl+K 打字段名就能跳。
+     */
+    if (!$('#pluginPanelMask')?.hidden) {
+      for (const lab of $$('#ppConfig label, #ppConfig .pp-field-label')) {
+        const label = (lab.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+        if (!label) continue;
+        out.push({ key: `pp:${label}`, label: `插件项 · ${label}`, hint: '当前插件', run: () => cmdFlash(lab) });
+      }
+    }
+    return out;
   };
+  /** 滚到目标并高亮 1.5 秒——搜到了得能一眼看出落在哪 */
+  const cmdFlash = (el) => {
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.add('cmd-hit');
+    setTimeout(() => el.classList.remove('cmd-hit'), 1500);
+  };
+
   const paint = () => {
     const q = input.value.trim().toLowerCase();
     shown = entries().filter(
-      (e) => e.label.toLowerCase().includes(q) || e.name.toLowerCase().includes(q),
+      (e) => e.label.toLowerCase().includes(q) || e.hint.toLowerCase().includes(q),
     );
     idx = 0;
     list.innerHTML = shown.length
       ? shown
           .map(
             (e, i) =>
-              `<li class="cmd-item${i === 0 ? ' cmd-active' : ''}" data-name="${escapeHtml(e.name)}">` +
-              `<span>${escapeHtml(e.label)}</span><span class="cmd-key">${escapeHtml(e.name)}</span></li>`,
+              `<li class="cmd-item${i === 0 ? ' cmd-active' : ''}" data-key="${escapeHtml(e.key)}">` +
+              `<span>${escapeHtml(e.label)}</span><span class="cmd-key">${escapeHtml(e.hint)}</span></li>`,
           )
           .join('')
       : '<li class="cmd-empty">没有匹配的页面</li>';
@@ -9267,8 +9441,7 @@ function initCommandPalette() {
     const e = shown[i];
     if (!e) return;
     close();
-    activateTab(e.name);
-    history.replaceState(null, '', `#${e.name}`);
+    e.run();
   };
 
   input.addEventListener('input', paint);
@@ -9280,7 +9453,7 @@ function initCommandPalette() {
   });
   list.addEventListener('click', (e) => {
     const li = e.target.closest('.cmd-item');
-    if (li) pick(shown.findIndex((x) => x.name === li.dataset.name));
+    if (li) pick(shown.findIndex((x) => x.key === li.dataset.key));
   });
   mask.addEventListener('click', (e) => { if (e.target === mask) close(); });
   document.addEventListener('keydown', (e) => {

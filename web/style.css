@@ -714,6 +714,21 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
   background: var(--panel-3); color: var(--muted); white-space: nowrap;
 }
 .plugin .err { font-size: 12px; color: var(--err); margin-top: 7px; }
+/**
+ * 市场卡片的三行补充信息（命令、框架要求、更新说明）。
+ * 都压在 12px：卡片本来信息量就大，再抢视觉重量会盖过插件名。
+ */
+.plugin-cmds { color: var(--text-weak); }
+.plugin-fw { color: var(--text-weak); }
+/* 框架版本不够：装上去会直接报错，标红是唯一能让人停一下的信号 */
+.plugin-fw.is-warn { color: var(--err); font-weight: 600; }
+.plugin-changelog {
+  margin-top: 6px; font-size: 12px; color: var(--text-2); line-height: 1.55;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.plugin-changelog.is-empty { color: var(--faint); }
+/* 依赖检查/重装失败：重绘后也要能看见（以前被 summary 重绘冲掉） */
+.deps-err { color: var(--err); font-weight: 600; }
 /* 报错详情在卡片视图里保持可展开，但不要顶开其他卡片 */
 .view-grid .plugin .err-stack, .view-large .plugin .err-stack { max-height: 110px; overflow: auto; }
 
@@ -1386,6 +1401,11 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 }
 .upd-tip:not(:empty) { display: block; }
 .upd-tip a { color: var(--primary-text); font-weight: 600; margin-left: 8px; cursor: pointer; }
+/* 批量更新跑起来时这行链接变成「进度条」：不能点、颜色压下去，跑完恢复 */
+.upd-tip a.is-busy,
+.upd-tip a[aria-disabled="true"] {
+  color: var(--muted); cursor: progress; pointer-events: none; text-decoration: none;
+}
 .upd-tag {
   display: inline-block; padding: 1px 7px; white-space: nowrap;
   border-radius: 999px; font-size: 11px; font-weight: 600;
@@ -2818,6 +2838,10 @@ main { transition: margin-left .34s var(--ease); }
   color: var(--ok); background: var(--ok-soft); border: 1px solid var(--ok);
   vertical-align: middle;
 }
+/* 「改完需重启」：绿色徽标代表改了就生效，这一档恰恰不是，必须换颜色 */
+.instant-badge.is-restart {
+  color: var(--warn-text); background: var(--warn-soft); border-color: var(--warn-border);
+}
 
 /* ---------- P1 · 空态引导 ---------- */
 .empty::before { border-radius: 50%; }
@@ -2853,6 +2877,12 @@ main { transition: margin-left .34s var(--ease); }
 .cmd-item:hover, .cmd-item.cmd-active { background: var(--primary-soft); color: var(--primary-text); }
 .cmd-item .cmd-key { font-size: 12px; color: var(--muted); }
 .cmd-empty { padding: 20px; text-align: center; color: var(--muted); font-size: 13px; }
+/**
+ * 搜到之后落在哪：描一圈主色，1.5 秒后自己消失。
+ * 用 outline 不用 border——border 会挤动布局，配置页那一片本来就密，
+ * 跳过去时整块内容抖一下比没有高亮更难受。
+ */
+.cmd-hit { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: var(--radius); }
 .cmd-foot {
   display: flex; flex-wrap: wrap; gap: 14px; padding: 8px 14px;
   border-top: 1px solid var(--border); font-size: 12px; color: var(--muted);
@@ -3452,6 +3482,34 @@ input.ap-range {
   background: var(--primary-fill, var(--panel-3));
   color: var(--primary-ink, var(--text));
   border-color: var(--primary-fill, var(--border));
+}
+/**
+ * 有背景图时消息页**只留 chat-body 一层玻璃**。
+ *
+ * `.chat-box` 同时也是 `.box`（自带 `--panel`），`.chat-msgs` 又铺了
+ * `--panel-2`，再加上 `.chat-body` 自己是 `glass-alpha − 14%`——三层叠起来
+ * 暗色下约 99%、白天拖到最低也有 91%，滑杆怎么拖都是实心板子。
+ * `.chat-body` 的注释本来就写着「唯一的半透明底，子元素全 transparent」，
+ * 这里把被后面几条规则破掉的约定补回来。
+ *
+ * `.chat-msgs` 留 8% 中性色，保住「消息流比输入区略深」的层次，不至于压死底图。
+ */
+html[data-bg="image"] .chat-box { background: transparent; }
+html[data-bg="image"] .chat-msgs {
+  background: color-mix(in srgb, var(--glass-neutral) 8%, transparent);
+}
+/**
+ * 气泡也跟着滑杆走：比面板实一档（+8%），透出底图但字还压得住。
+ * 原来写死 `--panel-2-solid`（实色），不管滑杆怎么调都是白板一块。
+ */
+html[data-bg="image"] .chat-bubble {
+  background: color-mix(in srgb, var(--glass-neutral) calc(var(--glass-alpha) + 8%), transparent);
+  border-color: var(--glass-border);
+}
+/* 自己的气泡跟主色走，同样半透明；暗色下 --primary-fill 没有定义，落到 panel-3 */
+html[data-bg="image"] .chat-msg.self .chat-bubble {
+  background: color-mix(in srgb, var(--primary-fill, var(--panel-3-solid)) calc(var(--glass-alpha) + 8%), transparent);
+  border-color: color-mix(in srgb, var(--primary-fill, var(--panel-3-solid)) 70%, transparent);
 }
 .chat-bubble.recalled { opacity: .6; font-style: italic; }
 .chat-bubble img { max-width: 100%; max-width: 340px; max-height: 340px; border-radius: var(--radius); display: block; margin: 3px 0; }
