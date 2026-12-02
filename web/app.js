@@ -340,8 +340,26 @@ async function loadBots() {
     }
     updateBotTrigger();
     renderBotMenu($('#botSearch')?.value ?? '');
+    renderSetupHint(); // 配好凭证后把「未配置」提示条撤掉
   } catch (e) {
+    // 不能只改顶栏那三个字：下拉里一片「-」用户根本不知道发生了什么
     $('#botNameLabel').textContent = '加载失败';
+    const list = $('#botList');
+    if (list) {
+      list.textContent = '';
+      const box = document.createElement('div');
+      box.className = 'empty';
+      const msg = document.createElement('div');
+      msg.textContent = '读不到机器人列表：' + errText(e);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn small';
+      btn.style.marginTop = '8px';
+      btn.textContent = '重试';
+      btn.addEventListener('click', () => loadBots());
+      box.append(msg, btn);
+      list.append(box);
+    }
   }
 }
 
@@ -1905,20 +1923,27 @@ function renderStatus(s) {
   pill.classList.toggle('offline', !online && !starting);
   pill.classList.toggle('busy', starting);
   pill.disabled = starting || CONN_BUSY;
+  // 失败原因存在 dataset 上，点击时用来弹详情；成功后清掉，免得残留旧错误
+  const connErr = state === 'error' ? String(s.error || '').trim() : '';
+  if (connErr) pill.dataset.error = connErr;
+  else delete pill.dataset.error;
 
-  $('#connText').textContent = starting
-    ? '连接中'
-    : online
-      ? '在线'
-      : state === 'error'
-        ? '连接失败'
-        : '离线';
+  const connLabel = starting ? '连接中' : online ? '在线' : state === 'error' ? '连接失败' : '离线';
+  $('#connText').textContent = connLabel;
+  // 手机顶栏只留圆点，色弱用户分不出三个状态；形状在 CSS 里区分，读屏靠这句
+  pill.setAttribute('aria-label', `连接状态：${connLabel}${connErr ? `（${connErr}）` : ''}`);
   $('#connAction').textContent = CONN_BUSY ? (online ? '下线中…' : '上线中…') : online ? '下线' : '上线';
-  pill.title = online ? '点击下线（只断开连接，插件与存档保留）' : '点击上线';
+  pill.title = online
+    ? '点击下线（只断开连接，插件与存档保留）'
+    : connErr
+      ? `连接失败：${connErr}（点击看详情）`
+      : '点击上线';
   $('#connDot').style.background = '';
   $('#botName').textContent = online ? s.botName || '已连接' : '未连接';
 
   $('#c-conn').textContent = online ? '在线' : state === 'error' ? '连接失败' : '离线';
+  // 概览卡是排查的第一站，原因就挂在这儿，不用翻日志
+  $('#c-conn').title = connErr || '';
   /** 外接协议状态跟着同一份 5 秒 status 走，概览卡和外接页实时行一起刷 */
   renderHostOverview(s.host);
   renderHostLive(s.host);
@@ -2031,7 +2056,26 @@ $('#connPill').addEventListener('click', async () => {
   const botId = CURRENT_BOT || BOTS[0]?.id;
   if (!botId) return;
 
-  const online = $('#connPill').classList.contains('online');
+  const pill = $('#connPill');
+  const online = pill.classList.contains('online');
+  /**
+   * 连接失败时先给原因，别直接又去重试——用户点这一下想知道的是「为什么」。
+   * 手机上顶栏只露一个圆点，这里是唯一能看到原因的地方。
+   */
+  if (!online && pill.dataset.error) {
+    const choice = await askDialog({
+      title: '连接失败',
+      message: pill.dataset.error,
+      actions: [
+        { label: '关闭', value: 'cancel' },
+        { label: '查看日志', value: 'logs' },
+        { label: '重新上线', value: 'retry', kind: 'primary' },
+      ],
+    });
+    if (choice === 'logs') { activateTab('logs'); return; }
+    if (choice !== 'retry') return;
+  }
+
   const action = online ? 'offline' : 'online';
 
   CONN_BUSY = true;
@@ -2130,6 +2174,10 @@ async function checkFrameworkUpdate() {
     $('#updCurrent').textContent = d.current || '-';
     if (!d.ok) {
       msg.textContent = '检查失败：' + (d.error || '未知错误');
+      // 上一次检查如果留下了「立即更新」按钮，这次失败必须收掉——
+      // 否则用户会对着一个指向未知版本的按钮点下去
+      $('#btnApplyUpdate').hidden = true;
+      pendingUpdate = null;
       return;
     }
     if (!d.hasUpdate) {
@@ -3163,12 +3211,28 @@ async function saveSetupCredentials(appId, appSecret, tipEl) {
       await loadBots();
     }
     const ok = await bringBotOnline();
-    if (!ok && tipEl) tipEl.textContent = '凭证已保存，但上线失败；稍后可在「配置」页重试';
+    if (!ok && tipEl) {
+      // 具体到「配置 → 连接凭证」，并给一个能直接跳过去的按钮——
+      // 只说「稍后可在配置页重试」，用户还得自己找是哪个区块。
+      tipEl.hidden = false;
+      tipEl.textContent = '凭证已保存，但上线失败。去「配置 → 连接凭证」看原因';
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'btn small';
+      go.style.marginLeft = '8px';
+      go.textContent = '去配置';
+      go.addEventListener('click', () => {
+        hideSetup();
+        activateTab('config');
+        document.querySelector('#cfgForm .box[data-cfg="creds"]')?.scrollIntoView({ block: 'center' });
+      });
+      tipEl.append(go);
+    }
     /** 配好凭证是新用户唯一的空窗期：这时候教布局，比让他自己翻文档强 */
     if (ok) maybeStartTour();
     return ok;
   } catch (e) {
-    if (tipEl) tipEl.textContent = '保存失败：' + errText(e);
+    if (tipEl) { tipEl.hidden = false; tipEl.textContent = '保存失败：' + errText(e); }
     return false;
   }
 }
@@ -3230,6 +3294,32 @@ function hideSetup() {
 function skipSetup() {
   // 只是关掉弹层，不记跳过标记：没填 AppID 下次打开还会弹
   hideSetup();
+  // 但也不能让用户以为「跳过 = 完事了」，留一条常驻提示在顶栏下面
+  renderSetupHint();
+}
+
+/**
+ * 顶栏下方的常驻提示：还没配凭证时挂着，配好后自动消失。
+ *
+ * 判据直接用 setupNeeded()，不另存 localStorage——弹层本来就该每次打开都弹
+ * （没配就没法用），这条提示只是「关掉弹层之后还看得见」的兜底。
+ */
+function renderSetupHint() {
+  const old = $('#setupHint');
+  if (!setupNeeded()) { old?.remove(); return; }
+  if (old) return;
+  const bar = document.createElement('div');
+  bar.id = 'setupHint';
+  bar.className = 'setup-hint';
+  const text = document.createElement('span');
+  text.textContent = '还没配置凭证，机器人无法上线';
+  const go = document.createElement('button');
+  go.type = 'button';
+  go.className = 'btn small';
+  go.textContent = '去配置';
+  go.addEventListener('click', () => showSetup());
+  bar.append(text, go);
+  document.querySelector('.topbar')?.insertAdjacentElement('afterend', bar);
 }
 
 function markSetupDone(message) {
@@ -3261,10 +3351,18 @@ function bindSetup() {
       return;
     }
     const btn = $('#setupCredSave');
-    if (btn) btn.disabled = true;
-    if (err) err.hidden = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.dataset.label = btn.textContent;
+      btn.textContent = '保存中…';
+    }
+    // 校验要等网关回话，一两秒里界面什么都不动，用户会以为没点上
+    if (err) { err.hidden = false; err.textContent = '正在校验凭证…'; }
     const ok = await saveSetupCredentials(appId, secret, err);
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      if (btn.dataset.label) btn.textContent = btn.dataset.label;
+    }
     if (ok) markSetupDone('凭证已保存，机器人已上线。可以进入面板了。');
   });
 

@@ -266,6 +266,8 @@ body {
 .modal-actions > .act-left { margin-right: auto; }
 @keyframes modal-fade { from { opacity: 0 } to { opacity: 1 } }
 @keyframes modal-pop { from { opacity: 0; transform: translateY(6px) scale(.98) } to { opacity: 1; transform: none } }
+/* 手机上「连接中」的形状信号（颜色之外的第二条线索）；reduced-motion 会被全局压掉 */
+@keyframes pill-pulse { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
 
 /*
  * 多选弹窗（askDialog）：原生 <dialog>，可放任意个按钮。
@@ -340,6 +342,18 @@ main.wide-main #tab-chat { margin-bottom: 0; }
 .box-hd h3 { margin: 0; font-size: 14.5px; font-weight: 600; }
 /* 说明文字：12.5px 的小字本来就该比正文更清楚才合理，用 --text-weak（>=4.5:1） */
 .hint { font-size: 12.5px; color: var(--text-weak); }
+
+/*
+ * 未配置凭证的常驻提示条（跳过了引导弹层才会出现）。
+ * 用 warn 系配色而不是 err：它不是错误，只是「还不能用」。
+ */
+.setup-hint {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 16px; font-size: 12.5px;
+  background: var(--warn-soft); color: var(--warn-text);
+  border-bottom: 1px solid var(--warn-border);
+}
+.setup-hint .btn { margin-left: auto; }
 
 /* ---------- 表格 ---------- */
 .table-wrap { max-height: 320px; overflow: auto; }
@@ -2138,6 +2152,12 @@ main.wide-main > #tab-chat .chat-box { height: 100%; }
   .icon-btn { width: 40px; height: 40px; }
   .status-pill { padding: 8px 10px; }
   .status-pill #connText, .status-pill .pill-sep, .status-pill #connAction { display: none; }
+  /*
+   * 手机上胶囊只剩一个圆点，颜色成了唯一信号——色弱用户分不出三种状态。
+   * 补形状：在线实心（带光晕）、离线空心、连接中脉冲。文字由 aria-label 兜。
+   */
+  .status-pill.offline .dot { background: transparent; box-shadow: inset 0 0 0 2px var(--err); }
+  .status-pill.busy .dot { animation: pill-pulse 1.2s ease-in-out infinite; }
 
   /*
    * iOS Safari 对 <16px 的输入框聚焦时会把整页放大，松手还缩不回去。
