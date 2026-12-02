@@ -65,7 +65,7 @@
     "onebot/translate.ts": "5646dcf970cd7ad128994739152be36e5b3a1f6769fae63a89a2a6250059ab01",
     "onebot/voice.ts": "505742c428a7779414124a674ad71000afc87c54e0020216c306a74f664b14a1",
     "onebot/ws-server.ts": "1c2bc91cd39c1f35c6d1a54650395779051d9a2fc84322999e35ffca8dab0ca4",
-    "outbound.ts": "b9135bc6868eb72b3ce1b7fb6b857e096ef8ee264bba1374e5c562c280c98577",
+    "outbound.ts": "fd98f72eeacaada7ea3f9acd21a845b51326aafd8abf7d0bf620ece85ac37657",
     "paths.ts": "fed9d2aa42b1002afd7078c1a0f6cc9e99858efd2a5ca2c3883f8f993b45a7b1",
     "people-search.ts": "cce10bd6335d88cd7a64fe9a9b51329126845794c81098160032c0fbfb2a975b",
     "pipeline.ts": "4a8b148d148d426b1347a69f06d7a7bc135bcb9d6cfae49b410d43739370138f",
@@ -129,7 +129,7 @@
     "web/media.ts": "5cbcdb71b51bea3e7c82c5de887701693d8701ba44efd854525c7abdbee73e9e",
     "web/page-theme.ts": "acb691888406289f69c845c889f218dfc38d167fbd0eac0d0d788de1f43b3873",
     "web/qq-call.ts": "7508c5da807ffbf733f666d12c3807f1efd836df82a4cc68265b7e4dff5269e7",
-    "web/server.ts": "9e3ab97bd3f3ca3d60b25930cf23414a52759ce6bb4af48cdfe43911ca50d7bb",
+    "web/server.ts": "96f0df2bf19dc85c39752b6de6e943fe3bf0ef931ebb9ed731dae25217466e98",
     "webhook.ts": "acde2b8de8a236564de3663e7523f1e7d2105f69ad37724ea12e307d1a53141f"
   }
 }

@@ -1436,7 +1436,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
           等审核事件回来才会落定</li>
         <li><b>结果未知</b>：超时或进程崩了，我们<b>不知道服务端收没收到</b>。
           这种<b>不会自动重发</b>——宁可让人核对一次，也不重复打扰</li>
-        <li><b>失败</b>：确定没发出去（离线 / 超窗 / 额度 / 限流），可以重试</li>
+        <li><b>失败</b>：确定没发出去（离线 / 超窗 / 额度 / 限流）。记录可凭请求 ID 在日志里定位，本页不支持重发</li>
         <li>只有<b>带幂等键</b>的发送才记账（`qq_send` 那类「一次调用 = 一段话」的）。
           插件直接回一句话不记账，靠 `msg_seq` 天然去重</li>
       </ul>
@@ -1444,9 +1444,9 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>时间</th><th>来源</th><th>会话</th><th>状态</th><th>摘要</th><th class="num">重试</th><th>原因码</th></tr>
+            <tr><th>时间</th><th>来源</th><th>会话</th><th>状态</th><th>摘要</th><th class="num">尝试</th><th>原因码</th><th>请求 ID</th></tr>
           </thead>
-          <tbody id="deliveryBody"><tr><td colspan="7" class="empty">暂无数据</td></tr></tbody>
+          <tbody id="deliveryBody"><tr><td colspan="8" class="empty">暂无数据</td></tr></tbody>
         </table>
       </div>
     </div>

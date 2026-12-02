@@ -4407,7 +4407,7 @@ const LEDGER_KIND = { group: '群', c2c: '私聊', guild: '频道', dm: '私信'
  * （老的在上）。以前是 `cursor`（追加式加载），点「下一页」只是把列表再加长
  * 50 条，看不出在第几页、也回不去——所以改成整页翻。
  */
-let ledgerView = { chatId: '', page: 1, pages: 1, total: 0, limit: 50 };
+let ledgerView = { chatId: '', name: '', page: 1, pages: 1, total: 0, limit: 50 };
 
 function fmtBytes(n) {
   const v = Number(n) || 0;
@@ -4555,7 +4555,8 @@ function syncLedgerImages(st) {
 }
 
 async function openLedgerChat(chatId, name = '') {
-  ledgerView = { chatId, page: 1, pages: 1, total: 0, limit: 50 };
+  /** 群名存下来：结果行点「跳到聊天」时要靠它当会话标题，不然只能显示一串 openid */
+  ledgerView = { chatId, name: String(name ?? '').trim(), page: 1, pages: 1, total: 0, limit: 50 };
   const box = $('#ledgerRowsBox');
   if (box) box.hidden = false;
   const t = $('#ledgerRowsTitle');
@@ -4664,7 +4665,12 @@ async function loadLedgerRows() {
           .filter((m) => m && m.url)
           .map((m) => `<a class="lg-thumb-a" href="${escapeHtml(m.url)}" target="_blank" rel="noopener"><img class="lg-thumb" src="${escapeHtml(m.url)}" alt="图片" loading="lazy" referrerpolicy="no-referrer"></a>`)
           .join('');
-        return `<tr data-openid="${escapeHtml(String(x.openid ?? x.userId ?? ''))}" data-uin="${escapeHtml(String(x.uin ?? ''))}">
+        /**
+         * 行上的 `data-chat` / `data-kind` / `data-seq` 是「点这行跳到聊天页那条消息」
+         * 用的（见 openChatAt）。以前这行只是一段文本：看到一句可疑的话，
+         * 想看前后文只能自己切到聊天页、翻会话、再凭时间往上翻。
+         */
+        return `<tr data-chat="${escapeHtml(String(x.chatId ?? ''))}" data-kind="${escapeHtml(String(x.kind ?? ''))}" data-seq="${escapeHtml(String(x.seq ?? ''))}" data-name="${escapeHtml(ledgerView.name)}" title="点开这条会话" data-openid="${escapeHtml(String(x.openid ?? x.userId ?? ''))}" data-uin="${escapeHtml(String(x.uin ?? ''))}">
           <td class="lg-when">${escapeHtml(fmtWhen(x.at))}</td>
           <td class="lg-who" title="${escapeHtml(name)}">${av
           ? `<img class="who-av lg-av" src="${escapeHtml(av)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
@@ -6574,7 +6580,7 @@ async function loadSearch(reset) {
         const av = ledgerAvatar(x.avatar);
         const chatName = String(x.chatName ?? '').trim();
         const chatShort = String(x.chatId ?? '').slice(0, 10);
-        return `<tr data-openid="${escapeHtml(String(x.openid ?? ''))}" data-uin="${escapeHtml(String(x.uin ?? ''))}">
+        return `<tr data-chat="${escapeHtml(String(x.chatId ?? ''))}" data-kind="${escapeHtml(String(x.kind ?? ''))}" data-seq="${escapeHtml(String(x.seq ?? ''))}" data-name="${escapeHtml(chatName)}" title="点开这条会话" data-openid="${escapeHtml(String(x.openid ?? ''))}" data-uin="${escapeHtml(String(x.uin ?? ''))}">
           <td class="lg-when">${escapeHtml(fmtWhen(x.at))}</td>
           <td class="lg-chat" title="${escapeHtml(String(x.chatId ?? ''))}">${escapeHtml(chatName || `${chatShort}…`)}</td>
           <td class="lg-who" title="${escapeHtml(name)}">${av
@@ -6777,11 +6783,52 @@ async function loadDelivery() {
   const body = $('#deliveryBody');
   if (!body) return;
   try {
-    renderDelivery(await api('/api/delivery?limit=50'));
+    // 50 条经常不够定位一次事故：翻到昨天的记录就断了
+    renderDelivery(await api('/api/delivery?limit=200'));
   } catch (e) {
-    body.innerHTML = `<tr><td colspan="6" class="empty">加载失败: ${escapeHtml(e.message)}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="8" class="empty">加载失败: ${escapeHtml(e.message)}</td></tr>`;
   }
 }
+
+/**
+ * 投递表的行内操作：复制请求 ID、查看单条详情。
+ * 用事件委托——表格每次刷新都是整块 innerHTML 重建，逐行绑定会漏。
+ */
+$('#deliveryBody')?.addEventListener('click', async (e) => {
+  const copy = e.target.closest('button[data-rid]');
+  if (copy) {
+    const ok = await copyToClipboard(copy.dataset.rid);
+    toast(ok ? '已复制，可在日志里搜这个 ID' : '复制失败，请手动选中', ok ? 'ok' : 'error');
+    return;
+  }
+  const detail = e.target.closest('button[data-rid-detail]');
+  if (!detail) return;
+  const rid = detail.dataset.ridDetail;
+  try {
+    const d = await api(`/api/delivery?requestId=${encodeURIComponent(rid)}`);
+    const it = d?.item ?? null;
+    if (!it) { toast('没有这条记录', 'error'); return; }
+    const when = it.created_at
+      ? new Date(Number(it.created_at)).toLocaleString('zh-CN', { hour12: false })
+      : '-';
+    await askDialog({
+      title: '投递详情',
+      message: [
+        `请求 ID：${it.request_id}`,
+        `状态：${DELIVERY_LABEL[it.state]?.text ?? it.state ?? '-'}`,
+        `尝试：${it.attempts ?? 0} 次`,
+        `原因码：${it.code || '-'}`,
+        `会话：${it.chat_id || '-'}`,
+        `来源：${SOURCE_LABEL[it.source] ?? it.source ?? '-'}`,
+        `创建：${when}`,
+        `摘要：${it.digest || '-'}`,
+      ].join('\n'),
+      actions: [{ label: '关闭', value: 'cancel' }],
+    });
+  } catch (err) {
+    toast('读取失败：' + errText(err), 'error');
+  }
+});
 
 function renderDelivery(d) {
   const stats = d?.stats ?? {};
@@ -6802,7 +6849,7 @@ function renderDelivery(d) {
   const body = $('#deliveryBody');
   const items = d?.items ?? [];
   if (!items.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty">还没有记录（只有带幂等键的发送才记账）</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" class="empty">还没有记录（只有带幂等键的发送才记账）</td></tr>';
     return;
   }
   body.innerHTML = items
@@ -6816,6 +6863,7 @@ function renderDelivery(d) {
        */
       const digest = String(x.digest ?? '');
       const digestText = /^…\(0\)#/.test(digest) ? '（无正文）' : digest.slice(0, 60);
+      const rid = String(x.request_id ?? '');
       return `<tr>
         <td>${escapeHtml(when)}</td>
         <td>${escapeHtml(SOURCE_LABEL[x.source] ?? (x.source ? String(x.source) : '-'))}</td>
@@ -6824,6 +6872,11 @@ function renderDelivery(d) {
         <td title="${escapeHtml(digest)}">${escapeHtml(digestText)}</td>
         <td class="num">${Number(x.attempts ?? 0)}</td>
         <td class="mono">${escapeHtml(String(x.code ?? ''))}</td>
+        <td class="mono">${rid
+          ? `<span title="${escapeHtml(rid)}">${escapeHtml(rid.slice(0, 10))}…</span>`
+            + `<button type="button" class="btn small" data-rid="${escapeHtml(rid)}" title="复制完整 ID">复制</button>`
+            + `<button type="button" class="btn small" data-rid-detail="${escapeHtml(rid)}" title="查看这条投递的全部尝试">详情</button>`
+          : '-'}</td>
       </tr>`;
     })
     .join('');
@@ -11449,7 +11502,11 @@ async function refreshSandbox() {
     .reverse()
     .map((m) => {
       const t = new Date(Number(m.at) || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
-      return `<div class="log-line"><span class="t">${escapeHtml(t)}</span><span class="tag">${escapeHtml(m.userName || m.userId || '')}</span><span class="m">${escapeHtml(m.content || '')}</span></div>`;
+      // 方向前缀：← 入站（人说的话）、→ 出站（机器人回的）。不做左右气泡——
+      // 这一页的用途是「看清机器人到底回了什么」，气泡会把长文本挤成窄条。
+      const out = m.direction === 'out';
+      const who = (out ? '→ ' : '← ') + (m.userName || m.userId || '');
+      return `<div class="log-line ${out ? 'sb-out' : 'sb-in'}"><span class="t">${escapeHtml(t)}</span><span class="tag">${escapeHtml(who)}</span><span class="m">${escapeHtml(m.content || '')}</span></div>`;
     })
     .join('');
   // 新消息来了就滚到底
@@ -12040,6 +12097,121 @@ async function chatOpenSession(s, { keepScroll = false } = {}) {
   chatApplySeenSplit();
 }
 
+/**
+ * 「查询」「账本」的结果行点一下就跳到聊天页那条消息。
+ *
+ * 以前搜到一条只能看到一行文本：想看上下文得自己切到聊天页、找到会话、
+ * 再凭时间一路往上翻——搜到了等于没搜到。这里一次点到位：
+ * 切页 → 切群聊/私聊 → 打开会话 → 翻到那条 → 高亮一下。
+ *
+ * 目标消息可能远早于「最近 50 条」，所以要按 `hasMore` 往前补页；
+ * 但**必须设上限**：一年前的记录最多补 CHAT_JUMP_MAX_PAGES 页，
+ * 补不到就老实说「这条太早」，不能把面板拖死。
+ */
+const CHAT_JUMP_MAX_PAGES = 12;
+
+async function openChatAt({ kind = 'group', chatId = '', seq = 0, name = '' } = {}) {
+  const id = String(chatId ?? '').trim();
+  if (!id) return;
+  const wantSeq = Number(seq) || 0;
+  const wantKind = String(kind ?? '') === 'c2c' ? 'c2c' : 'group';
+
+  activateTab('chat');
+  /**
+   * activateTab 里聊天的初始化走 `setTimeout(0)`（那时 chat 常量才存在），
+   * 它结尾会 `chatScrollToLatest()` 把位置贴到底——必须等它跑完再跳，
+   * 否则刚跳过去就被贴回底部。两个 tick 兜住 rAF 之前的时序。
+   */
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => requestAnimationFrame(r));
+
+  if (chat.kind !== wantKind) {
+    /** 复用群聊/私聊切换的那套状态清理，避免把上一个会话的消息带过来 */
+    const btn = $(`.chat-kind[data-kind="${wantKind}"]`);
+    chat.kind = wantKind;
+    $$('.chat-kind').forEach((x) => x.classList.toggle('active', x === btn));
+    chat.current = null;
+    chat.msgs = [];
+    $('#chatTitle') && ($('#chatTitle').textContent = '');
+    $('#chatComposer') && ($('#chatComposer').hidden = true);
+    $('#chatHead') && ($('#chatHead').hidden = true);
+    $('#chatEmpty') && ($('#chatEmpty').hidden = false);
+    $('#tab-chat')?.querySelector('.chat-body')?.classList.remove('chat-detail');
+  }
+
+  await chatLoadSessions();
+  /**
+   * 会话列表只覆盖「有记录且没过期」的会话；搜到的很老会话可能不在里面，
+   * 这时现造一个——`chatOpenSession` 只用到 kind / chatId / name 三个字段。
+   */
+  const sess = chat.sessions.find((x) => String(x?.chatId) === id)
+    ?? { kind: wantKind, chatId: id, name: String(name || id).slice(0, 40), count: 0, last: '', at: 0, pinned: false, time: '' };
+  await chatOpenSession(sess);
+  if (!wantSeq) return;
+
+  /** 目标不在最近这批里就往前补页；`chatLoadHistory` 会 prepend 并重绘 */
+  const findIdx = () => chat.msgs.findIndex((m) => Number(m?.seq) === wantSeq);
+  let idx = findIdx();
+  let pages = 0;
+  while (idx < 0 && chat.hasMore && pages < CHAT_JUMP_MAX_PAGES) {
+    await chatLoadHistory();
+    pages += 1;
+    idx = findIdx();
+  }
+  if (idx < 0) {
+    toast(`这条消息太早，只加载到 ${chat.msgs.length} 条，没能定位`, 'warn');
+    return;
+  }
+
+  const box = $('#chatMsgs');
+  if (!box) return;
+  const key = chatMsgKey(chat.msgs[idx]);
+  chat.follow = false;
+  chat.newCount = 0;
+  /**
+   * 目标可能不在当前虚拟窗口里（大会话只渲染 80 条）：先把窗口挪过去再滚。
+   * 落点放屏幕正中，别贴到最顶——`scrollTop < 40` 会触发「继续往前加载」，
+   * 一进页面就自己翻历史，会让人以为跳错了地方。
+   */
+  const place = () => {
+    const el = box.querySelector(`.chat-msg[data-key="${CSS.escape(key)}"]`);
+    if (!el) return null;
+    box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top
+      - Math.round((box.clientHeight - el.offsetHeight) / 2);
+    return el;
+  };
+  let el = place();
+  if (!el) {
+    chat.vstart = Math.max(0, Math.min(idx - Math.floor(CHAT_VWIN / 3), Math.max(0, chat.msgs.length - CHAT_VWIN)));
+    chatPaintMsgs();
+    await new Promise((r) => requestAnimationFrame(r));
+    el = place();
+  }
+  chatPaintNewTip();
+  if (!el) return;
+  /** 高亮两秒：翻过来一眼能认出是哪条，不用再数时间。复用引用跳转那套 `chat-hit` */
+  el.classList.add('chat-hit');
+  setTimeout(() => el.classList.remove('chat-hit'), 2200);
+}
+
+/** 结果表整行可点：事件委托，翻页新插入的行不用重新绑 */
+function bindJumpRows(sel) {
+  $(sel)?.addEventListener('click', (e) => {
+    const tr = e.target?.closest?.('tr[data-chat]');
+    if (!tr || !tr.dataset.chat) return;
+    /** 点「重试」这类行内按钮时不跳转，让按钮自己的 handler 干活 */
+    if (e.target.closest('button, a')) return;
+    openChatAt({
+      kind: tr.dataset.kind,
+      chatId: tr.dataset.chat,
+      seq: tr.dataset.seq,
+      name: tr.dataset.name,
+    }).catch((err) => toast(`跳转失败：${errText(err)}`, 'error'));
+  });
+}
+bindJumpRows('#srchRows');
+bindJumpRows('#ledgerRows');
+
 async function chatLoadHistory({ reset = false, keepScroll = false } = {}) {
   if (!chat.current) return;
   /**
@@ -12468,26 +12640,46 @@ function chatBubbleHtml(m) {
     let cursor = 0;
     PH.lastIndex = 0;
     let m2;
-    const pushText = (chunk) => {
+    /**
+     * 行内流：文字和表情回退必须落在**同一个** block 里。
+     *
+     * `.chat-bubble > .chat-text` 是 `display:block`。以前每个 `【表情: x】`
+     * 各自包一层 chat-text，于是 `私发就好了【表情】【表情】` 被拆成三行，
+     * 两个表情竖着排（QQ 里是横排）。现在攒进一个 flow，遇到图片才断开。
+     */
+    let flow = [];
+    const flushFlow = () => {
+      if (!flow.length) return;
+      const html = flow.join('');
+      flow = [];
+      parts.push(`<span class="chat-text${recalled ? ' is-recalled' : ''}">${html}</span>`);
+    };
+    const pushFlow = (chunk) => {
+      if (forwardText) return;
       const t = String(chunk || '').trim();
-      if (t && !forwardText) parts.push(`<span class="chat-text${recalled ? ' is-recalled' : ''}">${chatRenderInlineFaces(chatHighlightAt(t))}</span>`);
+      if (t) flow.push(chatRenderInlineFaces(chatHighlightAt(t)));
     };
     while ((m2 = PH.exec(text)) !== null) {
-      pushText(text.slice(cursor, m2.index));
+      pushFlow(text.slice(cursor, m2.index));
       /** 图比占位符少时，后面的占位符不能凭空消失：
        *  `【表情: 名字】` 回退成内置小黄脸图，`[图片]` 回退成「未留存」占位块 */
       const a = imgs.shift();
       const html = a ? imgHtmlOf(a) : '';
-      if (html) { parts.push(html); used.add(a); }
-      else if (/^【表情/.test(m2[0])) {
+      if (html) {
+        flushFlow();
+        parts.push(html);
+        used.add(a);
+      } else if (/^【表情/.test(m2[0])) {
         /** 名字在表里就染成小黄脸；不在表里时原样保留文字，不能吞掉 */
-        parts.push(`<span class="chat-text">${chatRenderInlineFaces(escapeHtml(m2[0]))}</span>`);
+        flow.push(chatRenderInlineFaces(escapeHtml(m2[0])));
       } else if (/^\[图片/.test(m2[0])) {
+        flushFlow();
         parts.push('<span class="chat-img-wrap is-lost" title="这张图发送时没有存档，原始链接也已过期"></span>');
       }
       cursor = m2.index + m2[0].length;
     }
-    pushText(text.slice(cursor));
+    pushFlow(text.slice(cursor));
+    flushFlow();
     /** 多出来的图片跟在文字后面 */
     for (const a of imgs) { const html = imgHtmlOf(a); if (html) { parts.push(html); used.add(a); } }
     /** 只跳过已渲染的图片；视频/语音/文件仍由主循环处理（不改原数组） */

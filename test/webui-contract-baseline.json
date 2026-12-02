@@ -961,7 +961,7 @@
     "tables": 18,
     "modals": 5,
     "controls": 339,
-    "apiCalls": 166
+    "apiCalls": 167
   },
   "requiredIds": [
     {
@@ -1065,6 +1065,6 @@
     "tabItemClass": true,
     "cspScriptSelf": true,
     "pageThemeMirror": true,
-    "serverHash": "ebe648643f7309e30f7d23c3d981926c2682ee1594f83dc05a64af113fa68ad3"
+    "serverHash": "dfa61dc8c0ae1cfd1a7f00f2eeb1fdaba0dc41be1bdfdaee4ef755441c285680"
   }
 }

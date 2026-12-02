@@ -2013,6 +2013,26 @@ mail = null, mock = false, }) {
                     const groupId = String(b?.groupId ?? 'mock-group');
                     const userId = String(b?.userId ?? 'mock-user');
                     const userName = String(b?.userName ?? '测试用户');
+                    /**
+                     * 挂出站观察者：插件的回复不走 sandboxLog 的入站分支，
+                     * 而是 `subprocess → outbound`。这里懒挂一次（幂等），
+                     * 之后每条发出去的消息都会进流水，面板才看得到「回了什么」。
+                     */
+                    if (rt.outbound && !rt.outbound.onSent) {
+                        rt.outbound.onSent = (rec) => {
+                            sandboxLog.push({
+                                id: rec.id || `mock-out-${Date.now()}`,
+                                at: Date.now(),
+                                direction: 'out',
+                                groupId: rec.target,
+                                userId: '',
+                                userName: '机器人',
+                                content: rec.content,
+                            });
+                            if (sandboxLog.length > MAX_SANDBOX_MESSAGES)
+                                sandboxLog.shift();
+                        };
+                    }
                     sandboxLog.push({
                         id: msgId,
                         at: Date.now(),

@@ -728,6 +728,9 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
   white-space: pre-wrap; word-break: break-all;
 }
 .log-line:hover { background: var(--log-hover); }
+/* 沙盒流水的方向：出站（机器人回的）用成功色，入站保持中性 */
+.log-line.sb-out .tag { color: var(--ok); }
+.log-line.sb-in .tag { color: var(--text-weak); }
 
 /* 时间列：HH:MM:SS.mmm 共 12 字符，宽度要够且不能折行，
    否则会继承容器的 word-break: break-all 把毫秒拆到下一行 */
@@ -1820,6 +1823,17 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 #tab-ledger .lg-name { display: inline-block; }
 #tab-ledger .lg-sub { display: block; max-width: 170px; margin-top: 1px; }
 #tab-ledger .lg-content { word-break: break-word; }
+/**
+ * 结果行可点：账本「记录」与查询页两张表的行都带 `data-chat`，
+ * 点一下跳到聊天页那条消息（见 app.js openChatAt）。
+ *
+ * 只给带 `data-chat` 的行加手型和悬停——空状态行、加载中行、失败重试行
+ * 没有这个属性，不该看起来可点。
+ */
+#tab-ledger tbody tr[data-chat],
+#tab-search tbody tr[data-chat] { cursor: pointer; }
+#tab-ledger tbody tr[data-chat]:hover,
+#tab-search tbody tr[data-chat]:hover { background: var(--panel-2); }
 /**
  * 账本分页条。
  *
