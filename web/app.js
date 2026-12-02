@@ -183,6 +183,59 @@ function confirmDialog({ title = '确认', message = '', okText = '确定', dang
   });
 }
 
+/* ---------------- 多选弹窗 ---------------- */
+
+/**
+ * 多选弹窗，返回被点按钮的 value；Esc / 点遮罩 / 没选就关 返回 'cancel'。
+ *
+ * 和 confirmDialog 的区别：
+ *   · 那个是单例（共用 #modalMask），只能二选一；
+ *   · 这里每次 new 一个原生 <dialog>，可以放任意个按钮，两个弹窗叠着也不打架。
+ *
+ * message 一律走 textContent，不认 HTML——它会带用户填的插件配置值，
+ * 绝不能当 HTML 解析（这是 confirmDialog 那个 innerHTML 的历史包袱）。
+ */
+function askDialog({ title = '确认', message = '', actions = [] } = {}) {
+  const dlg = document.createElement('dialog');
+  dlg.className = 'ask-dialog';
+  dlg.setAttribute('aria-label', title);
+
+  const h = document.createElement('h3');
+  h.textContent = title;
+  const p = document.createElement('p');
+  p.className = 'ask-msg';
+  p.textContent = message;
+
+  const bar = document.createElement('div');
+  bar.className = 'ask-actions';
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn' + (a.kind === 'primary' ? ' primary' : a.kind === 'danger' ? ' btn-danger' : '');
+    b.textContent = a.label;
+    b.addEventListener('click', () => dlg.close(a.value));
+    bar.append(b);
+  }
+
+  dlg.append(h, p, bar);
+  document.body.append(dlg);
+
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => {
+      const v = dlg.returnValue || 'cancel';
+      dlg.remove();
+      resolve(v);
+    });
+    // 点遮罩（dialog 本体之外的区域）视为取消
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close('cancel');
+    });
+    dlg.showModal();
+    // 焦点给最后一个按钮（通常是「留在此页」），回车不会误执行破坏性操作
+    bar.lastElementChild?.focus();
+  });
+}
+
 /* ---------------- 机器人切换器 ---------------- */
 
 let BOTS = [];
@@ -1721,9 +1774,11 @@ function activateTab(name) {
  *
  * 委托在祖先元素上，后来加进来的子元素一样能响应。
  */
-$('nav')?.addEventListener('click', (e) => {
+$('nav')?.addEventListener('click', async (e) => {
   const btn = e.target.closest('.tab[data-tab], .tab-item[data-tab]');
   if (!btn || !btn.isConnected) return;
+  if (btn.dataset.tab === location.hash.slice(1)) return; // 点当前页不问
+  if (!(await guardCfgDirty())) return;
   activateTab(btn.dataset.tab);
   // 记进地址栏，刷新后还停在这一页，也方便直接分享 /#config
   history.replaceState(null, '', `#${btn.dataset.tab}`);
@@ -1754,9 +1809,15 @@ $('#hostStatusCard')?.addEventListener('click', () => {
 });
 
 // 支持直接打开 /#config 这类地址
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', async () => {
   const name = location.hash.slice(1);
-  if (name) activateTab(name);
+  if (!name) return;
+  if (!(await guardCfgDirty())) {
+    // 用户选择留下：把地址栏改回去，否则刷新会跑到目标页
+    history.replaceState(null, '', `#${activeTabName()}`);
+    return;
+  }
+  activateTab(name);
 });
 
 /* ---------------- 概览 ---------------- */
@@ -5578,7 +5639,53 @@ async function openPluginPanel(id) {
   renderPPData();
   renderPPDash();
   switchPPTab('config');
+  // 拍一份「刚打开时」的表单快照，关闭时用它判断有没有改动
+  PP.baseline = ppSnapshot();
   $('#pluginPanelMask').hidden = false;
+}
+
+/**
+ * 把插件设置表单里所有字段的**当前值**拍成 { key: value }。
+ *
+ * 刻意读表单而不是用接口返回值：接口返回的是脱敏后的配置（secret 是 ***），
+ * 拿它当基线会让「用户没动过的密钥字段」永远和基线不相等，一关就误报。
+ */
+function ppSnapshot() {
+  const out = {};
+  $$('[data-cfg]').forEach((el) => {
+    const k = el.dataset.cfg;
+    const type = PP?.schema?.[k]?.type;
+    if (type === 'boolean') out[k] = el.checked;
+    else if (type === 'number') out[k] = Number(el.value);
+    else out[k] = el.value;
+  });
+  return out;
+}
+
+/** 和快照比，返回改动过的字段名。json 类型按字符串比，避免格式空白差异。 */
+function ppChanged() {
+  if (!PP?.baseline) return [];
+  const now = ppSnapshot();
+  return Object.keys(now).filter((k) => String(now[k]) !== String(PP.baseline[k]));
+}
+
+/** 关闭插件设置面板。有未保存改动时先问一句。 */
+async function closePluginPanel() {
+  const changed = ppChanged();
+  if (changed.length) {
+    const choice = await askDialog({
+      title: '设置还没保存',
+      message: `「${PP.name}」有 ${changed.length} 项改动没保存：\n${changed.slice(0, 6).join('、')}${changed.length > 6 ? ' 等' : ''}`,
+      actions: [
+        { label: '留在此页', value: 'cancel' },
+        { label: '不保存，关闭', value: 'discard' },
+        { label: '保存并关闭', value: 'save', kind: 'primary' },
+      ],
+    });
+    if (choice === 'cancel') return;
+    if (choice === 'save' && !(await savePPConfig({ silent: true }))) return; // 保存失败留在原地
+  }
+  $('#pluginPanelMask').hidden = true;
 }
 
 function switchPPTab(name) {
@@ -5958,7 +6065,7 @@ async function clearPPData(btn) {
   }
 }
 
-async function savePPConfig() {
+async function savePPConfig({ silent = false } = {}) {
   const patch = {};
   let bad = null;
 
@@ -5995,7 +6102,7 @@ async function savePPConfig() {
 
   if (bad) {
     await confirmDialog({ title: '格式不对', message: `「${bad}」不是合法 JSON`, okText: '知道了' });
-    return;
+    return false;
   }
 
   try {
@@ -6004,9 +6111,12 @@ async function savePPConfig() {
       body: JSON.stringify(patch),
     });
     PP.config = r.config;
-    await confirmDialog({ title: '已保存', message: '配置已生效，插件立刻能读到新值。', okText: '知道了' });
+    PP.baseline = ppSnapshot(); // 保存成功后基线跟上，再关就不该弹了
+    if (!silent) await confirmDialog({ title: '已保存', message: '配置已生效，插件立刻能读到新值。', okText: '知道了' });
+    return true;
   } catch (e) {
     await confirmDialog({ title: '保存失败', message: e.message, okText: '知道了' });
+    return false;
   }
 }
 
@@ -6101,13 +6211,11 @@ async function deletePPData(key, btn) {
 }
 
 $$('.pp-tab').forEach((b) => b.addEventListener('click', () => switchPPTab(b.dataset.pp)));
-$('#ppClose')?.addEventListener('click', () => {
-  $('#pluginPanelMask').hidden = true;
-});
+$('#ppClose')?.addEventListener('click', () => { closePluginPanel(); });
 $('#ppSave')?.addEventListener('click', savePPConfig);
 $('#ppReset')?.addEventListener('click', resetPPConfig);
 $('#pluginPanelMask')?.addEventListener('click', (e) => {
-  if (e.target === $('#pluginPanelMask')) $('#pluginPanelMask').hidden = true;
+  if (e.target === $('#pluginPanelMask')) closePluginPanel();
 });
 
 /* ---------------- 主人与群组 ---------------- */
@@ -7049,16 +7157,25 @@ async function loadRoles() {
 
     body.querySelectorAll('button[data-scope]').forEach((btn) => {
       btn.addEventListener('click', async () => {
+        const isOwner = btn.dataset.owner === '1';
+        const choice = await askDialog({
+          title: isOwner ? '移除主人' : '移除权限',
+          message: `${btn.dataset.openid}\n作用域：${btn.dataset.scope}\n\n移除后此人立刻失去该作用域的权限。`,
+          actions: [
+            { label: '取消', value: 'cancel' },
+            { label: '移除', value: 'ok', kind: 'danger' },
+          ],
+        });
+        if (choice !== 'ok') return;
         btn.disabled = true;
         try {
-          const isOwner = btn.dataset.owner === '1';
           await api(isOwner ? '/api/owners/remove' : '/api/roles/remove', {
             method: 'POST',
             body: JSON.stringify({ scope: btn.dataset.scope, openid: btn.dataset.openid }),
           });
           await Promise.all([loadRoles(), loadRoster()]);
         } catch (e) {
-          alert('移除失败: ' + e.message);
+          toast('移除失败: ' + e.message, 'error');
           btn.disabled = false;
         }
       });
@@ -7091,16 +7208,37 @@ $('#btnAddRole')?.addEventListener('click', async () => {
   const openid = $('#roleOpenid').value.trim();
   const levelRaw = $('#roleLevel').value.trim();
   // 空框不能当 0 级主人：Number('') === 0，手一抖就绑了个主人代价太大
-  if (!levelRaw) return alert('请填等级');
+  if (!levelRaw) return toast('请填等级', 'error');
   const level = Number(levelRaw);
-  if (!Number.isInteger(level) || level < 0 || level > 98) return alert('等级需是 0-98 的整数');
-  if (!openid) return alert('openid 要填');
+  if (!Number.isInteger(level) || level < 0 || level > 98) return toast('等级需是 0-98 的整数', 'error');
+  if (!openid) return toast('openid 要填', 'error');
   try {
     if (level === 0) {
       // 主人是全局 0 级，存 config.owners，不走 roles 表；作用域在这里没有意义
+      const ok = await askDialog({
+        title: '设为主人',
+        message: `${openid}\n\n0 级主人拥有全部权限，且不受作用域限制。设错了要在这里手动移除。`,
+        actions: [
+          { label: '取消', value: 'cancel' },
+          { label: '设为主人', value: 'ok', kind: 'danger' },
+        ],
+      });
+      if (ok !== 'ok') return;
       await api('/api/owners/add', { method: 'POST', body: JSON.stringify({ openid }) });
     } else {
-      if (!scope) return alert('作用域要填');
+      if (!scope) return toast('作用域要填', 'error');
+      // 1 级管理员同样能改别人的权限，也要确认
+      if (level <= 1) {
+        const ok = await askDialog({
+          title: '授予管理员',
+          message: `${openid}\n作用域：${scope}\n等级：${level}（管理员，可管理该作用域内其他成员的权限）`,
+          actions: [
+            { label: '取消', value: 'cancel' },
+            { label: '授予', value: 'ok', kind: 'danger' },
+          ],
+        });
+        if (ok !== 'ok') return;
+      }
       await api('/api/roles/set', {
         method: 'POST',
         body: JSON.stringify({ scope, openid, level }),
@@ -7109,7 +7247,7 @@ $('#btnAddRole')?.addEventListener('click', async () => {
     $('#roleOpenid').value = '';
     await Promise.all([loadRoles(), loadRoster()]);
   } catch (e) {
-    alert('保存失败: ' + e.message);
+    toast('保存失败: ' + e.message, 'error');
   }
 });
 
@@ -8781,14 +8919,58 @@ document.addEventListener('click', (e) => {
    只有「连接凭证」会出现未保存状态（其余区块都是改动即存），
    所以标记就落在区块自己身上（.is-dirty 的黄边），不再额外挂文字。
    底部保存条删掉之后，原来插在那里的 #cfgDirtyMark 已经没有容身之处。 */
+/**
+ * 配置页有没有未保存的改动。
+ * 除了给区块画黄边，还要能被「切页 / 关标签」的守卫读到，所以单独立一个变量——
+ * 光靠 `.is-dirty` 类也能查，但每次查 DOM 不如读一个布尔值直接。
+ */
+let cfgDirty = false;
+
 function clearCfgDirty() {
   $$('#cfgForm > .box.is-dirty').forEach((b) => b.classList.remove('is-dirty'));
   $('#cfgForm')?.classList.remove('is-dirty');
+  cfgDirty = false;
 }
 
 function markCfgDirty(box) {
   if (box) box.classList.add('is-dirty');
+  cfgDirty = true;
 }
+
+/** 当前激活的页签名。面板的 id 就是 `tab-<name>`，不用另立状态。 */
+function activeTabName() {
+  return (document.querySelector('.panel.active')?.id || '').replace(/^tab-/, '');
+}
+
+/**
+ * 有未保存的凭证时，问一句再走。返回 true = 可以离开。
+ *
+ * 只在「用户主动切页」的入口调用，**不要**塞进 activateTab()：
+ * 那是同步函数，启动阶段 syncNav 也会调，塞进去会变 async 并在首屏弹窗。
+ */
+async function guardCfgDirty() {
+  if (!cfgDirty) return true;
+  const choice = await askDialog({
+    title: '凭证还没保存',
+    message: '这一页填的 AppID / AppSecret 还没落盘，离开就没了。',
+    actions: [
+      { label: '留在此页', value: 'cancel' },
+      { label: '不保存，离开', value: 'discard' },
+      { label: '保存并离开', value: 'save', kind: 'primary' },
+    ],
+  });
+  if (choice === 'cancel') return false;
+  if (choice === 'save') return saveCfgForm(); // 保存失败就留在原地
+  clearCfgDirty();                             // 明确丢弃
+  return true;
+}
+
+// 关标签页 / 刷新：浏览器只认原生弹窗，改不了文案
+window.addEventListener('beforeunload', (e) => {
+  if (!cfgDirty) return;
+  e.preventDefault();
+  e.returnValue = ''; // 现代浏览器忽略这个值，但不设就不触发
+});
 
 function initConfigNav() {
   const form = $('#cfgForm');
