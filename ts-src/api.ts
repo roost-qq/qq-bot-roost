@@ -1455,9 +1455,32 @@ export class QQApi {
   /**
    * 查询群禁言状态（公开接口）。
    * GET /v2/groups/{group_openid}/restrict_chat_setting
+   *
+   * 响应里 `global_rule` 是**全员禁言**规则：`mode` 取 `none` / `always` / `schedule`，
+   * 配 `schedule_rules[]`（具体时段）与 `recurring_rules[]`（按周几循环）；
+   * `members[]` 是当前在禁名单，带 `username` 与 `mute_expire_at`——
+   * 所以「谁被我禁了、什么时候解」不必自己存一份状态。
    */
   getMuteStatus(groupOpenid) {
     return this.#request('GET', `/v2/groups/${enc(groupOpenid)}/restrict_chat_setting`);
+  }
+
+  /**
+   * 设置**全员禁言**规则（写）。
+   * POST /v2/groups/{group_openid}/restrict_chat_setting，body 为 `{ global_rule }`。
+   *
+   * **这个写入是灰区**：官方文档只声明了同路径的 `members[]`（单个成员禁言），
+   * `global_rule` 的写入没写进文档，只在部分第三方实现里按 `{global_rule:{mode}}`
+   * 透传。所以这里**只做透传、不承诺生效**——调用方（`group.ban_all`）必须
+   * 写完回读复核，状态没变就如实报 `unsupported`，别让用户以为已经禁上了。
+   *
+   * 之所以不在 `CALLABLE_METHODS` 里：见 `endpoints.ts` 的 `internal: true`。
+   */
+  async setGroupMuteRule(groupOpenid, rule, opts) {
+    await this.#precheckAdmin(groupOpenid, opts);
+    return this.#request('POST', `/v2/groups/${enc(groupOpenid)}/restrict_chat_setting`, {
+      global_rule: rule,
+    });
   }
 
   /**

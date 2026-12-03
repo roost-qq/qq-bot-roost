@@ -1,3 +1,37 @@
+## v1.2.6-beta.1：群管协议出口补齐
+
+> 本节为 v1.2.5 之后的预发布版本。与 v1.2.5 的差异集中在宿主协议：新增七条群管方法，并把群禁言状态的读取与全员禁言的写入分开处理。此前的协议层只提供 `group.info` / `group.mute` / `group.kick` / `group.join` 四条，群成员列表、群黑名单、入群自动审批策略与禁言状态虽已在 `api.ts` 中封装，但没有出口可供宿主调用。
+
+### 一、新增协议方法
+
+- `group.mute_status`（read）：返回全员禁言规则与当前在禁成员。`global_rule.mode` 归一为 `none` / `always` / `schedule` 三态，`scheduleRules` 与 `recurringRules` 原样带出；在禁名单含昵称与到期时间，因此无需另行保存禁言状态。响应体新增 `supported` 字段，用于区分「确实未开启全员禁言」与「接口未返回该字段」，避免面板将后者显示为前者。
+- `group.ban_all`（manage）：全员禁言开关。写入接口属于官方文档未声明的范围，故按探针处理：读取基线、写入、回读复核。回读结果与目标一致时返回 `verified: true`；请求被接受但状态未变时返回 `reason: 'unsupported'` 并附基线；请求本身报错时返回 `reason: 'write_failed'` 并附原始原因。三种结果不合并，以免把未生效报告为成功。
+- `group.members`（read）/ `group.member`（read）：群成员列表与单个成员信息，属内邀接口。列表请求参数为 `startIndex`，每页上限 30，下一页起点取响应的 `nextIndex`。
+- `group.blacklist`（message）：群黑名单查询与增删，参数名与 `api.ts` 一致（`memberOpenids`）。
+- `group.strategy`（read）/ `group.strategy_admin`（manage）：入群自动审批策略的只读查询与写操作。官方接口不提供按群查询的参数，只读方法在本地按 `groupOpenids` 与 `groupIds` 过滤；写方法以 `action` 分发 create / update / delete / execute / whitelist，`execute` 为异步（官方约十分钟），白名单填 QQ 号而非 openid。
+
+### 二、接口封装与登记
+
+- `api.ts` 新增 `setGroupMuteRule(groupOpenid, { mode })`，与 `getMuteStatus` 共用 `restrict_chat_setting` 路径。
+- `endpoints.ts` 将该接口登记为 `internal: true`：它不属于官方文档声明的写面，只允许协议层 `group.ban_all`（manage 档，写后回读复核）调用，不加入 `/api/qq/call` 的白名单，也不出现在对外能力清单中。
+- 接口清单的去重口径由 `method + path` 调整为 `method + path + api`。同一路径登记两条 POST 是本次有意为之：`members[]` 与 `global_rule` 是两种请求体形态，对应两个 api 方法；原口径会把这种情况判为重复登记。
+
+### 三、权限归属
+
+- `group.ban_all` 与 `group.strategy_admin` 归 `manage`。判据是影响面与持续时间：前者一次作用于全群发言，后者作用于此后每一条入群申请，且都不像禁言、踢人那样即时可见。其余群管写操作仍归 `message`，未随之收紧。
+- 宿主侧 `manage` 为两道条件同时成立：`host.scopes` 含 `manage` 且 `host.allowManage` 为真。未满足时这两条方法会被拒绝，调用方应据此在界面上置灰并提示，而非静默失败。
+
+### 四、文档
+
+- `docs/宿主协议v1.md` 方法总表补入群管三行（read / message / manage 分档）。
+- `docs/官方接口限制.md` 补充 `global_rule` 的读取结构、写入的灰区性质与三种结果口径，并说明定时与周期规则本版只读不写；封装表补入 `setGroupMuteRule`，`createJoinStrategy` 补上 `groupIds` 参数。群管接口口径修正为「相关接口 21 条，其中纯群管动作 17 条」。
+
+### 五、测试
+
+- `test/group-manage.mjs` 由 18 项增至 35 项，覆盖禁言状态归一化、`supported` 分支、全员禁言三态结果、成员列表分页参数、黑名单去重、策略过滤与写操作参数转换、以及新增方法的 scope 断言。
+- `test/host-protocol.mjs` 新增一条：七条方法均在方法表上，`setGroupMuteRule` 为 `internal` 且不在可调用白名单内。
+- 版本号由 1.2.5 升为 1.2.6-beta.1，按预发布分支发布，不建 tag、不建 Release、不发 npm。
+
 ## v1.2.5：面板体验改造、移动端打磨与入站解析修复
 
 > 本节汇总与 v1.2.4 的全部差异，覆盖 v1.2.5-beta.1 至 v1.2.5-beta.3 三个预发布版本。除入站表情与 Ark 卡片的解析结果外，其余改动均只影响控制台面板与插件配置流程，不改协议、不改任何对外报文。

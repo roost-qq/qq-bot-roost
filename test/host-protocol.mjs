@@ -163,6 +163,28 @@ test('素材端点：查询开放、三步仍 internal、字节入口和配额�
   assert.equal(inspectImageFormat(jpeg, 'photo.png').ok, false);
 });
 
+/**
+ * 群管出口：登记了哪些官方接口、哪些不开放给 `qq.call`。
+ *
+ * 全员禁言（`global_rule`）的写入是**灰区**——官方文档没声明可写，只按透传处理，
+ * 所以它登记成 `internal`，只许协议层的 `group.ban_all` 走，不给 `/api/qq/call`
+ * 再开一条路。这条断言防的是「以后有人顺手把它从 internal 摘掉」。
+ */
+test('群管出口：新方法都在表上，灰区写接口不开放给 qq.call', () => {
+  const { methods } = makeMethods();
+  const names = methods.names();
+  for (const n of ['group.mute_status', 'group.ban_all', 'group.members', 'group.member', 'group.blacklist', 'group.strategy', 'group.strategy_admin']) {
+    assert.ok(names.includes(n), `方法表里缺 ${n}`);
+  }
+  const mute = OFFICIAL_ENDPOINTS.filter((e) => e.path.endsWith('/restrict_chat_setting'));
+  assert.equal(mute.length, 3, '禁言路径应有 3 条：GET 状态、POST 成员、POST 全员规则');
+  const rule = mute.find((e) => e.api === 'setGroupMuteRule');
+  assert.ok(rule, '缺 setGroupMuteRule 登记');
+  assert.equal(rule.internal, true, '灰区写接口必须标 internal');
+  assert.ok(!CALLABLE_METHODS.has('setGroupMuteRule'), 'internal 的接口不该进面板白名单');
+  assert.equal(typeof QQApi.prototype.setGroupMuteRule, 'function');
+});
+
 function makeMediaRuntime() {
   const { runtime, methods } = makeMethods();
   runtime.api.uploadMarkdownImageBytes = async (buf, opts) => {
