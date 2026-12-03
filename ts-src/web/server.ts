@@ -2080,6 +2080,25 @@ async function startWebServerInstance({
           const groupId = String(b?.groupId ?? 'mock-group');
           const userId = String(b?.userId ?? 'mock-user');
           const userName = String(b?.userName ?? '测试用户');
+          /**
+           * 挂出站观察者：插件的回复不走 sandboxLog 的入站分支，
+           * 而是 `subprocess → outbound`。这里懒挂一次（幂等），
+           * 之后每条发出去的消息都会进流水，面板才看得到「回了什么」。
+           */
+          if (rt.outbound && !rt.outbound.onSent) {
+            rt.outbound.onSent = (rec) => {
+              sandboxLog.push({
+                id: rec.id || `mock-out-${Date.now()}`,
+                at: Date.now(),
+                direction: 'out',
+                groupId: rec.target,
+                userId: '',
+                userName: '机器人',
+                content: rec.content,
+              });
+              if (sandboxLog.length > MAX_SANDBOX_MESSAGES) sandboxLog.shift();
+            };
+          }
           sandboxLog.push({
             id: msgId,
             at: Date.now(),
@@ -4199,6 +4218,22 @@ async function startWebServerInstance({
                 ? `/api/ledger/media?bot=${encodeURIComponent(String(r.botId || rt?.id || ''))}&file=${encodeURIComponent(String(m.file))}`
                 : '',
             }));
+            /**
+             * 卡片：账本里存的是官方原始 `ark_data`（`{ark_type, ark_name, fields, prompt}`），
+             * 这里转成和 `message-bus` 的 `safeArk()` 同一形状，前端一套渲染就够。
+             * 以前不返回这个字段，历史消息里的卡片在面板上只剩一行
+             * `[卡片消息] 图文H5 摘要: …` 的纯文字。
+             */
+            const arkData = p?.ark_data && typeof p.ark_data === 'object' ? p.ark_data : null;
+            const ark = arkData ? {
+              type: String(arkData.ark_type ?? ''),
+              name: String(arkData.ark_name ?? ''),
+              prompt: String(arkData.prompt ?? ''),
+              title: String(arkData.fields?.title ?? ''),
+              desc: String(arkData.fields?.desc ?? ''),
+              url: String(arkData.fields?.jump_url ?? ''),
+              fields: arkData.fields && typeof arkData.fields === 'object' ? arkData.fields : {},
+            } : null;
             return {
               seq: Number(r?.seq) || 0,
               msgId: String(r?.msgId ?? ''),
@@ -4221,6 +4256,7 @@ async function startWebServerInstance({
               media,
               attachments: cleanAttachments(p.attachments),
               elements: cleanElements(p.elements),
+              ark,
               source: String(r?.source ?? ''),
               replyTo: String(r?.replyTo ?? ''),
               /**
@@ -5687,7 +5723,14 @@ async function startWebServerInstance({
           let receivedAt: number | undefined;
           if (msgId && typeof rt?.ledger?.byMsgId === 'function') {
             try {
-              receivedAt = Number(rt.ledger.byMsgId(String(msgId))?.at) || undefined;
+              const hit: any = rt.ledger.byMsgId(String(msgId));
+              /**
+               * **只认用户发来的那条**。出站行（`userId` 为空）的 `at` 是「我们
+               * 自己发出去的时间」，拿它当被动窗口锚点会让窗口判定完全错位；
+               * 更根本的是官方本来就不接受用机器人自己的 msg_id 做被动回复。
+               * 查不到或查到出站行，就当没有 receivedAt，让 outbound 走主动。
+               */
+              if (hit && String(hit.userId ?? '').trim()) receivedAt = Number(hit.at) || undefined;
             } catch { /* 查不到就不带，走原来的主动路径 */ }
           }
           /**

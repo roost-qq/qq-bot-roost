@@ -140,8 +140,15 @@ function confirmDialog({ title = '确认', message = '', okText = '确定', dang
   $('#modalTitle').textContent = title;
   $('#modalBody').innerHTML = message;
   btnOk.textContent = okText;
-  // danger 是兜底：万一 btn-danger 的规则被拿掉，至少还退成红描边，不会变成普通按钮
-  btnOk.classList.toggle('danger', danger);
+  /**
+   * 危险按钮有两套，是**分工**不是重复（详见 style.css `.btn.danger` 上方注释）：
+   * 行内小按钮用 `.danger`（红描边），一屏一个的主操作用 `.btn-danger`（实心红）。
+   * 确认键属于后者。
+   *
+   * `remove('danger')` 不能省：`#modalOk` 在 HTML 里的初始 class 就带 `danger`，
+   * 不清掉的话非危险场景会残留一圈红描边。
+   */
+  btnOk.classList.remove('danger');
   btnOk.classList.toggle('btn-danger', danger);
   btnOk.classList.toggle('primary', !danger);
   btnOk.hidden = false;
@@ -180,6 +187,59 @@ function confirmDialog({ title = '确认', message = '', okText = '确定', dang
     btnCancel.addEventListener('click', onCancel);
     mask.addEventListener('click', onMask);
     document.addEventListener('keydown', onKey);
+  });
+}
+
+/* ---------------- 多选弹窗 ---------------- */
+
+/**
+ * 多选弹窗，返回被点按钮的 value；Esc / 点遮罩 / 没选就关 返回 'cancel'。
+ *
+ * 和 confirmDialog 的区别：
+ *   · 那个是单例（共用 #modalMask），只能二选一；
+ *   · 这里每次 new 一个原生 <dialog>，可以放任意个按钮，两个弹窗叠着也不打架。
+ *
+ * message 一律走 textContent，不认 HTML——它会带用户填的插件配置值，
+ * 绝不能当 HTML 解析（这是 confirmDialog 那个 innerHTML 的历史包袱）。
+ */
+function askDialog({ title = '确认', message = '', actions = [] } = {}) {
+  const dlg = document.createElement('dialog');
+  dlg.className = 'ask-dialog';
+  dlg.setAttribute('aria-label', title);
+
+  const h = document.createElement('h3');
+  h.textContent = title;
+  const p = document.createElement('p');
+  p.className = 'ask-msg';
+  p.textContent = message;
+
+  const bar = document.createElement('div');
+  bar.className = 'ask-actions';
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn' + (a.kind === 'primary' ? ' primary' : a.kind === 'danger' ? ' btn-danger' : '');
+    b.textContent = a.label;
+    b.addEventListener('click', () => dlg.close(a.value));
+    bar.append(b);
+  }
+
+  dlg.append(h, p, bar);
+  document.body.append(dlg);
+
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => {
+      const v = dlg.returnValue || 'cancel';
+      dlg.remove();
+      resolve(v);
+    });
+    // 点遮罩（dialog 本体之外的区域）视为取消
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close('cancel');
+    });
+    dlg.showModal();
+    // 焦点给最后一个按钮（通常是「留在此页」），回车不会误执行破坏性操作
+    bar.lastElementChild?.focus();
   });
 }
 
@@ -230,7 +290,17 @@ function renderBotMenu(keyword = '') {
     })
     .join('');
 
-  $('#botEmpty').hidden = items.length > 0;
+  /**
+   * 空态文案分两种：搜出来的空和真的没有。以前一律「没有匹配的机器人」，
+   * 第一次打开面板、一只鸟都没有时也这么说，等于让人去搜一个不存在的东西。
+   */
+  const emptyEl = $('#botEmpty');
+  if (emptyEl) {
+    emptyEl.hidden = items.length > 0;
+    emptyEl.textContent = kw
+      ? `没有匹配「${kw}」的机器人`
+      : '还没有机器人。点下面「新建机器人」，填 AppID 就能开始。';
+  }
   // 项目多时才显示搜索框，少的时候别占地方
   $('#botSearch').hidden = BOTS.length <= 3;
 
@@ -287,8 +357,26 @@ async function loadBots() {
     }
     updateBotTrigger();
     renderBotMenu($('#botSearch')?.value ?? '');
+    renderSetupHint(); // 配好凭证后把「未配置」提示条撤掉
   } catch (e) {
+    // 不能只改顶栏那三个字：下拉里一片「-」用户根本不知道发生了什么
     $('#botNameLabel').textContent = '加载失败';
+    const list = $('#botList');
+    if (list) {
+      list.textContent = '';
+      const box = document.createElement('div');
+      box.className = 'empty';
+      const msg = document.createElement('div');
+      msg.textContent = '读不到机器人列表：' + errText(e);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn small';
+      btn.style.marginTop = '8px';
+      btn.textContent = '重试';
+      btn.addEventListener('click', () => loadBots());
+      box.append(msg, btn);
+      list.append(box);
+    }
   }
 }
 
@@ -325,6 +413,14 @@ async function selectBot(id) {
   updateBotTrigger();
   // SSE 在连接建立时就绑死了机器人，切换后必须重建，否则状态还是旧的
   connectStream();
+  /**
+   * 日志缓冲跟着机器人走：不在这里清，切过去看到的是上一只鸟的记录，
+   * 而且是混在一起的——排障时最容易把人带偏。initLogs 会重新拉当前这只的。
+   */
+  logBuf = [];
+  if (logView) logView.innerHTML = '';
+  /** 群名同理：不同机器人所在的群不一样，串了会显示成别人的群名 */
+  GROUP_NAMES.clear();
   // 所有页签的数据都跟机器人走，重拉一遍
   await pollStatus();
   // 插件注册的页面也跟着机器人走：不同机器人启用的插件不一样
@@ -1721,9 +1817,11 @@ function activateTab(name) {
  *
  * 委托在祖先元素上，后来加进来的子元素一样能响应。
  */
-$('nav')?.addEventListener('click', (e) => {
+$('nav')?.addEventListener('click', async (e) => {
   const btn = e.target.closest('.tab[data-tab], .tab-item[data-tab]');
   if (!btn || !btn.isConnected) return;
+  if (btn.dataset.tab === location.hash.slice(1)) return; // 点当前页不问
+  if (!(await guardCfgDirty())) return;
   activateTab(btn.dataset.tab);
   // 记进地址栏，刷新后还停在这一页，也方便直接分享 /#config
   history.replaceState(null, '', `#${btn.dataset.tab}`);
@@ -1754,9 +1852,15 @@ $('#hostStatusCard')?.addEventListener('click', () => {
 });
 
 // 支持直接打开 /#config 这类地址
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', async () => {
   const name = location.hash.slice(1);
-  if (name) activateTab(name);
+  if (!name) return;
+  if (!(await guardCfgDirty())) {
+    // 用户选择留下：把地址栏改回去，否则刷新会跑到目标页
+    history.replaceState(null, '', `#${activeTabName()}`);
+    return;
+  }
+  activateTab(name);
 });
 
 /* ---------------- 概览 ---------------- */
@@ -1844,20 +1948,27 @@ function renderStatus(s) {
   pill.classList.toggle('offline', !online && !starting);
   pill.classList.toggle('busy', starting);
   pill.disabled = starting || CONN_BUSY;
+  // 失败原因存在 dataset 上，点击时用来弹详情；成功后清掉，免得残留旧错误
+  const connErr = state === 'error' ? String(s.error || '').trim() : '';
+  if (connErr) pill.dataset.error = connErr;
+  else delete pill.dataset.error;
 
-  $('#connText').textContent = starting
-    ? '连接中'
-    : online
-      ? '在线'
-      : state === 'error'
-        ? '连接失败'
-        : '离线';
+  const connLabel = starting ? '连接中' : online ? '在线' : state === 'error' ? '连接失败' : '离线';
+  $('#connText').textContent = connLabel;
+  // 手机顶栏只留圆点，色弱用户分不出三个状态；形状在 CSS 里区分，读屏靠这句
+  pill.setAttribute('aria-label', `连接状态：${connLabel}${connErr ? `（${connErr}）` : ''}`);
   $('#connAction').textContent = CONN_BUSY ? (online ? '下线中…' : '上线中…') : online ? '下线' : '上线';
-  pill.title = online ? '点击下线（只断开连接，插件与存档保留）' : '点击上线';
+  pill.title = online
+    ? '点击下线（只断开连接，插件与存档保留）'
+    : connErr
+      ? `连接失败：${connErr}（点击看详情）`
+      : '点击上线';
   $('#connDot').style.background = '';
   $('#botName').textContent = online ? s.botName || '已连接' : '未连接';
 
   $('#c-conn').textContent = online ? '在线' : state === 'error' ? '连接失败' : '离线';
+  // 概览卡是排查的第一站，原因就挂在这儿，不用翻日志
+  $('#c-conn').title = connErr || '';
   /** 外接协议状态跟着同一份 5 秒 status 走，概览卡和外接页实时行一起刷 */
   renderHostOverview(s.host);
   renderHostLive(s.host);
@@ -1913,7 +2024,7 @@ function renderStatus(s) {
   }
   $('#i-node').textContent = `${s.node} (${s.platform})`;
   // 框架版本：status 里直接带，不用等用户点「检查更新」
-  if (s.version) $('#updCurrent').textContent = s.version;
+  if (s.version) { SELF_VERSION = String(s.version); $('#updCurrent').textContent = s.version; }
 
   /**
    * 闸状态跟着每 2 秒的 status 一起刷。
@@ -1970,7 +2081,26 @@ $('#connPill').addEventListener('click', async () => {
   const botId = CURRENT_BOT || BOTS[0]?.id;
   if (!botId) return;
 
-  const online = $('#connPill').classList.contains('online');
+  const pill = $('#connPill');
+  const online = pill.classList.contains('online');
+  /**
+   * 连接失败时先给原因，别直接又去重试——用户点这一下想知道的是「为什么」。
+   * 手机上顶栏只露一个圆点，这里是唯一能看到原因的地方。
+   */
+  if (!online && pill.dataset.error) {
+    const choice = await askDialog({
+      title: '连接失败',
+      message: pill.dataset.error,
+      actions: [
+        { label: '关闭', value: 'cancel' },
+        { label: '查看日志', value: 'logs' },
+        { label: '重新上线', value: 'retry', kind: 'primary' },
+      ],
+    });
+    if (choice === 'logs') { activateTab('logs'); return; }
+    if (choice !== 'retry') return;
+  }
+
   const action = online ? 'offline' : 'online';
 
   CONN_BUSY = true;
@@ -2069,6 +2199,10 @@ async function checkFrameworkUpdate() {
     $('#updCurrent').textContent = d.current || '-';
     if (!d.ok) {
       msg.textContent = '检查失败：' + (d.error || '未知错误');
+      // 上一次检查如果留下了「立即更新」按钮，这次失败必须收掉——
+      // 否则用户会对着一个指向未知版本的按钮点下去
+      $('#btnApplyUpdate').hidden = true;
+      pendingUpdate = null;
       return;
     }
     if (!d.hasUpdate) {
@@ -2982,6 +3116,107 @@ async function bringBotOnline() {
   }
 }
 
+/* ---------------- 首次布局导览（2026-12-02 补） ---------------- */
+
+/**
+ * 三步走完：机器人 → 插件 → 配置。
+ *
+ * 为什么要有它：现在的首次引导只教「去哪拿 AppID/Secret」，配完之后新用户
+ * 找不到「插件」「全局设置」在哪，只能翻文档——这是持续的新手流失点。
+ *
+ * 锚点只用**稳定属性**（id 与 data-tab）：class 会随改版变动，
+ * 按层级 .a > .b 找更容易在下次重构时静默失效。
+ */
+const TOUR_STEPS = [
+  {
+    sel: '#botTrigger',
+    title: '这里是机器人',
+    text: '一台机器人一份配置。以后要再养一只，也从这里新建。',
+  },
+  {
+    sel: '.tab-item[data-tab="plugins"]',
+    title: '功能都在「插件管理」里',
+    text: '装插件、看它占用了哪些指令和工具、改它的设置，都在这页。',
+  },
+  {
+    sel: '.tab-item[data-tab="config"]',
+    title: '全局设置在这',
+    text: '端口、代理、账号权限这些「跟机器人本身有关」的，在「配置」页。',
+  },
+];
+
+const TOUR_FLAG = 'roost_tour_done';
+
+/** 定位到元素后画一个高亮框 + 说明卡 */
+function drawTourStep(step, index, total, onNext, onDone) {
+  const target = document.querySelector(step.sel);
+  /** 锚点不在（面板改版 / 这页没渲染）就跳过这一步，别把导览卡死 */
+  if (!target) { onNext(); return; }
+
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  const rect = target.getBoundingClientRect();
+  const pad = 6;
+
+  const box = document.createElement('div');
+  box.className = 'tour-hole';
+  Object.assign(box.style, {
+    top: rect.top - pad + 'px',
+    left: rect.left - pad + 'px',
+    width: rect.width + pad * 2 + 'px',
+    height: rect.height + pad * 2 + 'px',
+  });
+
+  const card = document.createElement('div');
+  card.className = 'tour-card';
+  /** 目标在下半屏就放上面，免得卡片被裁掉 */
+  const below = rect.bottom + 16;
+  const placeAbove = below + 150 > window.innerHeight;
+  Object.assign(card.style, {
+    top: (placeAbove ? Math.max(12, rect.top - 150) : below) + 'px',
+    left: Math.max(12, Math.min(rect.left, window.innerWidth - 320)) + 'px',
+  });
+  card.innerHTML = '<div class="tour-step">' + (index + 1) + ' / ' + total + '</div>'
+    + '<div class="tour-title"></div>'
+    + '<div class="tour-text"></div>'
+    + '<div class="tour-actions">'
+    + '  <button type="button" class="btn small" data-tour="skip">不再提示</button>'
+    + '  <button type="button" class="btn small primary" data-tour="next">'
+    + (index + 1 === total ? '知道了' : '下一步') + '</button>'
+    + '</div>';
+  /** 文案走 textContent：内容是常量，但别养成拼 HTML 的习惯 */
+  card.querySelector('.tour-title').textContent = step.title;
+  card.querySelector('.tour-text').textContent = step.text;
+
+  const teardown = () => { box.remove(); card.remove(); };
+  card.querySelector('[data-tour="skip"]').addEventListener('click', () => { teardown(); onDone(true); });
+  card.querySelector('[data-tour="next"]').addEventListener('click', () => {
+    teardown();
+    if (index + 1 === total) onDone(false);
+    else onNext();
+  });
+
+  document.body.appendChild(box);
+  document.body.appendChild(card);
+}
+
+/** 走一遍导览。已看过 / 点过「不再提示」就不再出现 */
+function maybeStartTour() {
+  try {
+    if (localStorage.getItem(TOUR_FLAG) === '1') return;
+    let i = 0;
+    const done = () => localStorage.setItem(TOUR_FLAG, '1');
+    const step = () => {
+      if (i >= TOUR_STEPS.length) return done();
+      drawTourStep(TOUR_STEPS[i], i, TOUR_STEPS.length, () => { i += 1; step(); }, done);
+    };
+    /** 等一帧，让凭证弹层先关掉，否则定位算在弹层后面 */
+    setTimeout(step, 120);
+  } catch (e) {
+    /** 导览只是锦上添花，任何异常都不该影响面板启动 */
+    console.warn('[tour] 起不来：', e && e.message ? e.message : e);
+  }
+}
+
 /**
  * 首次引导：只提交 AppID / AppSecret（后端是增量保存，其它字段不动），
  * 然后上线。二维码扫完后也走这里，和手填共用同一条落盘路径。
@@ -3001,10 +3236,28 @@ async function saveSetupCredentials(appId, appSecret, tipEl) {
       await loadBots();
     }
     const ok = await bringBotOnline();
-    if (!ok && tipEl) tipEl.textContent = '凭证已保存，但上线失败；稍后可在「配置」页重试';
+    if (!ok && tipEl) {
+      // 具体到「配置 → 连接凭证」，并给一个能直接跳过去的按钮——
+      // 只说「稍后可在配置页重试」，用户还得自己找是哪个区块。
+      tipEl.hidden = false;
+      tipEl.textContent = '凭证已保存，但上线失败。去「配置 → 连接凭证」看原因';
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'btn small';
+      go.style.marginLeft = '8px';
+      go.textContent = '去配置';
+      go.addEventListener('click', () => {
+        hideSetup();
+        activateTab('config');
+        document.querySelector('#cfgForm .box[data-cfg="creds"]')?.scrollIntoView({ block: 'center' });
+      });
+      tipEl.append(go);
+    }
+    /** 配好凭证是新用户唯一的空窗期：这时候教布局，比让他自己翻文档强 */
+    if (ok) maybeStartTour();
     return ok;
   } catch (e) {
-    if (tipEl) tipEl.textContent = '保存失败：' + errText(e);
+    if (tipEl) { tipEl.hidden = false; tipEl.textContent = '保存失败：' + errText(e); }
     return false;
   }
 }
@@ -3066,6 +3319,32 @@ function hideSetup() {
 function skipSetup() {
   // 只是关掉弹层，不记跳过标记：没填 AppID 下次打开还会弹
   hideSetup();
+  // 但也不能让用户以为「跳过 = 完事了」，留一条常驻提示在顶栏下面
+  renderSetupHint();
+}
+
+/**
+ * 顶栏下方的常驻提示：还没配凭证时挂着，配好后自动消失。
+ *
+ * 判据直接用 setupNeeded()，不另存 localStorage——弹层本来就该每次打开都弹
+ * （没配就没法用），这条提示只是「关掉弹层之后还看得见」的兜底。
+ */
+function renderSetupHint() {
+  const old = $('#setupHint');
+  if (!setupNeeded()) { old?.remove(); return; }
+  if (old) return;
+  const bar = document.createElement('div');
+  bar.id = 'setupHint';
+  bar.className = 'setup-hint';
+  const text = document.createElement('span');
+  text.textContent = '还没配置凭证，机器人无法上线';
+  const go = document.createElement('button');
+  go.type = 'button';
+  go.className = 'btn small';
+  go.textContent = '去配置';
+  go.addEventListener('click', () => showSetup());
+  bar.append(text, go);
+  document.querySelector('.topbar')?.insertAdjacentElement('afterend', bar);
 }
 
 function markSetupDone(message) {
@@ -3097,10 +3376,18 @@ function bindSetup() {
       return;
     }
     const btn = $('#setupCredSave');
-    if (btn) btn.disabled = true;
-    if (err) err.hidden = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.dataset.label = btn.textContent;
+      btn.textContent = '保存中…';
+    }
+    // 校验要等网关回话，一两秒里界面什么都不动，用户会以为没点上
+    if (err) { err.hidden = false; err.textContent = '正在校验凭证…'; }
     const ok = await saveSetupCredentials(appId, secret, err);
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      if (btn.dataset.label) btn.textContent = btn.dataset.label;
+    }
     if (ok) markSetupDone('凭证已保存，机器人已上线。可以进入面板了。');
   });
 
@@ -3189,10 +3476,9 @@ async function loadNotify() {
   }
 }
 
-$('#notifyForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const payload = {
+/** 通知表单 → 保存载荷。测试邮件也走这一份，避免两处各写一遍字段 */
+function notifyPayload(f) {
+  return {
     enabled: f.enabled.checked,
     host: f.host.value.trim(),
     port: Number(f.port.value) || 587,
@@ -3202,24 +3488,51 @@ $('#notifyForm').addEventListener('submit', async (e) => {
     fromName: f.fromName.value.trim(),
     ownerEmail: f.ownerEmail.value.trim(),
   };
+}
+
+/** 保存通知配置。返回是否成功——测试邮件要先确认这一步过了再发 */
+async function saveNotifyForm({ silent = false } = {}) {
+  const f = $('#notifyForm');
+  if (!f) return false;
   const btn = f.querySelector('button[type=submit]');
-  btn.disabled = true;
-  $('#notifyMsg').textContent = '保存中…';
+  if (btn) btn.disabled = true;
+  if (!silent) $('#notifyMsg').textContent = '保存中…';
   try {
-    await api('/api/notify', { method: 'PUT', body: JSON.stringify(payload) });
-    $('#notifyMsg').textContent = '已保存，立即生效（不用重启）';
+    await api('/api/notify', { method: 'PUT', body: JSON.stringify(notifyPayload(f)) });
+    if (!silent) {
+      $('#notifyMsg').textContent = '已保存，立即生效（不用重启）';
+      setTimeout(() => ($('#notifyMsg').textContent = ''), 4000);
+    }
     await loadNotify();
-    setTimeout(() => ($('#notifyMsg').textContent = ''), 4000);
+    return true;
   } catch (err) {
     $('#notifyMsg').textContent = '保存失败: ' + err.message;
+    return false;
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
+}
+
+$('#notifyForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saveNotifyForm();
 });
 
 $('#btnNotifyTest').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
   btn.disabled = true;
+  /**
+   * 先存再发。以前直接调 `/api/notify/test`，用的是**已保存**的配置：
+   * 用户刚把服务器和授权码填进表单、点了「发送」，信发不出去还找不到原因——
+   * 填的东西根本没落盘。现在把这一步显式做掉，测试发的就是眼前这份配置。
+   */
+  $('#notifyTestMsg').textContent = '正在保存配置…';
+  const saved = await saveNotifyForm({ silent: true });
+  if (!saved) {
+    $('#notifyTestMsg').textContent = '配置没保存成功，先修上面的错误再测试';
+    btn.disabled = false;
+    return;
+  }
   $('#notifyTestMsg').textContent = '正在发送…';
   try {
     const r = await api('/api/notify/test', { method: 'POST', body: '{}' });
@@ -3602,6 +3915,8 @@ async function loadStats() {
   let d;
   try {
     d = await api(`/api/stats?days=${days}`);
+    /** 群名只拉一次（按机器人缓存），拉不到就用短码兜底，别让排行等它 */
+    if (!GROUP_NAMES.size) await loadGroupNames();
   } catch (e) {
     if (tip) {
       tip.hidden = false;
@@ -3653,13 +3968,54 @@ async function loadStats() {
      * （见 src/events.js 的 message 字段）。别写成 'channel'——那个值不存在。
      */
     const scopeName = (s) => (s === 'group' ? '群' : s === 'guild' ? '频道' : '私聊');
+    /**
+     * 会话名：以前一律 `chatId.slice(0,10)…`，一列 openid 前缀根本认不出是哪个群。
+     * 群名走 `/api/groups` 那份缓存（有就显示名字，没有才退回短码）。
+     */
     chats.innerHTML = renderStatList(
       d.topChats,
-      (x) => `${scopeName(x.scope)} ${x.chatId.slice(0, 10)}…`,
+      (x) => {
+        const nm = x.scope === 'group' ? (GROUP_NAMES.get(String(x.chatId)) || '') : '';
+        return nm ? `${nm}` : `${scopeName(x.scope)} ${shortId(String(x.chatId))}`;
+      },
       (x) => x.messages,
       ' 条',
     );
+    /**
+     * 行可点：直接跳到消息记录页的那个会话。
+     * 群聊/私聊才有对应的会话视图，频道和频道私信跳不过去，不给手型。
+     */
+    chats.querySelectorAll('.stat-row').forEach((row, i) => {
+      const x = d.topChats?.[i];
+      const kind = String(x?.scope ?? '') === 'group' ? 'group' : 'c2c';
+      if (!x?.chatId || (x.scope !== 'group' && x.scope !== 'c2c')) return;
+      row.dataset.chat = String(x.chatId);
+      row.dataset.kind = kind;
+      row.dataset.name = GROUP_NAMES.get(String(x.chatId)) || '';
+      row.title = '点开这个会话';
+      row.style.cursor = 'pointer';
+    });
   }
+}
+
+/**
+ * 群名缓存：openid → 群名。
+ *
+ * 统计页的会话排行、权限页的作用域下拉都要它。按机器人切换清空——
+ * 不同机器人所在的群不一样，串了会显示成别人的群名。
+ */
+const GROUP_NAMES = new Map();
+
+async function loadGroupNames() {
+  try {
+    const list = await api('/api/groups');
+    GROUP_NAMES.clear();
+    for (const g of list || []) {
+      const id = String(g?.groupOpenid || '');
+      const nm = String(g?.groupName || '').trim();
+      if (id && nm) GROUP_NAMES.set(id, nm);
+    }
+  } catch { /* 拉不到就退回短码，不影响排行本身 */ }
 }
 
 /* ---------------- 插件 ---------------- */
@@ -3778,7 +4134,23 @@ const PLUGIN_VIEW_KEY = 'roost_plugin_view';
 const PLUGIN_VIEWS = ['list', 'grid', 'large'];
 
 /** 已安装列表的视图状态；all/dash/updates 是缓存，筛选排序只重渲染不请求 */
-const PLUGINS = { all: [], dash: {}, updates: {}, q: '', status: '', sort: '' };
+/**
+ * 手机端一次渲染多少张插件卡。插件卡片在手机上大约一屏一张，
+ * 三十个插件就是三十屏，先给 10 个，剩下的点「显示更多」按需追加。
+ * 桌面不限量，行为和以前一致。
+ */
+const PLUGIN_PAGE = 10;
+
+/**
+ * 与 CSS 的 720px 断点保持一致；列表分页都按它判断。
+ *
+ * 必须定义在这里（而不是挪到表格卡片化那段）：`renderPluginRows` 与
+ * `openLedgerChat` 都在它上面，虽然调用发生在 `await` 之后、运行时不会踩 TDZ，
+ * 但同一个文件里跨 5000 行引用一个 `const` 太脆——挪一次代码顺序就炸。
+ */
+const isPhoneView = () => window.matchMedia('(max-width: 720px)').matches;
+
+const PLUGINS = { all: [], dash: {}, updates: {}, q: '', status: '', sort: '', shown: PLUGIN_PAGE };
 
 /** 输入防抖：搜索框用，避免每次按键都重画整个列表 */
 function debounce(fn, ms = 180) {
@@ -3931,7 +4303,11 @@ function renderPluginRows() {
   }
 
   const count = $('#pluginCount');
-  if (count) count.textContent = `显示 ${rows.length} / ${PLUGINS.all.length}`;
+  if (count) {
+    count.textContent = isPhoneView() && rows.length > PLUGINS.shown
+      ? `已显示 ${Math.min(PLUGINS.shown, rows.length)} / ${rows.length}（共 ${PLUGINS.all.length}）`
+      : `显示 ${rows.length} / ${PLUGINS.all.length}`;
+  }
 
   if (!PLUGINS.all.length) {
     wrap.innerHTML = '<div class="empty">还没有插件，把文件夹放进 plugins/ 即可</div>';
@@ -3942,7 +4318,14 @@ function renderPluginRows() {
     return;
   }
 
-  wrap.innerHTML = rows.map((p) => {
+  /**
+   * 手机上按 PLUGIN_PAGE 分页：插件卡一屏一张，三十个就是三十屏。
+   * 桌面保持不限量——网格密度够，多一次点击反而是负担。
+   */
+  const phone = isPhoneView();
+  const visible = phone ? rows.slice(0, PLUGINS.shown) : rows;
+
+  wrap.innerHTML = visible.map((p) => {
     // 插件自己上报的指标，卡片上最多露 3 个，详情在「设置 → 运行数据」
     const d = PLUGINS.dash[p.id];
     const chips = renderDashChips(d?.metrics);
@@ -4024,7 +4407,10 @@ function renderPluginRows() {
           <button class="btn small danger" data-act="remove" title="删除插件代码，数据保留">卸载</button>
         </div>
       </div>`;
-  }).join('');
+  }).join('')
+    + (phone && rows.length > visible.length
+      ? `<div class="plugin-more"><button type="button" class="btn" data-plugin-more>显示更多（还有 ${rows.length - visible.length} 个）</button></div>`
+      : '');
 
   bindPluginListActions(wrap);
   // 缓存里已有更新数据时，同步标记到新画的卡片（第二趟尚未回来也可能发生）
@@ -4145,7 +4531,7 @@ const LEDGER_KIND = { group: '群', c2c: '私聊', guild: '频道', dm: '私信'
  * （老的在上）。以前是 `cursor`（追加式加载），点「下一页」只是把列表再加长
  * 50 条，看不出在第几页、也回不去——所以改成整页翻。
  */
-let ledgerView = { chatId: '', page: 1, pages: 1, total: 0, limit: 50 };
+let ledgerView = { chatId: '', name: '', page: 1, pages: 1, total: 0, limit: 50 };
 
 function fmtBytes(n) {
   const v = Number(n) || 0;
@@ -4293,7 +4679,11 @@ function syncLedgerImages(st) {
 }
 
 async function openLedgerChat(chatId, name = '') {
-  ledgerView = { chatId, page: 1, pages: 1, total: 0, limit: 50 };
+  /**
+   * 群名存下来：结果行点「跳到聊天」时要靠它当会话标题，不然只能显示一串 openid。
+   * 手机上一页 50 条等于往下滚十几屏，服务端本来就支持分页，直接把页大小压到 20。
+   */
+  ledgerView = { chatId, name: String(name ?? '').trim(), page: 1, pages: 1, total: 0, limit: isPhoneView() ? 20 : 50 };
   const box = $('#ledgerRowsBox');
   if (box) box.hidden = false;
   const t = $('#ledgerRowsTitle');
@@ -4402,7 +4792,12 @@ async function loadLedgerRows() {
           .filter((m) => m && m.url)
           .map((m) => `<a class="lg-thumb-a" href="${escapeHtml(m.url)}" target="_blank" rel="noopener"><img class="lg-thumb" src="${escapeHtml(m.url)}" alt="图片" loading="lazy" referrerpolicy="no-referrer"></a>`)
           .join('');
-        return `<tr data-openid="${escapeHtml(String(x.openid ?? x.userId ?? ''))}" data-uin="${escapeHtml(String(x.uin ?? ''))}">
+        /**
+         * 行上的 `data-chat` / `data-kind` / `data-seq` 是「点这行跳到聊天页那条消息」
+         * 用的（见 openChatAt）。以前这行只是一段文本：看到一句可疑的话，
+         * 想看前后文只能自己切到聊天页、翻会话、再凭时间往上翻。
+         */
+        return `<tr data-chat="${escapeHtml(String(x.chatId ?? ''))}" data-kind="${escapeHtml(String(x.kind ?? ''))}" data-seq="${escapeHtml(String(x.seq ?? ''))}" data-name="${escapeHtml(ledgerView.name)}" title="点开这条会话" data-openid="${escapeHtml(String(x.openid ?? x.userId ?? ''))}" data-uin="${escapeHtml(String(x.uin ?? ''))}">
           <td class="lg-when">${escapeHtml(fmtWhen(x.at))}</td>
           <td class="lg-who" title="${escapeHtml(name)}">${av
           ? `<img class="who-av lg-av" src="${escapeHtml(av)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
@@ -4635,7 +5030,7 @@ async function loadEvents() {
   sum.innerHTML = `
     <div class="ev-stat"><b>${d.total}</b><span>已登记事件</span></div>
     <div class="ev-stat"><b>${d.enabled.length}</b><span>已订阅 intent</span></div>
-    <div class="ev-stat"><b>${d.received}</b><span>收到过的事件</span></div>
+    <div class="ev-stat" title="内存计数，重启进程后归零"><b>${d.received}</b><span>本次启动收到过</span></div>
     <div class="ev-stat"><b>${d.intents}</b><span>intents 掩码</span></div>
   `;
 
@@ -5044,6 +5439,18 @@ async function loadMarket({ reveal = true, force = false } = {}) {
 /** 市场数据与筛选状态 */
 const MARKET = { all: [], upd: {}, q: '', tag: '', sort: '', loaded: false, loading: null };
 
+/**
+ * 插件声明的框架版本要求，可能是 `1.2.0` / `>=1.2.0` / `^1.2` 三种写法。
+ * 只取第一段数字来比：面板不解析语义化范围，能挡住「装的框架太老」就够。
+ */
+function minFrameworkOf(spec) {
+  const m = String(spec || '').match(/(\d+(?:\.\d+)*)/);
+  return m ? m[1] : '';
+}
+
+/** 本框架版本：status 里带的，进市场页时用来判断插件声明的框架要求是否满足 */
+let SELF_VERSION = '';
+
 /** 搜索框和标签筛选都在前端做——索引就几十条，没必要每次都请求 */
 function matchMarket(p) {
   const tag = MARKET.tag;
@@ -5053,7 +5460,11 @@ function matchMarket(p) {
   }
   const q = MARKET.q.trim().toLowerCase();
   if (!q) return true;
-  return [p.id, p.name, p.description, p.author, ...(p.tags || [])]
+  /**
+   * 命令名也进搜索：用户往往记得「有个 /签到 的插件」，不记得插件叫什么。
+   * 索引里 22/30 带 commands，不搜它等于把最有用的线索扔了。
+   */
+  return [p.id, p.name, p.description, p.author, ...(p.tags || []), ...(p.commands || [])]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
@@ -5174,7 +5585,42 @@ function renderMarketRows() {
             ${verifyTag(p)}
             ${p.author ? `<span class="hint plugin-author" title="${escapeHtml('作者 ' + p.author)}">by ${escapeHtml(p.author)}</span>` : ''}
             ${u ? `<span class="hint">本地 v${escapeHtml(u.current)}</span>` : ''}
+            ${(() => {
+              /**
+               * 命令名：用户找插件常常只记得命令（「有个 /签到 的」），
+               * 记得插件名的反而是少数。索引里 22/30 带这个字段。
+               */
+              const cmds = (p.commands || []).filter(Boolean);
+              if (!cmds.length) return '';
+              const shownCmds = cmds.slice(0, 3).join(' ');
+              const more = cmds.length > 3 ? ` 等 ${cmds.length} 个` : '';
+              return `<span class="hint plugin-cmds" title="${escapeHtml(cmds.join('、'))}">${escapeHtml(shownCmds)}${escapeHtml(more)}</span>`;
+            })()}
+            ${(() => {
+              /**
+               * 框架版本要求：装错版本会在加载时报一堆看不懂的错，
+               * 不如在卡片上直接标出来。本框架版本太老就标红。
+               */
+              const need = minFrameworkOf(p.frameworkVersion);
+              if (!need) return '';
+              const low = Boolean(SELF_VERSION) && compareVersion(SELF_VERSION, need) < 0;
+              return low
+                ? `<span class="hint plugin-fw is-warn" title="${escapeHtml(`这个插件要求框架 ${need} 以上，当前 ${SELF_VERSION}。装上去可能直接报错。`)}">需框架 ${escapeHtml(need)}+</span>`
+                : `<span class="hint plugin-fw" title="插件声明的框架版本要求">需框架 ${escapeHtml(need)}+</span>`;
+            })()}
           </div>
+          ${(() => {
+            /**
+             * 更新说明：索引里目前 30 个插件一个都没填，所以只能显示占位。
+             * 有值时取前三行——卡片上放全文没人看，想看全的点进详情。
+             */
+            const raw = Array.isArray(p.changelog) ? p.changelog.join('\n') : String(p.changelog || '');
+            const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+            if (!lines.length) return '<div class="plugin-changelog is-empty">更新说明：作者未提供</div>';
+            const head = lines.slice(0, 3).map((l) => `<div>${escapeHtml(l)}</div>`).join('');
+            const rest = lines.length > 3 ? `<div class="hint">还有 ${lines.length - 3} 条</div>` : '';
+            return `<div class="plugin-changelog" title="${escapeHtml(raw)}">${head}${rest}</div>`;
+          })()}
           ${
             p.credits
               ? `<div class="plugin-credits" title="${escapeHtml(p.credits)}">${escapeHtml(p.credits)}</div>`
@@ -5236,20 +5682,37 @@ async function updateAllFromMarket() {
   });
   if (!ok) return;
 
+  /**
+   * 批量更新走一个接口：服务端只同步一次市场仓库，比前端循环 N 次快得多。
+   * 代价是拿不到逐条进度，所以按钮进 loading 态——否则几秒里界面一动不动，
+   * 用户会再点一次。结果也不再 `alert`（阻塞、还要多点一下），改成 toast：
+   * 成功一条汇总，失败逐条说清是哪个插件、为什么。
+   */
+  const btn = $('#lnkUpdateAll');
+  /** `<a>` 没有 disabled，用 aria-disabled + 样式表达「正在跑」，并挡住重复点 */
+  if (btn) {
+    if (btn.getAttribute('aria-disabled') === 'true') return;
+    btn.setAttribute('aria-disabled', 'true');
+    btn.classList.add('is-busy');
+    btn.textContent = `更新中…（共 ${count} 个）`;
+  }
+  toast(`开始更新 ${count} 个插件…`, 'ok');
   try {
     const r = await api('/api/market/update-all', { method: 'POST', body: '{}' });
-    const lines = [`更新完成：成功 ${r.updated?.length ?? 0} 个`];
-    if (r.skipped?.length) lines.push(`跳过 ${r.skipped.length} 个（已是最新或未安装）`);
-    if (r.failed?.length) {
-      lines.push(`失败 ${r.failed.length} 个：`);
-      for (const f of r.failed) lines.push(`  · ${f.id}：${f.error}`);
-    }
-    alert(lines.join('\n'));
+    const done = r.updated?.length ?? 0;
+    toast(`更新完成：成功 ${done} 个${r.skipped?.length ? `，跳过 ${r.skipped.length} 个` : ''}`, done ? 'ok' : 'warn');
+    for (const f of r.failed ?? []) toast(`${f.id} 更新失败：${f.error}`, 'error');
     await loadPlugins();
     // 市场页开着才刷，关着就别白等一次索引
     if (activeSubtab === 'market') await loadMarket({ force: true });
   } catch (e) {
-    alert('更新失败: ' + e.message);
+    toast('批量更新失败: ' + errText(e), 'error');
+  } finally {
+    if (btn) {
+      btn.removeAttribute('aria-disabled');
+      btn.classList.remove('is-busy');
+      btn.textContent = '全部更新';
+    }
   }
 }
 
@@ -5306,7 +5769,8 @@ async function installFromMarket(id, btn) {
   const ok = await confirmDialog({
     title: `安装插件「${id}」`,
     message:
-      '插件代码会从 GitHub 拉下来，并**在当前进程里运行**。\n\n' +
+      // 这里走 innerHTML：加粗要用 <b>，写 `**…**` 只会显示成两个星号
+      '插件代码会从 GitHub 拉下来，并<b>在当前进程里运行</b>。\n\n' +
       '只装你信得过的来源——它能读到机器人的全部数据。',
     okText: '确认安装',
   });
@@ -5364,14 +5828,24 @@ $('#marketSort')?.addEventListener('change', (e) => {
 });
 
 // 已安装列表筛选：都是从缓存重渲染，不碰后端
-const onPluginSearch = debounce((v) => { PLUGINS.q = v; renderPluginRows(); });
+/** 筛选条件一变，手机端的分页要回到第一页，否则会停在上一次的「显示更多」位置 */
+const resetPluginPage = () => { PLUGINS.shown = PLUGIN_PAGE; };
+const onPluginSearch = debounce((v) => { PLUGINS.q = v; resetPluginPage(); renderPluginRows(); });
 $('#pluginSearch')?.addEventListener('input', (e) => onPluginSearch(e.target.value));
 $('#pluginStatus')?.addEventListener('change', (e) => {
   PLUGINS.status = e.target.value;
+  resetPluginPage();
   renderPluginRows();
 });
 $('#pluginSort')?.addEventListener('change', (e) => {
   PLUGINS.sort = e.target.value;
+  resetPluginPage();
+  renderPluginRows();
+});
+/** 手机端「显示更多」：只把渲染窗口往前推一页，不重新请求后端 */
+document.addEventListener('click', (e) => {
+  if (!e.target?.closest?.('[data-plugin-more]')) return;
+  PLUGINS.shown += PLUGIN_PAGE;
   renderPluginRows();
 });
 
@@ -5475,7 +5949,53 @@ async function openPluginPanel(id) {
   renderPPData();
   renderPPDash();
   switchPPTab('config');
+  // 拍一份「刚打开时」的表单快照，关闭时用它判断有没有改动
+  PP.baseline = ppSnapshot();
   $('#pluginPanelMask').hidden = false;
+}
+
+/**
+ * 把插件设置表单里所有字段的**当前值**拍成 { key: value }。
+ *
+ * 刻意读表单而不是用接口返回值：接口返回的是脱敏后的配置（secret 是 ***），
+ * 拿它当基线会让「用户没动过的密钥字段」永远和基线不相等，一关就误报。
+ */
+function ppSnapshot() {
+  const out = {};
+  $$('[data-cfg]').forEach((el) => {
+    const k = el.dataset.cfg;
+    const type = PP?.schema?.[k]?.type;
+    if (type === 'boolean') out[k] = el.checked;
+    else if (type === 'number') out[k] = Number(el.value);
+    else out[k] = el.value;
+  });
+  return out;
+}
+
+/** 和快照比，返回改动过的字段名。json 类型按字符串比，避免格式空白差异。 */
+function ppChanged() {
+  if (!PP?.baseline) return [];
+  const now = ppSnapshot();
+  return Object.keys(now).filter((k) => String(now[k]) !== String(PP.baseline[k]));
+}
+
+/** 关闭插件设置面板。有未保存改动时先问一句。 */
+async function closePluginPanel() {
+  const changed = ppChanged();
+  if (changed.length) {
+    const choice = await askDialog({
+      title: '设置还没保存',
+      message: `「${PP.name}」有 ${changed.length} 项改动没保存：\n${changed.slice(0, 6).join('、')}${changed.length > 6 ? ' 等' : ''}`,
+      actions: [
+        { label: '留在此页', value: 'cancel' },
+        { label: '不保存，关闭', value: 'discard' },
+        { label: '保存并关闭', value: 'save', kind: 'primary' },
+      ],
+    });
+    if (choice === 'cancel') return;
+    if (choice === 'save' && !(await savePPConfig({ silent: true }))) return; // 保存失败留在原地
+  }
+  $('#pluginPanelMask').hidden = true;
 }
 
 function switchPPTab(name) {
@@ -5598,6 +6118,45 @@ function renderPPDash() {
     ).toLocaleTimeString()}</div>`;
 }
 
+/**
+ * 把配置里的时间值转成 `<input type="datetime-local">` 认的 `YYYY-MM-DDTHH:mm`。
+ *
+ * 存的是 ISO 字符串（带 Z 或时区），输入框只吃本地时间；直接塞 ISO 进去
+ * 浏览器会当成非法值、显示成空白，用户以为没存上。
+ */
+function toLocalInput(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return '';
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * 多选控件：一组复选框。
+ *
+ * 用容器 `data-multi="键名"` 标记，**不给每个复选框挂 `data-cfg`**——
+ * `savePPConfig` 是按 `[data-cfg]` 逐个取值的，同一键出现多次只会留下最后一个。
+ * 容器由 `savePPConfig` 单独收集成一个数组。
+ */
+function multiChecks(id, options, value) {
+  const picked = new Set(
+    (Array.isArray(value) ? value : value === undefined || value === null || value === '' ? [] : [value])
+      .map(String),
+  );
+  const items = (options || [])
+    .map((o) => (o && typeof o === 'object' ? { value: o.value, label: o.label ?? o.value } : { value: o, label: o }))
+    .map(({ value: val, label }) => {
+      const on = picked.has(String(val));
+      return `<label class="pp-check"><input type="checkbox" value="${escapeHtml(String(val))}" ${
+        on ? 'checked' : ''
+      }> ${escapeHtml(String(label))}</label>`;
+    })
+    .join('');
+  return `<span class="pp-multi" data-multi="${id}">${items || '<i>没有可选项（作者没写 options）</i>'}</span>`;
+}
+
 function renderPPConfig() {
   const keys = Object.keys(PP.schema || {});
   const box = $('#ppConfig');
@@ -5695,6 +6254,16 @@ function renderPPConfig() {
         input = `<textarea data-cfg="${id}" rows="4" ${
           s.placeholder ? `placeholder="${escapeHtml(s.placeholder)}"` : ''
         }>${escapeHtml(v ?? '')}</textarea>`;
+      } else if (s.type === 'date') {
+        /** 只取日期部分：存的值可能是 ISO 时间戳 */
+        input = `<input type="date" data-cfg="${id}" value="${escapeHtml(String(v ?? '').slice(0, 10))}" ${attrs}>`;
+      } else if (s.type === 'datetime') {
+        input = `<input type="datetime-local" data-cfg="${id}" value="${escapeHtml(toLocalInput(v))}" ${attrs}>`;
+      } else if (s.type === 'url') {
+        /** `type="url"` 让浏览器先拦一道明显的错；后端 set() 仍会按 pattern 校验 */
+        input = `<input type="url" data-cfg="${id}" value="${escapeHtml(v ?? '')}" ${attrs}>`;
+      } else if (s.type === 'multiselect') {
+        input = multiChecks(id, s.options, v);
       } else {
         input = `<input type="text" data-cfg="${id}" value="${escapeHtml(v ?? '')}" ${attrs}>`;
       }
@@ -5806,7 +6375,7 @@ async function clearPPData(btn) {
   }
 }
 
-async function savePPConfig() {
+async function savePPConfig({ silent = false } = {}) {
   const patch = {};
   let bad = null;
 
@@ -5824,9 +6393,26 @@ async function savePPConfig() {
     } else patch[k] = el.value;
   });
 
+  /**
+   * 多选：容器里勾中的值拼成数组。
+   * 这些复选框**没有** `data-cfg`（同一键出现多次会被上面那圈覆盖成最后一个），
+   * 所以在这里单独收一遍。
+   */
+  $$('[data-multi]').forEach((box) => {
+    const k = box.dataset.multi;
+    const boxes = Array.from(box.querySelectorAll('input[type="checkbox"]'));
+    /**
+     * 一个复选框都没有 = 作者写了 multiselect 却漏了 options。
+     * 此时**不能提交空数组**：用户只是点了下保存，这个键的原值就没了。
+     * 跳过它，键不出现在 patch 里，后端保持原值不动。
+     */
+    if (!boxes.length) return;
+    patch[k] = boxes.filter((i) => i.checked).map((i) => i.value);
+  });
+
   if (bad) {
     await confirmDialog({ title: '格式不对', message: `「${bad}」不是合法 JSON`, okText: '知道了' });
-    return;
+    return false;
   }
 
   try {
@@ -5835,9 +6421,12 @@ async function savePPConfig() {
       body: JSON.stringify(patch),
     });
     PP.config = r.config;
-    await confirmDialog({ title: '已保存', message: '配置已生效，插件立刻能读到新值。', okText: '知道了' });
+    PP.baseline = ppSnapshot(); // 保存成功后基线跟上，再关就不该弹了
+    if (!silent) await confirmDialog({ title: '已保存', message: '配置已生效，插件立刻能读到新值。', okText: '知道了' });
+    return true;
   } catch (e) {
     await confirmDialog({ title: '保存失败', message: e.message, okText: '知道了' });
+    return false;
   }
 }
 
@@ -5932,13 +6521,11 @@ async function deletePPData(key, btn) {
 }
 
 $$('.pp-tab').forEach((b) => b.addEventListener('click', () => switchPPTab(b.dataset.pp)));
-$('#ppClose')?.addEventListener('click', () => {
-  $('#pluginPanelMask').hidden = true;
-});
+$('#ppClose')?.addEventListener('click', () => { closePluginPanel(); });
 $('#ppSave')?.addEventListener('click', savePPConfig);
 $('#ppReset')?.addEventListener('click', resetPPConfig);
 $('#pluginPanelMask')?.addEventListener('click', (e) => {
-  if (e.target === $('#pluginPanelMask')) $('#pluginPanelMask').hidden = true;
+  if (e.target === $('#pluginPanelMask')) closePluginPanel();
 });
 
 /* ---------------- 主人与群组 ---------------- */
@@ -6157,7 +6744,7 @@ async function loadSearch(reset) {
     body.innerHTML = '<tr><td colspan="4" class="empty">查询中…</td></tr>';
   }
 
-  const p = new URLSearchParams({ limit: '50' });
+  const p = new URLSearchParams({ limit: isPhoneView() ? '20' : '50' });
   if (cond.q) p.set('q', cond.q);
   if (cond.person) p.set('person', cond.person);
   if (cond.kind) p.set('kind', cond.kind);
@@ -6199,7 +6786,7 @@ async function loadSearch(reset) {
         const av = ledgerAvatar(x.avatar);
         const chatName = String(x.chatName ?? '').trim();
         const chatShort = String(x.chatId ?? '').slice(0, 10);
-        return `<tr data-openid="${escapeHtml(String(x.openid ?? ''))}" data-uin="${escapeHtml(String(x.uin ?? ''))}">
+        return `<tr data-chat="${escapeHtml(String(x.chatId ?? ''))}" data-kind="${escapeHtml(String(x.kind ?? ''))}" data-seq="${escapeHtml(String(x.seq ?? ''))}" data-name="${escapeHtml(chatName)}" title="点开这条会话" data-openid="${escapeHtml(String(x.openid ?? ''))}" data-uin="${escapeHtml(String(x.uin ?? ''))}">
           <td class="lg-when">${escapeHtml(fmtWhen(x.at))}</td>
           <td class="lg-chat" title="${escapeHtml(String(x.chatId ?? ''))}">${escapeHtml(chatName || `${chatShort}…`)}</td>
           <td class="lg-who" title="${escapeHtml(name)}">${av
@@ -6402,11 +6989,64 @@ async function loadDelivery() {
   const body = $('#deliveryBody');
   if (!body) return;
   try {
-    renderDelivery(await api('/api/delivery?limit=50'));
+    // 50 条经常不够定位一次事故：翻到昨天的记录就断了
+    renderDelivery(await api('/api/delivery?limit=200'));
   } catch (e) {
-    body.innerHTML = `<tr><td colspan="6" class="empty">加载失败: ${escapeHtml(e.message)}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="8" class="empty">加载失败: ${escapeHtml(e.message)}</td></tr>`;
   }
 }
+
+/** 手动刷新：投递记录只增不减，页面开着时不会自己更新 */
+$('#btnRefreshDelivery')?.addEventListener('click', (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  loadDelivery().finally(() => { btn.disabled = false; });
+});
+$('#btnRefreshEvents')?.addEventListener('click', (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  loadEvents().finally(() => { btn.disabled = false; });
+});
+
+/**
+ * 投递表的行内操作：复制请求 ID、查看单条详情。
+ * 用事件委托——表格每次刷新都是整块 innerHTML 重建，逐行绑定会漏。
+ */
+$('#deliveryBody')?.addEventListener('click', async (e) => {
+  const copy = e.target.closest('button[data-rid]');
+  if (copy) {
+    const ok = await copyToClipboard(copy.dataset.rid);
+    toast(ok ? '已复制，可在日志里搜这个 ID' : '复制失败，请手动选中', ok ? 'ok' : 'error');
+    return;
+  }
+  const detail = e.target.closest('button[data-rid-detail]');
+  if (!detail) return;
+  const rid = detail.dataset.ridDetail;
+  try {
+    const d = await api(`/api/delivery?requestId=${encodeURIComponent(rid)}`);
+    const it = d?.item ?? null;
+    if (!it) { toast('没有这条记录', 'error'); return; }
+    const when = it.created_at
+      ? new Date(Number(it.created_at)).toLocaleString('zh-CN', { hour12: false })
+      : '-';
+    await askDialog({
+      title: '投递详情',
+      message: [
+        `请求 ID：${it.request_id}`,
+        `状态：${DELIVERY_LABEL[it.state]?.text ?? it.state ?? '-'}`,
+        `尝试：${it.attempts ?? 0} 次`,
+        `原因码：${it.code || '-'}`,
+        `会话：${it.chat_id || '-'}`,
+        `来源：${SOURCE_LABEL[it.source] ?? it.source ?? '-'}`,
+        `创建：${when}`,
+        `摘要：${it.digest || '-'}`,
+      ].join('\n'),
+      actions: [{ label: '关闭', value: 'cancel' }],
+    });
+  } catch (err) {
+    toast('读取失败：' + errText(err), 'error');
+  }
+});
 
 function renderDelivery(d) {
   const stats = d?.stats ?? {};
@@ -6427,7 +7067,7 @@ function renderDelivery(d) {
   const body = $('#deliveryBody');
   const items = d?.items ?? [];
   if (!items.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty">还没有记录（只有带幂等键的发送才记账）</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" class="empty">还没有记录（只有带幂等键的发送才记账）</td></tr>';
     return;
   }
   body.innerHTML = items
@@ -6441,6 +7081,7 @@ function renderDelivery(d) {
        */
       const digest = String(x.digest ?? '');
       const digestText = /^…\(0\)#/.test(digest) ? '（无正文）' : digest.slice(0, 60);
+      const rid = String(x.request_id ?? '');
       return `<tr>
         <td>${escapeHtml(when)}</td>
         <td>${escapeHtml(SOURCE_LABEL[x.source] ?? (x.source ? String(x.source) : '-'))}</td>
@@ -6449,6 +7090,11 @@ function renderDelivery(d) {
         <td title="${escapeHtml(digest)}">${escapeHtml(digestText)}</td>
         <td class="num">${Number(x.attempts ?? 0)}</td>
         <td class="mono">${escapeHtml(String(x.code ?? ''))}</td>
+        <td class="mono">${rid
+          ? `<span title="${escapeHtml(rid)}">${escapeHtml(rid.slice(0, 10))}…</span>`
+            + `<button type="button" class="btn small" data-rid="${escapeHtml(rid)}" title="复制完整 ID">复制</button>`
+            + `<button type="button" class="btn small" data-rid-detail="${escapeHtml(rid)}" title="查看这条投递的全部尝试">详情</button>`
+          : '-'}</td>
       </tr>`;
     })
     .join('');
@@ -6667,40 +7313,32 @@ async function openGroupPlugins(chatId, name = '') {
 
 $('#btnReloadGroups')?.addEventListener('click', loadGroups);
 
-// 手动登记群：官方没有「列出所在群」的接口，只能靠事件被动发现
+/**
+ * 手动登记群：官方没有「列出所在群」的接口，只能靠事件被动发现。
+ *
+ * 全页只留这一个入口（带备注框的那套）。以前「群列表」卡片底下还有一个
+ * 只填 openid 的框，两个入口行为还不一样：一个能写备注、一个把备注写死成
+ * 「手动登记」。同一个动作两套实现，用户不知道该用哪个。
+ */
 $('#btnAddGroup')?.addEventListener('click', async () => {
   const gid = $('#groupOpenidInput')?.value.trim();
   const note = $('#groupNoteInput')?.value.trim();
-  if (!gid) return alert('群 openid 不能为空');
+  if (!gid) return toast('群 openid 不能为空', 'error');
   try {
     await api('/api/groups', { method: 'POST', body: JSON.stringify({ groupOpenid: gid, note }) });
     if ($('#groupOpenidInput')) $('#groupOpenidInput').value = '';
     if ($('#groupNoteInput')) $('#groupNoteInput').value = '';
     await loadGroups();
+    toast('已登记', 'ok');
   } catch (e) {
-    alert(`登记失败：${e.message}`);
+    toast(`登记失败：${e.message}`, 'error');
   }
 });
-
-async function addGroupManually() {
-  const input = $('#groupInput');
-  const id = input.value.trim();
-  if (!id) return;
-  try {
-    await api(`/api/groups/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify({ enabled: true, note: '手动登记' }),
-    });
-    input.value = '';
-    await loadGroups();
-  } catch (e) {
-    alert('登记失败: ' + e.message);
-  }
-}
-
-$('#btnAddGroupManual')?.addEventListener('click', addGroupManually);
-$('#groupInput')?.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); addGroupManually(); }
+/** 排查段里的「去登记」：把焦点送回上面那个唯一的入口 */
+$('#lnkGotoGroupAdd')?.addEventListener('click', () => {
+  const input = $('#groupOpenidInput');
+  input?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  input?.focus();
 });
 
 /* ---------------- 权限 ---------------- */
@@ -6843,6 +7481,32 @@ async function loadPeople() {
   }
 }
 
+/**
+ * 最近用过的权限作用域（最多 8 条，新的在前）。
+ *
+ * 只存在本机 localStorage：这是「用起来顺手」的缓存，不是权限数据本身，
+ * 丢了最多下次多打几个字，不该占配置项、也不该跟着机器人走。
+ */
+const ROLE_SCOPES_KEY = 'roost_role_scopes';
+
+function roleScopesRecent() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ROLE_SCOPES_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string' && x) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRoleScope(scope) {
+  const s = String(scope || '').trim();
+  if (!s) return;
+  try {
+    const next = [s, ...roleScopesRecent().filter((x) => x !== s)].slice(0, 8);
+    localStorage.setItem(ROLE_SCOPES_KEY, JSON.stringify(next));
+  } catch { /* 隐私模式下静默失败，不影响主流程 */ }
+}
+
 async function loadRoles() {
   const body = $('#roleBody');
   if (!body) return;
@@ -6857,6 +7521,8 @@ async function loadRoles() {
     // 作用域候选：global + 已知群
     const scopes = new Set(['global']);
     for (const r of rows) scopes.add(r.scope);
+    /** 最近用过的排前面：权限页最常做的是「再给同一个群加个人」 */
+    for (const s of roleScopesRecent()) scopes.add(s);
     try {
       for (const g of await api('/api/groups')) scopes.add(`group:${g.groupOpenid}`);
     } catch {}
@@ -6880,16 +7546,25 @@ async function loadRoles() {
 
     body.querySelectorAll('button[data-scope]').forEach((btn) => {
       btn.addEventListener('click', async () => {
+        const isOwner = btn.dataset.owner === '1';
+        const choice = await askDialog({
+          title: isOwner ? '移除主人' : '移除权限',
+          message: `${btn.dataset.openid}\n作用域：${btn.dataset.scope}\n\n移除后此人立刻失去该作用域的权限。`,
+          actions: [
+            { label: '取消', value: 'cancel' },
+            { label: '移除', value: 'ok', kind: 'danger' },
+          ],
+        });
+        if (choice !== 'ok') return;
         btn.disabled = true;
         try {
-          const isOwner = btn.dataset.owner === '1';
           await api(isOwner ? '/api/owners/remove' : '/api/roles/remove', {
             method: 'POST',
             body: JSON.stringify({ scope: btn.dataset.scope, openid: btn.dataset.openid }),
           });
           await Promise.all([loadRoles(), loadRoster()]);
         } catch (e) {
-          alert('移除失败: ' + e.message);
+          toast('移除失败: ' + e.message, 'error');
           btn.disabled = false;
         }
       });
@@ -6922,25 +7597,57 @@ $('#btnAddRole')?.addEventListener('click', async () => {
   const openid = $('#roleOpenid').value.trim();
   const levelRaw = $('#roleLevel').value.trim();
   // 空框不能当 0 级主人：Number('') === 0，手一抖就绑了个主人代价太大
-  if (!levelRaw) return alert('请填等级');
+  if (!levelRaw) return toast('请填等级', 'error');
   const level = Number(levelRaw);
-  if (!Number.isInteger(level) || level < 0 || level > 98) return alert('等级需是 0-98 的整数');
-  if (!openid) return alert('openid 要填');
+  if (!Number.isInteger(level) || level < 0 || level > 98) return toast('等级需是 0-98 的整数', 'error');
+  if (!openid) return toast('openid 要填', 'error');
   try {
     if (level === 0) {
       // 主人是全局 0 级，存 config.owners，不走 roles 表；作用域在这里没有意义
+      const ok = await askDialog({
+        title: '设为主人',
+        message: `${openid}\n\n0 级主人拥有全部权限，且不受作用域限制。设错了要在这里手动移除。`,
+        actions: [
+          { label: '取消', value: 'cancel' },
+          { label: '设为主人', value: 'ok', kind: 'danger' },
+        ],
+      });
+      if (ok !== 'ok') return;
       await api('/api/owners/add', { method: 'POST', body: JSON.stringify({ openid }) });
     } else {
-      if (!scope) return alert('作用域要填');
+      if (!scope) return toast('作用域要填', 'error');
+      /**
+       * 作用域格式先挡一道：`group:xxx` / `c2c:xxx` / `guild:xxx` / `dm:xxx` 或 `global`。
+       *
+       * 后端不校验这个字段，写错的字符串会被原样存下来——这条权限永远不会命中，
+       * 而用户以为「给过了」。在这里拦下来，比事后排查「为什么他还是没权限」便宜得多。
+       */
+      if (scope !== 'global' && !/^(group|c2c|guild|dm):.+$/.test(scope)) {
+        return toast('作用域要写成 group:群openid / c2c:用户openid / guild:频道id / dm:…，或者 global', 'error');
+      }
+      // 1 级管理员同样能改别人的权限，也要确认
+      if (level <= 1) {
+        const ok = await askDialog({
+          title: '授予管理员',
+          message: `${openid}\n作用域：${scope}\n等级：${level}（管理员，可管理该作用域内其他成员的权限）`,
+          actions: [
+            { label: '取消', value: 'cancel' },
+            { label: '授予', value: 'ok', kind: 'danger' },
+          ],
+        });
+        if (ok !== 'ok') return;
+      }
       await api('/api/roles/set', {
         method: 'POST',
         body: JSON.stringify({ scope, openid, level }),
       });
+      /** 记下用过的 scope：下次打同一个群不用再翻群列表找 openid */
+      rememberRoleScope(scope);
     }
     $('#roleOpenid').value = '';
     await Promise.all([loadRoles(), loadRoster()]);
   } catch (e) {
-    alert('保存失败: ' + e.message);
+    toast('保存失败: ' + e.message, 'error');
   }
 });
 
@@ -7020,7 +7727,9 @@ function renderPluginDeps(d, ov) {
     summary.innerHTML =
       `安装器：<code>${escapeHtml(kind)}</code>　依赖解析：${escapeHtml(mode)}` +
       `<br>共享存储 <code>${escapeHtml(ov?.dirs?.store ?? '')}</code> 占用 ${storeSize}` +
-      `　npm 缓存 ${npmSize}（缓存可随时清，清了只影响下次下载速度）`;
+      `　npm 缓存 ${npmSize}（缓存可随时清，清了只影响下次下载速度）` +
+      /** 上一次检查/重装的失败原因：重绘会冲掉它，所以每次都补回来 */
+      (depsLastError ? `<br><b class="deps-err">上次操作失败：${escapeHtml(depsLastError)}</b>` : '');
   }
 
   body.innerHTML = rows.length
@@ -7052,8 +7761,18 @@ function renderPluginDeps(d, ov) {
  * 重装走的是与加载时同一条 `ensurePluginDeps`：同样的 store、同样的
  * `--ignore-scripts`。装完接口里会带回新的检查结论，直接重绘即可。
  */
+/**
+ * 上一次依赖操作失败的原因。
+ *
+ * 以前失败信息直接写进 `#pluginDepsSummary`，紧接着 `finally` 里的
+ * `loadPluginDeps()` 整块重绘 summary，把这行字冲掉了——用户只看到「转了一下，
+ * 什么都没变」。现在存成状态，重绘时补回去，直到下一次操作才清。
+ */
+let depsLastError = '';
+
 async function pluginDepsAction(kind, id, btn) {
   const old = btn?.textContent;
+  depsLastError = '';
   if (btn) {
     btn.disabled = true;
     btn.textContent = kind === 'repair' ? '重装中…' : '检查中…';
@@ -7064,8 +7783,7 @@ async function pluginDepsAction(kind, id, btn) {
       body: JSON.stringify({ id }),
     });
   } catch (e) {
-    const summary = $('#pluginDepsSummary');
-    if (summary) summary.innerHTML = `<b>${escapeHtml(e.message)}</b>`;
+    depsLastError = `${id}：${e.message}`;
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -7922,8 +8640,8 @@ function renderIdentity(d) {
             const off = rec.status === 'disabled' ? ' <span class="badge off">已停用</span>' : '';
             return `<tr data-kind="${rec.kind}" data-uin="${escapeHtml(uin)}">
               <td>${isGroup ? '群' : '人'}${off}</td>
-              <td class="mono">${escapeHtml(uin)}</td>
-              <td class="mono" title="${escapeHtml(mine?.openid ?? '')}">${
+              <td class="mono" data-copy="${escapeHtml(uin)}" title="点一下复制">${escapeHtml(uin)}</td>
+              <td class="mono"${mine ? ` data-copy="${escapeHtml(mine.openid)}" title="点一下复制完整 openid"` : ` title="${escapeHtml(mine?.openid ?? '')}"`}>${
                 mine ? escapeHtml(shortId(mine.openid)) : '<span class="badge off">这只鸟没绑</span>'
               }</td>
               <td>${active.length} 条</td>
@@ -8214,7 +8932,65 @@ $('#logSearch').addEventListener('input', () => {
   clearTimeout(logSearchTimer);
   logSearchTimer = setTimeout(applyFilter, 180);
 });
-$('#btnClearLog').addEventListener('click', () => { logBuf = []; logView.innerHTML = ''; });
+$('#btnClearLog').addEventListener('click', async () => {
+  /**
+   * 清屏以前是直接清空：一屏排障信息点错就没了，也没有撤销。
+   * 这里问一句——它不是「删除数据」，但确实是不可逆的丢失。
+   */
+  if (!logBuf.length) return;
+  const ok = await confirmDialog({
+    title: '清空日志',
+    message: `将清空当前 ${logBuf.length} 条日志（只清这个页面上的，服务端日志文件不动）。`,
+    okText: '清空',
+    danger: true,
+  });
+  if (!ok) return;
+  logBuf = [];
+  logView.innerHTML = '';
+});
+
+/**
+ * 日志导出用的纯文本。
+ *
+ * 按**当前筛选条件**导出：用户搜了「超时」再导出，拿到的应该是超时那些，
+ * 而不是全量 600 条再让他自己挑。
+ */
+function logTextAll() {
+  return logBuf
+    .filter(logMatches)
+    .map((e) => `${e.time} [${(LEVEL_LABEL[e.level] ?? e.level)}]${e.tag ? ` ${e.tag}` : ''} ${e.msg}`)
+    .join('\n');
+}
+
+$('#btnCopyLog')?.addEventListener('click', async () => {
+  const text = logTextAll();
+  if (!text) return toast('当前筛选下没有日志', 'warn');
+  const ok = await copyToClipboard(text);
+  toast(ok ? `已复制 ${text.split('\n').length} 行` : '复制失败，可改用「导出」', ok ? 'ok' : 'error');
+});
+
+$('#btnExportLog')?.addEventListener('click', () => {
+  const text = logTextAll();
+  if (!text) return toast('当前筛选下没有日志', 'warn');
+  /**
+   * 用 Blob + <a download> 导出：面板没有下载路由，也不必为一次导出加一个接口。
+   * 文件名带时间戳，连着导几次不会互相覆盖。
+   */
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `roost-log-${stamp}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  /** 立刻 revoke 会让部分浏览器拿不到内容，延后一拍 */
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`已导出 ${text.split('\n').length} 行`, 'ok');
+});
 
 async function initLogs() {
   try {
@@ -8224,7 +9000,18 @@ async function initLogs() {
     logView.innerHTML = '';
     list.forEach(appendLog);
     logView.scrollTop = logView.scrollHeight;
-  } catch {}
+  } catch (e) {
+    /**
+     * 以前这里是 `catch {}`：接口挂了就留一块空白，和「还没开始记录」长得一样。
+     * 现在给失败态 + 重试——服务重启期间最容易撞上这个。
+     */
+    logView.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'empty';
+    box.innerHTML = `日志加载失败：${escapeHtml(errText(e))} · <button type="button" class="btn small" id="logRetry">重试</button>`;
+    logView.appendChild(box);
+    $('#logRetry')?.addEventListener('click', () => initLogs());
+  }
 }
 
 /* ---------------- SSE ---------------- */
@@ -8342,7 +9129,13 @@ function syncNav(name) {
   }
   // 停在非高频页时，底栏「更多」给个提示态，免得用户以为没有当前页
   const more = $('#navMore');
-  if (more) more.classList.toggle('has-active', Boolean(btn) && !btn.hasAttribute('data-primary'));
+  if (more) {
+    const inMore = Boolean(btn) && !btn.hasAttribute('data-primary');
+    more.classList.toggle('has-active', inMore);
+    // ::after 用 attr(data-page) 显示页名；false 时必须清空，否则会残留上一页
+    more.dataset.page = inMore ? btn.textContent.trim().slice(0, 4) : '';
+    more.setAttribute('aria-label', inMore ? `全部功能（当前：${btn.textContent.trim()}）` : '全部功能');
+  }
   // 切到某个页签时把它所在的折叠组展开，否则用户看不到自己选中了哪一页
   const group = btn?.closest('.tab-group');
   if (group?.classList.contains('group-collapsed')) setGroupCollapsed(group, false);
@@ -8612,14 +9405,58 @@ document.addEventListener('click', (e) => {
    只有「连接凭证」会出现未保存状态（其余区块都是改动即存），
    所以标记就落在区块自己身上（.is-dirty 的黄边），不再额外挂文字。
    底部保存条删掉之后，原来插在那里的 #cfgDirtyMark 已经没有容身之处。 */
+/**
+ * 配置页有没有未保存的改动。
+ * 除了给区块画黄边，还要能被「切页 / 关标签」的守卫读到，所以单独立一个变量——
+ * 光靠 `.is-dirty` 类也能查，但每次查 DOM 不如读一个布尔值直接。
+ */
+let cfgDirty = false;
+
 function clearCfgDirty() {
   $$('#cfgForm > .box.is-dirty').forEach((b) => b.classList.remove('is-dirty'));
   $('#cfgForm')?.classList.remove('is-dirty');
+  cfgDirty = false;
 }
 
 function markCfgDirty(box) {
   if (box) box.classList.add('is-dirty');
+  cfgDirty = true;
 }
+
+/** 当前激活的页签名。面板的 id 就是 `tab-<name>`，不用另立状态。 */
+function activeTabName() {
+  return (document.querySelector('.panel.active')?.id || '').replace(/^tab-/, '');
+}
+
+/**
+ * 有未保存的凭证时，问一句再走。返回 true = 可以离开。
+ *
+ * 只在「用户主动切页」的入口调用，**不要**塞进 activateTab()：
+ * 那是同步函数，启动阶段 syncNav 也会调，塞进去会变 async 并在首屏弹窗。
+ */
+async function guardCfgDirty() {
+  if (!cfgDirty) return true;
+  const choice = await askDialog({
+    title: '凭证还没保存',
+    message: '这一页填的 AppID / AppSecret 还没落盘，离开就没了。',
+    actions: [
+      { label: '留在此页', value: 'cancel' },
+      { label: '不保存，离开', value: 'discard' },
+      { label: '保存并离开', value: 'save', kind: 'primary' },
+    ],
+  });
+  if (choice === 'cancel') return false;
+  if (choice === 'save') return saveCfgForm(); // 保存失败就留在原地
+  clearCfgDirty();                             // 明确丢弃
+  return true;
+}
+
+// 关标签页 / 刷新：浏览器只认原生弹窗，改不了文案
+window.addEventListener('beforeunload', (e) => {
+  if (!cfgDirty) return;
+  e.preventDefault();
+  e.returnValue = ''; // 现代浏览器忽略这个值，但不设就不触发
+});
 
 function initConfigNav() {
   const form = $('#cfgForm');
@@ -8663,22 +9500,26 @@ function initConfigNav() {
   form.addEventListener('change', onEdit);
 
   // 统一标记，别让「改了就生效」和「要点保存」靠散落的文字区分
-  const badge = () => {
+  const badge = (text = '改动即生效', kind = '') => {
     const b = document.createElement('span');
-    b.className = 'instant-badge';
-    b.textContent = '改动即生效';
+    b.className = `instant-badge${kind ? ` ${kind}` : ''}`;
+    b.textContent = text;
     return b;
   };
   /**
    * 只给「改动即存」的区块挂徽标。
    * 事件订阅**不能挂**：它要点「应用订阅」才生效（每次应用都会重连网关），
    * 挂上去等于告诉用户勾完就算数。
+   *
+   * 「面板与日志」也不能挂：监听地址和端口要**重启进程**才生效，区块里那句
+   * hint 说得没错，但顶上挂个绿色「改动即生效」把话盖过去了——用户照着徽标
+   * 改完端口、等半天没变，只会以为面板坏了。这里改成黄色「改完需重启」。
    */
-  // 除凭证区之外，每个区块标题都挂一个，省得用户找保存按钮
   $$('#cfgForm > .box').forEach((box) => {
     if (box.dataset.cfg === 'creds') return;
     const hd = box.querySelector('.box-hd h3');
-    if (hd && !hd.querySelector('.instant-badge')) hd.appendChild(badge());
+    if (!hd || hd.querySelector('.instant-badge')) return;
+    hd.appendChild(box.dataset.cfg === 'webui' ? badge('改完需重启', 'is-restart') : badge());
   });
 }
 
@@ -8703,27 +9544,78 @@ function initCommandPalette() {
 
   const entries = () => {
     const seen = new Set();
-    return $$('.tab[data-tab], .tab-item[data-tab]')
-      .map((b) => ({
-        name: b.dataset.tab,
-        label:
-          (b.getAttribute('aria-label') || b.textContent || '').replace(/\s+/g, ' ').trim() ||
-          b.dataset.tab,
-      }))
-      .filter((e) => (seen.has(e.name) ? false : (seen.add(e.name), true)));
+    const out = [];
+    /** ① 页签 */
+    for (const b of $$('.tab[data-tab], .tab-item[data-tab]')) {
+      const name = b.dataset.tab;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push({
+        key: `tab:${name}`,
+        label: (b.getAttribute('aria-label') || b.textContent || '').replace(/\s+/g, ' ').trim() || name,
+        hint: name,
+        run: () => { activateTab(name); history.replaceState(null, '', `#${name}`); },
+      });
+    }
+    /**
+     * ② 配置页的区块标题。
+     *
+     * 配置页一屏有八九个区块，滚到「群管能力」要翻半天；以前 Ctrl+K 只认页签，
+     * 搜「群管」什么都搜不到。这里把区块标题也编进索引，选中后直接滚过去。
+     */
+    for (const h of $$('#cfgForm > .box .box-hd h3')) {
+      const label = (h.textContent || '').trim();
+      if (!label) continue;
+      out.push({
+        key: `cfg:${label}`,
+        label: `配置 · ${label}`,
+        hint: 'config',
+        run: () => { activateTab('config'); setTimeout(() => cmdFlash(h.closest('.box') || h), 60); },
+      });
+    }
+    /** ③ 已安装插件 → 直接打开它的设置面板 */
+    for (const p of PLUGINS.all) {
+      if (!p?.id) continue;
+      out.push({
+        key: `plugin:${p.id}`,
+        label: `插件设置 · ${p.name || p.id}`,
+        hint: p.id,
+        run: () => { activateTab('plugins'); setTimeout(() => openPluginPanel(p.id), 80); },
+      });
+    }
+    /**
+     * ④ 正开着的插件设置面板里的字段。
+     * schema 长起来能有两屏，改某一项时滚来滚去；这时按 Ctrl+K 打字段名就能跳。
+     */
+    if (!$('#pluginPanelMask')?.hidden) {
+      for (const lab of $$('#ppConfig label, #ppConfig .pp-field-label')) {
+        const label = (lab.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+        if (!label) continue;
+        out.push({ key: `pp:${label}`, label: `插件项 · ${label}`, hint: '当前插件', run: () => cmdFlash(lab) });
+      }
+    }
+    return out;
   };
+  /** 滚到目标并高亮 1.5 秒——搜到了得能一眼看出落在哪 */
+  const cmdFlash = (el) => {
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.add('cmd-hit');
+    setTimeout(() => el.classList.remove('cmd-hit'), 1500);
+  };
+
   const paint = () => {
     const q = input.value.trim().toLowerCase();
     shown = entries().filter(
-      (e) => e.label.toLowerCase().includes(q) || e.name.toLowerCase().includes(q),
+      (e) => e.label.toLowerCase().includes(q) || e.hint.toLowerCase().includes(q),
     );
     idx = 0;
     list.innerHTML = shown.length
       ? shown
           .map(
             (e, i) =>
-              `<li class="cmd-item${i === 0 ? ' cmd-active' : ''}" data-name="${escapeHtml(e.name)}">` +
-              `<span>${escapeHtml(e.label)}</span><span class="cmd-key">${escapeHtml(e.name)}</span></li>`,
+              `<li class="cmd-item${i === 0 ? ' cmd-active' : ''}" data-key="${escapeHtml(e.key)}">` +
+              `<span>${escapeHtml(e.label)}</span><span class="cmd-key">${escapeHtml(e.hint)}</span></li>`,
           )
           .join('')
       : '<li class="cmd-empty">没有匹配的页面</li>';
@@ -8742,8 +9634,7 @@ function initCommandPalette() {
     const e = shown[i];
     if (!e) return;
     close();
-    activateTab(e.name);
-    history.replaceState(null, '', `#${e.name}`);
+    e.run();
   };
 
   input.addEventListener('input', paint);
@@ -8755,7 +9646,7 @@ function initCommandPalette() {
   });
   list.addEventListener('click', (e) => {
     const li = e.target.closest('.cmd-item');
-    if (li) pick(shown.findIndex((x) => x.name === li.dataset.name));
+    if (li) pick(shown.findIndex((x) => x.key === li.dataset.key));
   });
   mask.addEventListener('click', (e) => { if (e.target === mask) close(); });
   document.addEventListener('keydown', (e) => {
@@ -9760,6 +10651,37 @@ function scheduleDevWake(ms) {
   }, Math.max(1000, Number(ms) || 66_000));
 }
 
+/**
+ * 账号下多只机器人时，给一个「改哪一只」的下拉。
+ *
+ * 只有一只（或者平台没回清单）就整行隐藏——多一个只有单个选项的下拉，
+ * 只会让人以为还有别的地方可选。
+ */
+function paintDevBotPick(st) {
+  const row = $('#devBotPickRow');
+  const sel = $('#devBotPick');
+  const list = Array.isArray(st?.bots) ? st.bots.filter((b) => b?.appid) : [];
+  if (!row || !sel) return;
+  if (list.length < 2) { row.hidden = true; return; }
+  row.hidden = false;
+  sel.innerHTML = list
+    .map((b) => `<option value="${escapeHtml(b.appid)}">${escapeHtml(b.name || '未命名')}（${escapeHtml(b.appid)}）</option>`)
+    .join('');
+  sel.value = DEV_CURRENT || list[0].appid;
+}
+
+$('#devBotPick')?.addEventListener('change', async (e) => {
+  const appid = String(e.target.value || '');
+  if (!appid || appid === DEV_CURRENT) return;
+  /**
+   * 只切「面板在看哪一只」，不动本机配置里绑的那只。
+   * 后面所有操作（改配置、改沙箱名单）都读 `DEV_CURRENT`，所以切完直接重拉一遍即可。
+   */
+  DEV_CURRENT = appid;
+  await loadDevBot(appid);
+  await loadDevScope(appid);
+});
+
 async function loadDevBots() {
   let st;
   try {
@@ -9772,6 +10694,7 @@ async function loadDevBots() {
   paintDevBound();
   $('#devBotsBox').hidden = false;
   $('#devBotCount').textContent = st?.botCount == null ? '' : `账号下共 ${st.botCount} 只`;
+  paintDevBotPick(st);
 
   if (st?.state === 'ready') {
     if (devWakeTimer) { clearTimeout(devWakeTimer); devWakeTimer = null; }
@@ -10994,7 +11917,11 @@ async function refreshSandbox() {
     .reverse()
     .map((m) => {
       const t = new Date(Number(m.at) || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
-      return `<div class="log-line"><span class="t">${escapeHtml(t)}</span><span class="tag">${escapeHtml(m.userName || m.userId || '')}</span><span class="m">${escapeHtml(m.content || '')}</span></div>`;
+      // 方向前缀：← 入站（人说的话）、→ 出站（机器人回的）。不做左右气泡——
+      // 这一页的用途是「看清机器人到底回了什么」，气泡会把长文本挤成窄条。
+      const out = m.direction === 'out';
+      const who = (out ? '→ ' : '← ') + (m.userName || m.userId || '');
+      return `<div class="log-line ${out ? 'sb-out' : 'sb-in'}"><span class="t">${escapeHtml(t)}</span><span class="tag">${escapeHtml(who)}</span><span class="m">${escapeHtml(m.content || '')}</span></div>`;
     })
     .join('');
   // 新消息来了就滚到底
@@ -11585,6 +12512,141 @@ async function chatOpenSession(s, { keepScroll = false } = {}) {
   chatApplySeenSplit();
 }
 
+/**
+ * 「查询」「账本」的结果行点一下就跳到聊天页那条消息。
+ *
+ * 以前搜到一条只能看到一行文本：想看上下文得自己切到聊天页、找到会话、
+ * 再凭时间一路往上翻——搜到了等于没搜到。这里一次点到位：
+ * 切页 → 切群聊/私聊 → 打开会话 → 翻到那条 → 高亮一下。
+ *
+ * 目标消息可能远早于「最近 50 条」，所以要按 `hasMore` 往前补页；
+ * 但**必须设上限**：一年前的记录最多补 CHAT_JUMP_MAX_PAGES 页，
+ * 补不到就老实说「这条太早」，不能把面板拖死。
+ */
+const CHAT_JUMP_MAX_PAGES = 12;
+
+async function openChatAt({ kind = 'group', chatId = '', seq = 0, name = '' } = {}) {
+  const id = String(chatId ?? '').trim();
+  if (!id) return;
+  const wantSeq = Number(seq) || 0;
+  const wantKind = String(kind ?? '') === 'c2c' ? 'c2c' : 'group';
+
+  activateTab('chat');
+  /**
+   * activateTab 里聊天的初始化走 `setTimeout(0)`（那时 chat 常量才存在），
+   * 它结尾会 `chatScrollToLatest()` 把位置贴到底——必须等它跑完再跳，
+   * 否则刚跳过去就被贴回底部。两个 tick 兜住 rAF 之前的时序。
+   */
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => requestAnimationFrame(r));
+
+  if (chat.kind !== wantKind) {
+    /** 复用群聊/私聊切换的那套状态清理，避免把上一个会话的消息带过来 */
+    const btn = $(`.chat-kind[data-kind="${wantKind}"]`);
+    chat.kind = wantKind;
+    $$('.chat-kind').forEach((x) => x.classList.toggle('active', x === btn));
+    chat.current = null;
+    chat.msgs = [];
+    $('#chatTitle') && ($('#chatTitle').textContent = '');
+    $('#chatComposer') && ($('#chatComposer').hidden = true);
+    $('#chatHead') && ($('#chatHead').hidden = true);
+    $('#chatEmpty') && ($('#chatEmpty').hidden = false);
+    $('#tab-chat')?.querySelector('.chat-body')?.classList.remove('chat-detail');
+  }
+
+  await chatLoadSessions();
+  /**
+   * 会话列表只覆盖「有记录且没过期」的会话；搜到的很老会话可能不在里面，
+   * 这时现造一个——`chatOpenSession` 只用到 kind / chatId / name 三个字段。
+   */
+  const sess = chat.sessions.find((x) => String(x?.chatId) === id)
+    ?? { kind: wantKind, chatId: id, name: String(name || id).slice(0, 40), count: 0, last: '', at: 0, pinned: false, time: '' };
+  await chatOpenSession(sess);
+  if (!wantSeq) return;
+
+  /** 目标不在最近这批里就往前补页；`chatLoadHistory` 会 prepend 并重绘 */
+  const findIdx = () => chat.msgs.findIndex((m) => Number(m?.seq) === wantSeq);
+  let idx = findIdx();
+  let pages = 0;
+  while (idx < 0 && chat.hasMore && pages < CHAT_JUMP_MAX_PAGES) {
+    await chatLoadHistory();
+    pages += 1;
+    idx = findIdx();
+  }
+  if (idx < 0) {
+    toast(`这条消息太早，只加载到 ${chat.msgs.length} 条，没能定位`, 'warn');
+    return;
+  }
+
+  const box = $('#chatMsgs');
+  if (!box) return;
+  const key = chatMsgKey(chat.msgs[idx]);
+  chat.follow = false;
+  chat.newCount = 0;
+  /**
+   * 目标可能不在当前虚拟窗口里（大会话只渲染 80 条）：先把窗口挪过去再滚。
+   * 落点放屏幕正中，别贴到最顶——`scrollTop < 40` 会触发「继续往前加载」，
+   * 一进页面就自己翻历史，会让人以为跳错了地方。
+   */
+  const place = () => {
+    const el = box.querySelector(`.chat-msg[data-key="${CSS.escape(key)}"]`);
+    if (!el) return null;
+    box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top
+      - Math.round((box.clientHeight - el.offsetHeight) / 2);
+    return el;
+  };
+  let el = place();
+  if (!el) {
+    chat.vstart = Math.max(0, Math.min(idx - Math.floor(CHAT_VWIN / 3), Math.max(0, chat.msgs.length - CHAT_VWIN)));
+    chatPaintMsgs();
+    await new Promise((r) => requestAnimationFrame(r));
+    el = place();
+  }
+  chatPaintNewTip();
+  if (!el) return;
+  /** 高亮两秒：翻过来一眼能认出是哪条，不用再数时间。复用引用跳转那套 `chat-hit` */
+  el.classList.add('chat-hit');
+  setTimeout(() => el.classList.remove('chat-hit'), 2200);
+}
+
+/** 结果表整行可点：事件委托，翻页新插入的行不用重新绑 */
+function bindJumpRows(sel) {
+  $(sel)?.addEventListener('click', (e) => {
+    /** 表格行是 `tr[data-chat]`，统计页的排行是 `div.stat-row[data-chat]` */
+    const tr = e.target?.closest?.('tr[data-chat], .stat-row[data-chat]');
+    if (!tr || !tr.dataset.chat) return;
+    /** 点「重试」这类行内按钮时不跳转，让按钮自己的 handler 干活 */
+    if (e.target.closest('button, a')) return;
+    /** 点了「可复制」单元格：复制优先，别顺手跳页（document 上的复制监听比这里晚，拦不住） */
+    if (e.target.closest('td[data-copy]')) return;
+    openChatAt({
+      kind: tr.dataset.kind,
+      chatId: tr.dataset.chat,
+      seq: tr.dataset.seq,
+      name: tr.dataset.name,
+    }).catch((err) => toast(`跳转失败：${errText(err)}`, 'error'));
+  });
+}
+bindJumpRows('#srchRows');
+bindJumpRows('#ledgerRows');
+bindJumpRows('#statsTopChats');
+
+/**
+ * 单元格点了就复制。
+ *
+ * 面板里到处是 openid、群号、请求 ID 这类长串：显示时截断成 `abc123…`，
+ * 想拿去别处用只能手动选中——而这些格子往往还是表格里的，一拖就串行。
+ * 约定：`<td data-copy="完整值">` 单击写剪贴板，`title` 里挂完整值备查。
+ */
+document.addEventListener('click', async (e) => {
+  const cell = e.target?.closest?.('td[data-copy]');
+  if (!cell) return;
+  const v = String(cell.dataset.copy || '');
+  if (!v) return;
+  const ok = await copyToClipboard(v);
+  toast(ok ? '已复制' : '复制失败，请手动选中', ok ? 'ok' : 'error');
+});
+
 async function chatLoadHistory({ reset = false, keepScroll = false } = {}) {
   if (!chat.current) return;
   /**
@@ -11658,6 +12720,24 @@ function chatRefreshLastMsgId() {
   chat.current.lastMsgId = last ? String(last.msgId) : '';
 }
 
+/**
+ * 被动回复用的 `msg_id`：**只能是别人发的消息**。
+ *
+ * 官方被动回复的 `msg_id` 是「用户发给机器人那条」的官方 id，拿机器人自己发出去
+ * 的 id 去回复官方不认。所以：
+ *   · 引用的是**别人的**消息 → 用被引用那条（回复关系最准，窗口也按那条算）
+ *   · 引用的是**自己的**消息 → 引用关系照旧走 `message_reference`，
+ *     被动标识退回本会话最新一条**用户**消息；一条都没有就不带（走主动）
+ *
+ * 不这么分的话，「引用机器人自己刚说的话」会拿自己的 id 当被动标识，
+ * 官方要么报错要么当成主动消息——用户看到的是「引用自己消息发不出去」。
+ */
+function chatPassiveMsgId() {
+  const q = chat.quote;
+  if (q?.msgId && !q.self) return String(q.msgId);
+  return String(chat.current?.lastMsgId || '');
+}
+
 function chatDedupe(list) {
   const seen = new Set();
   const out = [];
@@ -11668,6 +12748,36 @@ function chatDedupe(list) {
     out.push(m);
   }
   return out.sort((a, b) => (Number(a?.at) || 0) - (Number(b?.at) || 0));
+}
+
+/**
+ * 给 `refMsgIdx` 补上 `refMsgId`。
+ *
+ * 引用条要跳转，靠的是被引用那条的**官方 msgId**（`data-ref`）。但两个来源里
+ * 只有一个是全的：
+ *   · `/api/ledger/chat` 会按 `ref_msg_idx` 反查好 `refMsgId`；
+ *   · **SSE 实时推送只带 `refMsgIdx`**（消息序号），没有 `msgId`。
+ *
+ * 于是刚推过来的消息点引用条就是「被引用的消息不在已加载范围内」——因为
+ * `data-ref` 是空串。这里用内存里的消息按 `msgIdx → msgId` 建一次索引补齐。
+ *
+ * 被引用那条不在内存（更早的页）就补不上，点击时的提示是对的。
+ */
+function chatLinkRefIds(list) {
+  const byIdx = new Map();
+  for (const m of list) {
+    const idx = String(m?.msgIdx || '').trim();
+    const id = String(m?.msgId || '').trim();
+    if (idx && id) byIdx.set(idx, id);
+  }
+  for (const m of list) {
+    if (m?.refMsgId) continue;
+    const idx = String(m?.refMsgIdx || '').trim();
+    if (!idx) continue;
+    const id = byIdx.get(idx);
+    if (id) m.refMsgId = id;
+  }
+  return list;
 }
 
 /**
@@ -11789,10 +12899,67 @@ function chatHighlightAt(text) {
   return out.replace(/\u0000(\d+)\u0000/g, (_, i) => real[Number(i)] ?? '');
 }
 
-/** Ark 卡片渲染：把官方 kv 按 key 排成可读列表（对齐锅巴的模板说明） */
+/**
+ * Ark 卡片渲染。
+ *
+ * 两种形状都得认：
+ *
+ *   · **出站 / 官方元素**：`{ template_id, kv: [{key, value, obj}] }`；
+ *   · **入站**（`parseArk()` → `safeArk()`）：扁平字段
+ *     `{ type, name, prompt, title, desc, url, fields }`，**没有 kv**。
+ *
+ * 以前只认第一种，于是群里每张卡片（小黑盒 / B 站 / 小程序分享）都渲染成
+ * 「Ark 卡片 · 模板 0」加一句「（无内容）」——2026-12-03 主人截图报的就是这个。
+ */
 function chatArkHtml(ark) {
-  const tpl = Number(ark?.template_id) || 0;
-  const kv = Array.isArray(ark?.kv) ? ark.kv : [];
+  if (!ark || typeof ark !== 'object') return '';
+  const tpl = Number(ark.template_id) || 0;
+  const kv = Array.isArray(ark.kv) ? ark.kv : [];
+  /** 只放行 http(s)，挡 `javascript:` 等点击型 XSS */
+  const safeUrl = (u) => {
+    try {
+      const x = new URL(String(u || ''));
+      return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : '';
+    } catch { return ''; }
+  };
+
+  /** 入站：扁平字段，按 QQ 那张分享卡片的样子排（标题 / 描述 / 缩略图 / 来源） */
+  if (!kv.length) {
+    const f = ark.fields && typeof ark.fields === 'object' ? ark.fields : {};
+    const title = String(ark.title || f.title || '').trim();
+    const desc = String(ark.desc || f.desc || '').trim();
+    const tag = String(f.tag || '').trim();
+    const url = safeUrl(ark.url || f.jump_url);
+    /** 缩略图：官方 news 模板放在 `preview`，各家的叫法不统一，能认的都认 */
+    const pic = safeUrl(f.preview || f.pic || f.pic_url || f.image || '');
+    const PIC_KEYS = ['preview', 'pic', 'pic_url', 'image'];
+    /** fields 里其它可读字段也排出来，别让信息白白丢掉 */
+    const extra = Object.entries(f)
+      .filter(([k, v]) => !['title', 'desc', 'tag', 'jump_url', ...PIC_KEYS].includes(k) && typeof v === 'string' && v.trim())
+      .map(([k, v]) => `<div class="chat-ark-row"><span class="chat-ark-k">${escapeHtml(k)}</span><span class="chat-ark-v">${escapeHtml(v)}</span></div>`)
+      .join('');
+    const body = [
+      title ? `<div class="chat-card-t">${escapeHtml(title)}</div>` : '',
+      desc ? `<div class="chat-card-d">${escapeHtml(desc)}</div>` : '',
+      extra,
+      tag ? `<div class="chat-card-src">${escapeHtml(tag)}</div>` : '',
+    ].join('');
+    if (!body) return '';
+    /**
+     * 对齐 QQ：**整张卡片就是链接**（点哪儿都能跳），不再在下面挂一行裸 URL
+     * ——那行长链接比卡片本身还抢眼，而且 QQ 那边从来不显示。
+     * `name`（「图文H5」这类内部类型名）也不显示，只留 tag 当来源。
+     */
+    const thumb = pic
+      ? `<img class="chat-card-pic" src="${escapeHtml(pic)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+      : '';
+    const cls = 'chat-ark-card chat-card';
+    const inner = `<div class="chat-card-row">${thumb}<div class="chat-card-body">${body}</div></div>`;
+    return url
+      ? `<a class="${cls} chat-card-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${inner}</a>`
+      : `<div class="${cls}">${inner}</div>`;
+  }
+
   const rows = kv.filter((k) => k?.value || k?.obj).map((k) => {
     let val = escapeHtml(String(k.value ?? ''));
     if (Array.isArray(k?.obj) && k.obj.length) {
@@ -11800,14 +12967,10 @@ function chatArkHtml(ark) {
         const items = Array.isArray(o?.obj_kv) ? o.obj_kv : [];
         const desc = items.find((x) => x?.key === 'desc')?.value || '';
         const link = items.find((x) => x?.key === 'link')?.value || '';
-        /** 只放行 http(s)，挡 javascript: 等点击型 XSS */
-        let linkHtml = '';
-        try {
-          const u = new URL(String(link));
-          if (u.protocol === 'https:' || u.protocol === 'http:') {
-            linkHtml = ` <a href="${escapeHtml(u.href)}" target="_blank" rel="noopener noreferrer">链接</a>`;
-          }
-        } catch { /* 非法链接不输出 */ }
+        const href = safeUrl(link);
+        const linkHtml = href
+          ? ` <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">链接</a>`
+          : '';
         return `<div class="chat-ark-list-item">${escapeHtml(String(desc))}${linkHtml}</div>`;
       }).join('');
     }
@@ -11876,10 +13039,22 @@ function chatBubbleHtml(m) {
    * **不能用 `m.card`**：那是账本的群名片字段（`authorCard`），
    * 拿它判断会把每条带群名片的消息都渲染成一张空卡片。
    */
-  if (m?.tuwenCard) parts.push(chatCardHtml(m.tuwenCard));
-  if (m?.ark) parts.push(chatArkHtml(m.ark));
+  /**
+   * 卡片画出来之后，正文里官方给的 `[卡片消息] 图文H5\n摘要: …` 描述就是
+   * 重复信息（同一份 title/desc 再来一遍）。`cardDrawn` 用来把它剥掉。
+   */
+  let cardDrawn = false;
+  if (m?.tuwenCard) {
+    const h = chatCardHtml(m.tuwenCard);
+    if (h) { parts.push(h); cardDrawn = true; }
+  }
+  if (m?.ark) {
+    const h = chatArkHtml(m.ark);
+    if (h) { parts.push(h); cardDrawn = true; }
+  }
 
-  const text = String(m?.content || '');
+  let text = String(m?.content || '');
+  if (cardDrawn && /^\[卡片消息\]/.test(text)) text = '';
   const raw = String(m?.contentRaw || '');
   const els0 = Array.isArray(m?.elements) ? m.elements : [];
   const hasStructuredForward = els0.some((e) => e?.type === 'chatRecord');
@@ -11965,26 +13140,46 @@ function chatBubbleHtml(m) {
     let cursor = 0;
     PH.lastIndex = 0;
     let m2;
-    const pushText = (chunk) => {
+    /**
+     * 行内流：文字和表情回退必须落在**同一个** block 里。
+     *
+     * `.chat-bubble > .chat-text` 是 `display:block`。以前每个 `【表情: x】`
+     * 各自包一层 chat-text，于是 `私发就好了【表情】【表情】` 被拆成三行，
+     * 两个表情竖着排（QQ 里是横排）。现在攒进一个 flow，遇到图片才断开。
+     */
+    let flow = [];
+    const flushFlow = () => {
+      if (!flow.length) return;
+      const html = flow.join('');
+      flow = [];
+      parts.push(`<span class="chat-text${recalled ? ' is-recalled' : ''}">${html}</span>`);
+    };
+    const pushFlow = (chunk) => {
+      if (forwardText) return;
       const t = String(chunk || '').trim();
-      if (t && !forwardText) parts.push(`<span class="chat-text${recalled ? ' is-recalled' : ''}">${chatRenderInlineFaces(chatHighlightAt(t))}</span>`);
+      if (t) flow.push(chatRenderInlineFaces(chatHighlightAt(t)));
     };
     while ((m2 = PH.exec(text)) !== null) {
-      pushText(text.slice(cursor, m2.index));
+      pushFlow(text.slice(cursor, m2.index));
       /** 图比占位符少时，后面的占位符不能凭空消失：
        *  `【表情: 名字】` 回退成内置小黄脸图，`[图片]` 回退成「未留存」占位块 */
       const a = imgs.shift();
       const html = a ? imgHtmlOf(a) : '';
-      if (html) { parts.push(html); used.add(a); }
-      else if (/^【表情/.test(m2[0])) {
+      if (html) {
+        flushFlow();
+        parts.push(html);
+        used.add(a);
+      } else if (/^【表情/.test(m2[0])) {
         /** 名字在表里就染成小黄脸；不在表里时原样保留文字，不能吞掉 */
-        parts.push(`<span class="chat-text">${chatRenderInlineFaces(escapeHtml(m2[0]))}</span>`);
+        flow.push(chatRenderInlineFaces(escapeHtml(m2[0])));
       } else if (/^\[图片/.test(m2[0])) {
+        flushFlow();
         parts.push('<span class="chat-img-wrap is-lost" title="这张图发送时没有存档，原始链接也已过期"></span>');
       }
       cursor = m2.index + m2[0].length;
     }
-    pushText(text.slice(cursor));
+    pushFlow(text.slice(cursor));
+    flushFlow();
     /** 多出来的图片跟在文字后面 */
     for (const a of imgs) { const html = imgHtmlOf(a); if (html) { parts.push(html); used.add(a); } }
     /** 只跳过已渲染的图片；视频/语音/文件仍由主循环处理（不改原数组） */
@@ -12337,7 +13532,7 @@ function chatPaintMsgs() {
   const anchor = chat.follow ? null : chatCaptureAnchor(box);
   const wasAtBottom = chat.follow || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   chat.painting = true;
-  chat.msgs = chatDedupe(chat.msgs);
+  chat.msgs = chatLinkRefIds(chatDedupe(chat.msgs));
   const total = chat.msgs.length;
   /** 小会话全渲染；大会话只渲染窗口 [start, end) */
   let start = 0, end = total;
@@ -12465,7 +13660,13 @@ async function chatMenuAction(action, m) {
     const text = String(m?.content || '');
     navigator.clipboard?.writeText(text).then(() => toast('已复制', 'ok'));
   } else if (action === 'quote') {
-    chat.quote = { msgId: m?.msgId || '', text: String(m?.content || '').slice(0, 60) };
+    /**
+     * `self` 要记下来：引用自己的消息时，**引用关系照旧**（`message_reference`），
+     * 但**不能拿它当被动回复的 `msg_id`**——官方被动回复要的是「用户发给机器人
+     * 那条」的 id，机器人自己发出去的 id 传过去会被当成无效/走主动。
+     * 具体取值见 `chatPassiveMsgId()`。
+     */
+    chat.quote = { msgId: m?.msgId || '', text: String(m?.content || '').slice(0, 60), self: m?.self === true };
     const q = $('#chatQuote');
     if (q) {
       q.hidden = false;
@@ -12993,7 +14194,7 @@ async function chatSendText(text) {
     requestId: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     markdown: { content: String(text || '') },
   };
-  const replyId = chat.quote?.msgId || chat.current?.lastMsgId || '';
+  const replyId = chatPassiveMsgId();
   if (replyId) body.msgId = replyId;
   try {
     const r = await api('/api/send', { method: 'POST', body: JSON.stringify(body) });
@@ -13399,7 +14600,7 @@ async function chatSend() {
      *   · 没引用   → 用本会话最新一条官方 msgId 回
      * 后端 outbound 在超出被动窗口时会自动降级成主动消息，不用前端判断。
      */
-    const replyId = chat.quote?.msgId || chat.current?.lastMsgId || '';
+    const replyId = chatPassiveMsgId();
     if (replyId) body.msgId = replyId;
     if (chat.quote?.msgId) {
       body.messageReference = { message_id: chat.quote.msgId };
@@ -14505,9 +15706,28 @@ function chatBind() {
     /** 引用条：滚到被引用消息并高亮 */
     const ref = e.target?.closest?.('.chat-quote-ref');
     if (ref) {
-      const id = ref.dataset.ref || '';
-      const target = id && [...document.querySelectorAll('#chatMsgs .chat-msg')]
-        .find((el) => chat.msgs.find((m) => chatMsgKey(m) === el.dataset.key)?.msgId === id);
+      const id = String(ref.dataset.ref || '');
+      if (!id) {
+        /** SSE 刚推来、还没来得及补 `refMsgId`（或者被引用那条根本不在账本里） */
+        toast('这条引用没有可跳转的原文', 'ok');
+        return;
+      }
+      /**
+       * 先在**内存**里定位，再找 DOM。
+       *
+       * 以前直接遍历已渲染的 `.chat-msg`——但大会话只渲染虚拟窗口里的 80 条
+       * （`CHAT_VWIN`），被引用的那条明明已经加载、只是不在窗口里，也会被
+       * 报成「不在已加载范围内」。先按 msgId 找到下标，必要时把窗口挪过去重绘。
+       */
+      const idx = chat.msgs.findIndex((m) => String(m?.msgId || '') === id);
+      if (idx < 0) { toast('被引用的消息不在已加载范围内', 'ok'); return; }
+      if (idx < chat.renderStart || idx >= chat.renderStart + CHAT_VWIN) {
+        chat.follow = false;
+        chat.vstart = Math.max(0, Math.min(idx - Math.floor(CHAT_VWIN / 3), Math.max(0, chat.msgs.length - CHAT_VWIN)));
+        chatPaintMsgs();
+      }
+      const key = chatMsgKey(chat.msgs[idx]);
+      const target = [...document.querySelectorAll('#chatMsgs .chat-msg')].find((el) => el.dataset.key === key);
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
         target.classList.add('chat-hit');

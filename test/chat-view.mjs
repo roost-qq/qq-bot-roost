@@ -140,6 +140,27 @@ test('Ark 图片字段：能从表情库选、能粘贴，最终填公网地址'
   assert.match(css, /\.chat-ark-field\.is-img \.chat-ark-thumb/, '缩略图样式');
 });
 
+test('引用跳转：SSE 只带 refMsgIdx，渲染前要补 refMsgId', () => {
+  const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  /**
+   * 引用条跳转靠 `data-ref`（被引用那条的官方 msgId）。
+   * `/api/ledger/chat` 会按 `ref_msg_idx` 反查好 `refMsgId`，但 **SSE 实时推送
+   * 只带 `refMsgIdx`**——刚推过来的消息点引用条就是「被引用的消息不在已加载范围内」，
+   * 因为 `data-ref` 是空串。
+   */
+  assert.match(app, /refMsgIdx: String\(m\?\.refMsgIdx \|\| ''\), quoted: String\(m\?\.quoted \|\| ''\)/, 'SSE 带 refMsgIdx');
+  assert.match(app, /function chatLinkRefIds/, '要有按 msgIdx 反查 msgId 的补全函数');
+  assert.match(app, /chat\.msgs = chatLinkRefIds\(chatDedupe\(chat\.msgs\)\)/, '每次渲染前补一次');
+  /** 补不上（被引用那条不在内存）就保持空，点击提示才是对的 */
+  assert.match(app, /if \(m\?\.refMsgId\) continue/, '已有的不覆盖');
+  /**
+   * 跳转要先在**内存**里定位，再找 DOM：大会话只渲染 80 条虚拟窗口，
+   * 被引用那条已加载但不在窗口里，不该被报成「不在已加载范围内」。
+   */
+  assert.match(app, /const idx = chat\.msgs\.findIndex\(\(m\) => String\(m\?\.msgId \|\| ''\) === id\)/, '先在内存里找');
+  assert.match(app, /chat\.vstart = Math\.max\(0, Math\.min\(idx - Math\.floor\(CHAT_VWIN \/ 3\)/, '必要时挪虚拟窗口');
+});
+
 test('出站引用：自己发的引用回复也要有引用条', () => {
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   const ob = fs.readFileSync(path.resolve('ts-src/outbound.ts'), 'utf8');
@@ -245,10 +266,18 @@ test('刷新后 #chat 不卡加载中：初始化走 activateTab 而非 click', 
 test('自动被动回复：无开关，引用优先否则用最新消息，超窗由后端降级', () => {
   const appSrc = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.resolve('web/index.html'), 'utf8');
+  const serverSrc = fs.readFileSync(path.resolve('src/web/server.js'), 'utf8');
   assert.doesNotMatch(htmlSrc, /chatPassive/, 'msg_id 回复开关已去掉');
-  assert.match(appSrc, /const replyId = chat\.quote\?\.msgId \|\| chat\.current\?\.lastMsgId/,
-    '引用优先，没引用用最新消息');
+  assert.match(appSrc, /const replyId = chatPassiveMsgId\(\)/, '统一走 chatPassiveMsgId');
   assert.match(appSrc, /function chatRefreshLastMsgId/, '要有取最新 msgId 的函数');
+  /**
+   * 引用**自己发的**消息时，不能拿自己的 msg_id 当被动标识——官方只认用户发来的那条。
+   * 引用关系照旧（message_reference），被动标识退回最新一条用户消息。
+   */
+  assert.match(appSrc, /if \(q\?\.msgId && !q\.self\) return String\(q\.msgId\)/, '引用自己时退回最新用户消息');
+  assert.match(appSrc, /self: m\?\.self === true/, '引用时记下是不是自己发的');
+  /** 后端也要防：出站行（userId 为空）的 at 不能当被动窗口锚点 */
+  assert.match(serverSrc, /if \(hit && String\(hit\.userId \?\? ''\)\.trim\(\)\)/, '出站消息不当被动锚点');
   /** 降级在后端 outbound：超被动窗口自动改主动，前端不做判断 */
   const outbound = fs.readFileSync(path.resolve('src/outbound.js'), 'utf8');
   assert.match(outbound, /downgradeToActive !== false/, '降级默认开启');
@@ -331,7 +360,14 @@ test('图文卡片 msg_type=8：和 Ark 放同一个下拉，走 card 字段', (
   /** 气泡渲染 + 乐观气泡 */
   assert.match(app, /function chatCardHtml/, '气泡渲染函数');
   assert.match(app, /if \(e\?\.card\) parts\.push\(chatCardHtml\(e\.card\)\)/, '入站 elements 里的 card');
-  assert.match(app, /if \(m\?\.tuwenCard\) parts\.push\(chatCardHtml\(m\.tuwenCard\)\)/, '出站乐观气泡');
+  assert.match(app, /if \(m\?\.tuwenCard\) \{\s*\n\s*const h = chatCardHtml\(m\.tuwenCard\)/, '出站乐观气泡');
+  /**
+   * 入站 ark 是 `safeArk()` 的扁平字段（`name/title/desc/url/fields`），
+   * 没有 `kv`。只认 `kv` 会让每张卡片渲染成「Ark 卡片 · 模板 0 ·（无内容）」。
+   */
+  assert.match(app, /if \(!kv\.length\) \{/, 'ark 兼容扁平字段');
+  assert.match(app, /String\(ark\.title \|\| f\.title \|\| ''\)/, '扁平 title');
+  assert.match(app, /if \(cardDrawn && \/\^\\\[卡片消息\\\]\//, '卡片画出来后剥掉正文里的重复描述');
   /**
    * 回归：账本里的 `m.card` 是**群名片**。之前拿它判断图文卡片，
    * 结果每条带群名片的消息都被画成一张「图文卡片（无内容）」。
@@ -1048,7 +1084,13 @@ test('正文占位符位置插图：111【表情】222 → 111 / 图 / 222（对
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   assert.match(app, /const PH = \/\\\[图片\(\?:\[\^\\\]\]\\*\)\?\\\]\\|【表情:\[\^】\]\*】\/g/, '识别两类占位符');
   assert.match(app, /const a = imgs\.shift\(\)/, '占位符位置取图片');
-  assert.match(app, /pushText\(text\.slice\(cursor\)\)/, '分段文字保留');
+  assert.match(app, /pushFlow\(text\.slice\(cursor\)\)/, '分段文字保留');
+  /**
+   * 文字和表情回退必须落进**同一个** `chat-text`（display:block），
+   * 否则 `私发就好了【表情】【表情】` 会被拆成三行、表情竖着排。
+   */
+  assert.match(app, /const flushFlow = \(\) =>/, '行内流聚合器');
+  assert.ok(app.includes('flow.push(chatRenderInlineFaces(escapeHtml(m2[0])))'), '表情回退进同一行内流');
   /** 别改原始 media 数组，否则重绘图片丢失 */
   assert.ok(!app.includes('media.length = 0'), '不改原数组');
 });

@@ -131,6 +131,23 @@ export function placeholderOf(msg) {
     const t = String(msg.ark.title ?? msg.ark.desc ?? '').trim();
     return t ? `[卡片:${t.slice(0, 30)}]` : '[卡片]';
   }
-  if (Array.isArray(msg?.elements) && msg.elements.length) return '[合并转发]';
+  if (Array.isArray(msg?.elements) && msg.elements.length) {
+    /**
+     * **只有 102 聊天记录才是合并转发。**
+     *
+     * 以前这里只判 `elements.length`，于是 **103 引用消息**也被记成
+     * `[合并转发]`——用户「@机器人 + 引用某条消息」发的就是 103，面板上
+     * 看着像发了张转发卡片，实际只是引用了一条消息（用户报的
+     * 「@机器人怎么变成了合并转发」就是这个）。
+     */
+    if (msg.elements.some((e) => e?.type === 'chatRecord')) return '[合并转发]';
+    /**
+     * 纯引用 / 纯 @ 没有正文（官方会把正文放在 `content` 的 `<@openid>` 里，
+     * 清洗后是空串）：给个短占位，别让账本留空串——面板会是一行空白，
+     * `chat_look` 也看不出他发过话。
+     */
+    if (msg.elements.some((e) => e?.type === 'quote')) return '[引用]';
+    return '[消息]';
+  }
   return '';
 }
