@@ -152,6 +152,33 @@ test('表情与未知附件：face 段 + file 段，正文里的人话标记不�
   assert.match(rawMessageOf(segs), /\[CQ:face,id=187\]/);
 });
 
+test('表情包不转 face 段：faceType=6 的 faceId=0 不是「惊讶」', () => {
+  const segs = segmentsOf(
+    baseMsg({
+      content: '[表情包]',
+      raw: { content: '<faceType=6,faceId="0",ext="eyJ0ZXh0IjoiIn0=">' },
+    }),
+    stubIds(),
+    SELF_UIN,
+  );
+  // 表情包是另一套 id 空间，塞进 face 段客户端会画出不相干的黄脸
+  assert.equal(segs.find((s) => s.type === 'face'), undefined);
+  assert.equal(segs.find((s) => s.type === 'text')?.data.text, '[表情包]');
+});
+
+test('惊讶（faceId=0）是合法小黄脸，不能被 filter(Boolean) 吞掉', () => {
+  const segs = segmentsOf(
+    baseMsg({
+      content: '【表情: 惊讶】',
+      raw: { content: '<faceType=1,faceId="0">' },
+    }),
+    stubIds(),
+    SELF_UIN,
+  );
+  assert.deepEqual(segs.find((s) => s.type === 'face')?.data, { id: '0' });
+  assert.match(rawMessageOf(segs), /\[CQ:face,id=0\]/);
+});
+
 test('102 聊天记录 → forward 段；get_forward_msg 能按 id 拉回节点', async () => {
   const ids = stubIds({ users: { A: 2014433751, B: 2014433752 } });
   const segs = segmentsOf(

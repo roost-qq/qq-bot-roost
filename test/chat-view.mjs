@@ -360,7 +360,14 @@ test('图文卡片 msg_type=8：和 Ark 放同一个下拉，走 card 字段', (
   /** 气泡渲染 + 乐观气泡 */
   assert.match(app, /function chatCardHtml/, '气泡渲染函数');
   assert.match(app, /if \(e\?\.card\) parts\.push\(chatCardHtml\(e\.card\)\)/, '入站 elements 里的 card');
-  assert.match(app, /if \(m\?\.tuwenCard\) parts\.push\(chatCardHtml\(m\.tuwenCard\)\)/, '出站乐观气泡');
+  assert.match(app, /if \(m\?\.tuwenCard\) \{\s*\n\s*const h = chatCardHtml\(m\.tuwenCard\)/, '出站乐观气泡');
+  /**
+   * 入站 ark 是 `safeArk()` 的扁平字段（`name/title/desc/url/fields`），
+   * 没有 `kv`。只认 `kv` 会让每张卡片渲染成「Ark 卡片 · 模板 0 ·（无内容）」。
+   */
+  assert.match(app, /if \(!kv\.length\) \{/, 'ark 兼容扁平字段');
+  assert.match(app, /String\(ark\.title \|\| f\.title \|\| ''\)/, '扁平 title');
+  assert.match(app, /if \(cardDrawn && \/\^\\\[卡片消息\\\]\//, '卡片画出来后剥掉正文里的重复描述');
   /**
    * 回归：账本里的 `m.card` 是**群名片**。之前拿它判断图文卡片，
    * 结果每条带群名片的消息都被画成一张「图文卡片（无内容）」。
@@ -1077,7 +1084,13 @@ test('正文占位符位置插图：111【表情】222 → 111 / 图 / 222（对
   const app = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
   assert.match(app, /const PH = \/\\\[图片\(\?:\[\^\\\]\]\\*\)\?\\\]\\|【表情:\[\^】\]\*】\/g/, '识别两类占位符');
   assert.match(app, /const a = imgs\.shift\(\)/, '占位符位置取图片');
-  assert.match(app, /pushText\(text\.slice\(cursor\)\)/, '分段文字保留');
+  assert.match(app, /pushFlow\(text\.slice\(cursor\)\)/, '分段文字保留');
+  /**
+   * 文字和表情回退必须落进**同一个** `chat-text`（display:block），
+   * 否则 `私发就好了【表情】【表情】` 会被拆成三行、表情竖着排。
+   */
+  assert.match(app, /const flushFlow = \(\) =>/, '行内流聚合器');
+  assert.ok(app.includes('flow.push(chatRenderInlineFaces(escapeHtml(m2[0])))'), '表情回退进同一行内流');
   /** 别改原始 media 数组，否则重绘图片丢失 */
   assert.ok(!app.includes('media.length = 0'), '不改原数组');
 });

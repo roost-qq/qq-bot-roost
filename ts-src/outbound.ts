@@ -380,6 +380,11 @@ export class Outbound {
     this.ledger = ledger;
     this.cfg = cfg;
     this.isOnline = isOnline;
+    /**
+     * mock 沙盒用：发送成功后回调一次，供面板流水显示「回了什么」。
+     * 只在 mock 模式挂，生产路径是 null，判断成本可忽略。
+     */
+    this.onSent = null;
 
     const o = cfg.outbound ?? {};
     // 官方没有「每会话每秒 N 条」这条限制（那只适用于文字子频道），接口级是 100 QPS；
@@ -608,6 +613,24 @@ export class Outbound {
   }
 
   #recordOutbound(opts, r) {
+    /**
+     * 沙盒观察者。放在 ledger 判断**之前**：mock 模式下没有事件账本，
+     * 但面板仍然要看「机器人回了什么」。
+     * 用 try 包死——观察者出错绝不能影响发送本身。
+     */
+    if (this.onSent) {
+      try {
+        this.onSent({
+          kind: String(opts.kind ?? ''),
+          target: String(opts.target ?? ''),
+          content: digestTextOf({
+            ...opts.payload,
+            ...(opts.fileType != null ? { fileType: opts.fileType } : {}),
+          }),
+          id: String(r?.id ?? ''),
+        });
+      } catch { /* 观察者出错不影响发送 */ }
+    }
     if (!this.ledger?.append) return;
     try {
       const rec = this.ledger.append(

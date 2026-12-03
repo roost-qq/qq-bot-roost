@@ -166,6 +166,20 @@ test('解码：官方 faceType 标签，优先用 ext 里的名字', () => {
   assert.equal(decodeFaceTags('<faceType=1,faceId="9999",ext="!!!notbase64!!!">'), '<faceType=1,faceId="9999",ext="!!!notbase64!!!">');
 });
 
+test('解码：非小黄脸类型不查小黄脸表（表情包 id=0 不许变成「惊讶」）', () => {
+  // 真实报文：表情包 faceType=6、faceId 固定 "0"、ext 是空文本
+  assert.equal(decodeFaceTags('<faceType=6,faceId="0",ext="eyJ0ZXh0IjoiIn0=">'), '[表情包]');
+  // 表情包没带 ext：同样不能落到 faceNameOf(0) = 惊讶
+  assert.equal(decodeFaceTags('<faceType=6,faceId="0">'), '[表情包]');
+  // 真实报文：faceType=4、faceId 空、ext = base64({"text":"[休息]"})
+  assert.equal(decodeFaceTags('<faceType=4,faceId="",ext="eyJ0ZXh0IjoiW+S8keaBr10ifQ==">'), '[表情包: 休息]');
+  // 和真小黄脸混排时各归各的
+  assert.equal(
+    decodeFaceTags('<faceType=6,faceId="0"><faceType=1,faceId="317",ext="eyJ0ZXh0Ijoi6I+c5rGqIn0=">'),
+    '[表情包]【表情: 菜汪】',
+  );
+});
+
 test('解码：ext 里塞超长内容不予采信', () => {
   const long = Buffer.from(JSON.stringify({ text: '一'.repeat(40) })).toString('base64');
   // 名字超过 12 字 → 丢掉 ext，回落到查表（查不到就原样）

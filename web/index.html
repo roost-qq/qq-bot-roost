@@ -296,7 +296,7 @@
         <div class="table-wrap">
           <table>
             <thead><tr><th>openid</th><th>类型</th><th class="num">消息数</th><th>最后活跃</th></tr></thead>
-            <tbody id="chatBody"><tr><td colspan="4" class="empty">暂无数据</td></tr></tbody>
+            <tbody id="chatBody"><tr><td colspan="4" class="empty">还没有消息。机器人上线并收到消息后，这里按会话排行。</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -515,7 +515,8 @@
       <div class="hint">
         成员发 <b>绑定QQ 自己的QQ号</b> → 验证码发到 <b>QQ号@qq.com</b> → 再发
         <b>QQ验证码 6位数字</b> 即完成绑定。收件邮箱由 QQ 号自动拼接，不需要在这里配置。
-        QQ 号已被别人绑定时会直接拒绝；未开通数字邮箱的 QQ 号请找主人用「绑定成员」代绑。
+        QQ 号已被别人绑定时会直接拒绝；未开通数字邮箱的 QQ 号请找主人代绑：
+        <code>绑定成员 @某人 10001</code>（先 @ 要绑的人，再写 QQ 号）。
       </div>
     </div>
   </section>
@@ -1131,7 +1132,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </div>
       </div>
 
-      <div class="box">
+      <div class="box" data-cfg="webui">
         <div class="box-hd"><h3>面板与日志</h3></div>
         <div class="grid2">
           <label>监听地址<input name="webuiHost" placeholder="127.0.0.1"></label>
@@ -1409,10 +1410,13 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box">
       <div class="box-hd">
         <h3>事件订阅与接收</h3>
-        <span class="hint">
-          官方事件全部可接收并转交插件。灰掉的是当前 intents 没订阅，
-          去「配置 → 事件订阅」勾上才会推送
-        </span>
+        <div class="box-hd-right">
+          <span class="hint">
+            官方事件全部可接收并转交插件。灰掉的是当前 intents 没订阅，
+            去「配置 → 事件订阅」勾上才会推送
+          </span>
+          <button type="button" class="btn small" id="btnRefreshEvents" title="重新拉一次事件统计">刷新</button>
+        </div>
       </div>
       <div id="eventSummary" class="event-summary"></div>
       <div class="event-legend">
@@ -1429,14 +1433,17 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box">
       <div class="box-hd">
         <h3>投递账本</h3>
-        <span class="hint">带幂等键的消息发没发出去，这里查得到</span>
+        <div class="box-hd-right">
+          <span class="hint">带幂等键的消息发没发出去，这里查得到</span>
+          <button type="button" class="btn small" id="btnRefreshDelivery" title="重新拉一次投递记录">刷新</button>
+        </div>
       </div>
       <ul class="tips">
         <li><b>已发送</b>确认送达；<b>审核中</b>是主动消息进了审核——既不是成功也不是失败，
           等审核事件回来才会落定</li>
         <li><b>结果未知</b>：超时或进程崩了，我们<b>不知道服务端收没收到</b>。
           这种<b>不会自动重发</b>——宁可让人核对一次，也不重复打扰</li>
-        <li><b>失败</b>：确定没发出去（离线 / 超窗 / 额度 / 限流），可以重试</li>
+        <li><b>失败</b>：确定没发出去（离线 / 超窗 / 额度 / 限流）。记录可凭请求 ID 在日志里定位，本页不支持重发</li>
         <li>只有<b>带幂等键</b>的发送才记账（`qq_send` 那类「一次调用 = 一段话」的）。
           插件直接回一句话不记账，靠 `msg_seq` 天然去重</li>
       </ul>
@@ -1444,9 +1451,9 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>时间</th><th>来源</th><th>会话</th><th>状态</th><th>摘要</th><th class="num">重试</th><th>原因码</th></tr>
+            <tr><th>时间</th><th>来源</th><th>会话</th><th>状态</th><th>摘要</th><th class="num">尝试</th><th>原因码</th><th>请求 ID</th></tr>
           </thead>
-          <tbody id="deliveryBody"><tr><td colspan="7" class="empty">暂无数据</td></tr></tbody>
+          <tbody id="deliveryBody"><tr><td colspan="8" class="empty">没有投递记录。只有带幂等键的发送才记账。</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -2221,9 +2228,10 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         <li>确认机器人是在它<b>运行期间</b>被拉进群的——离线时入群的事件会丢</li>
         <li>看上面「事件统计」：全是 0 说明平台一条都没推过来</li>
       </ol>
-      <div class="form-inline" style="margin-top:12px">
-        <input id="groupInput" placeholder="已知群 openid 时可直接登记">
-        <button class="btn" id="btnAddGroupManual">手动登记</button>
+      <div class="hint" style="margin-top:12px">
+        确认还是看不到，就在上面「手动登记群」里填 openid 直接登记——
+        入口只留一个，免得两个框都能填、行为还不一样。
+        <a href="javascript:void(0)" id="lnkGotoGroupAdd">去登记</a>
       </div>
     </div>
   </section>
@@ -2328,6 +2336,8 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
             <option value="error">仅 error</option>
           </select>
           <label class="switch small"><input type="checkbox" id="autoScroll" checked> 自动滚动</label>
+          <button class="btn small" id="btnCopyLog" title="复制当前筛选下的全部日志">复制全部</button>
+          <button class="btn small" id="btnExportLog" title="导出为 .txt 文件">导出</button>
           <button class="btn small" id="btnClearLog">清屏</button>
       </div>
       <div class="log-legend">

@@ -35,8 +35,19 @@
   /* 文字：深褐而非纯黑 */
   --text: #251d19;
   --text-2: #534b45;
+  /* --muted 是「次级信息」层：在 --panel / --panel-2 上过 AA，
+     但在 --panel-3 上不过（最差 3.69）。所以**不要把承载信息的文字放在
+     panel-3 背景上还用 --muted**——那种场景用 --text-weak。 */
   --muted: #787069;
+  /* --faint 是装饰层：分隔符、禁用态、背景色块、删除线。
+     WCAG 对装饰性文字豁免对比度要求，所以它可以很浅。
+     **承载信息的文字不要用它**，用 --text-weak。 */
   --faint: #a39d97;
+  /* 弱文字：时间戳、placeholder、hint、表格副信息。
+     必须 >=4.5:1，因此不能用 --faint。
+     这里是兜底值（a 配色实测）；支持 color-mix 时由下方 @supports 覆盖成
+     从 --muted 派生，五套配色和自定义 seed 自动跟随。 */
+  --text-weak: #675f59;
   /* 等宽字体 / 成功色：历史代码里有 var 引用，补定义免得悬空 */
   --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
   --success: #2e7d32;
@@ -58,10 +69,20 @@
   --err: #ba2936;
   --err-soft: #ffeae9;
   --err-border: #f3bfbc;
+  /**
+   * 「信息」语义色（中性提示、内建插件标签）。
+   *
+   * 以前这类标签借 `--primary-soft`，于是「选中」和「信息」共用一种底色：
+   * 插件列表里一个内建插件标签和一个被选中的页签长得一模一样。
+   * 主色是品牌色，只该表示「当前 / 主操作」；提示信息用蓝色系分开。
+   */
+  --info: #0b6b8f;
+  --info-soft: #e2f3fa;
+  --info-border: #b6dced;
 
   --log-bg: #fcfaf7;
   --log-hover: #f7f3ee;
-  --log-time: #a39d97;
+  --log-time: var(--text-weak);
   --log-debug: #787069;
 
   /* 模块色：色相拉开，日志里一眼能分开 */
@@ -75,9 +96,29 @@
   --c-slate: #4f5f71;   --c-slate-soft: #ecf1f6;
   --c-pink: #8d3d67;    --c-pink-soft: #ffe8f3;
 
-  --radius: 9px;
-  --radius-sm: 6px;
+  /**
+   * 圆角四档，别再加新值：
+   *   --radius-sm  4px  标签、chip、小徽标
+   *   --radius     8px  卡片、按钮、输入框
+   *   --radius-lg  12px 弹窗、抽屉、导览卡
+   *   999px             胶囊（自己写死，一眼看得出是胶囊）
+   *
+   * 2026-12 之前 style.css 里散着 2/3/4/5/6/7/8/9/10/12/14/16/20 十三种取值，
+   * 相邻两档差 1px 肉眼分不出，却让「这个卡片和那个卡片为什么不一样圆」
+   * 变成每次都要重新想一遍的问题。收敛后只保留这四档。
+   */
+  --radius: 8px;
+  --radius-sm: 4px;
   --radius-lg: 12px;
+
+  /**
+   * 卡片内边距两档，按「信息密度」选，不按页面选：
+   *   --pad-card     16px  统计卡、设置区块（一行里塞得下表格/表单）
+   *   --pad-card-lg  20px  展示型卡片（插件大图视图这类以看为主）
+   * 以前同一个页面上有 14/16/18/20 四种，滚动时行高一直在变。
+   */
+  --pad-card: 16px;
+  --pad-card-lg: 20px;
 
   /* 阴影：暖调、极淡，只用来分层 */
   --shadow-sm: 0 1px 2px rgba(60, 40, 20, .05);
@@ -143,6 +184,26 @@
   --scrollbar-thumb-hover: var(--primary);
 }
 
+/**
+ * 派生覆盖：从 --muted / --primary 算出更精确的值。
+ *
+ * 为什么必须包 @supports：自定义属性的值不做语法校验，不支持的
+ * `color-mix()` 会被原样存下来、在 var() 引用处整条失效，**不会**回退到
+ * 前一行声明。所以不能写「先兜底值再 color-mix」的双声明技巧。
+ *
+ * 必须在 @layer 内部：插到层外就变成层外规则，按层叠规则无条件压过层内
+ * 所有声明，面板配色会整体错乱。
+ */
+@supports (color: color-mix(in oklab, red, blue)) {
+  :root {
+    /* --muted 往 --text 方向压 20%：五套配色最差 4.66（c 的 panel-3） */
+    --text-weak: color-mix(in oklab, var(--muted) 80%, var(--text));
+    /* --primary 直接当文字色时，on --primary-soft 只有 4.45（a 配色）。
+       往 --text 混 12% 压深一档，五套配色全部 >=5.17。 */
+    --primary-text: color-mix(in oklab, var(--primary), var(--text) 12%);
+  }
+}
+
 [data-theme="dark"] {
   color-scheme: dark;
 
@@ -173,6 +234,9 @@
   --text-2: #c8c8c8;
   --muted: #9e9e9e;
   --faint: #747474;
+  /* 暗色下 --text 是浅色，往它混会越混越亮、方向反了，所以给固定值。
+     实测 on --panel/--panel-2/--panel-3 = 5.34 / 4.94 / 4.55。 */
+  --text-weak: #8a8a8a;
 
   /* 主色 = 白：导航高亮 / 链接 / 焦点环；按钮是白底黑字 */
   --primary: #f2f2f2;
@@ -198,11 +262,15 @@
   --err: #f07171;
   --err-soft: #2e1416;
   --err-border: #5e2b2c;
+  /* 信息色：暗色下压深底、提亮字，和 --warn / --err 同一套处理方式 */
+  --info: #7cc6e8;
+  --info-soft: #16323d;
+  --info-border: #2a4d5c;
 
   /* 日志区比页面底再深一档（终端该是最暗的） */
   --log-bg: #070707;
   --log-hover: #171717;
-  --log-time: #5f5f5f;
+  --log-time: var(--text-weak);
   --log-debug: #8a8a8a;
 
   /* 模块色是「按来源区分」的信息色，同样保留 */
@@ -367,11 +435,14 @@ html[data-bg="image"][data-theme="dark"] {
   /* 黑夜：纯 panel 压在深色照片上会糊成一团，抬一档到 panel-2 附近 */
   --panel-solid: #1a1a1a;
   /**
-   * 透明度下限 82%：滑杆仍可往实了调（到 96%），但不允许低于 82%。
-   * 底图是亮色时（照片、浅色插画），78% 的卡片会让 --muted 文字掉到 2:1 左右，
-   * 直接读不出来——主人 2026-11-19 的截图就是这个情况。
+   * 透明度**全程跟随滑杆**（60%–96%）。
+   *
+   * 这里原本是 `clamp(82%, …)`：底图是亮色时 78% 的卡片会让 --muted 掉到
+   * 2:1 左右（2026-11-19 主人截图）。代价是滑杆 60–81 这一段完全没反应，
+   * 看起来就是「不透明度调不动」——2026-12-03 主人要求放开，可读性交给
+   * 用户自己判断（滑杆本身就写着「面板不透明度」）。
    */
-  --glass-alpha: clamp(82%, var(--surface-alpha), 96%);
+  --glass-alpha: var(--surface-alpha, 78%);
   --glass-sheen: color-mix(in srgb, #ffffff 9%, transparent);
   --glass-shadow: 0 10px 30px rgba(0, 0, 0, .38), 0 2px 8px rgba(0, 0, 0, .22);
 }

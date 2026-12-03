@@ -17,8 +17,8 @@ function pick(...vals) {
   return '';
 }
 
-/** 官方入站表情标签：`<faceType=1,faceId="187",ext="…">` */
-const FACE_TAG_RE = /<faceType=(\d+),faceId="(\d+)"(?:,ext="([^"]*)")?\s*\/?>/g;
+/** 官方入站表情标签：`<faceType=1,faceId="187",ext="…">`。`faceId` 可为空串（表情包） */
+const FACE_TAG_RE = /<faceType=(\d+),faceId="(\d*)"(?:,ext="([^"]*)")?\s*\/?>/g;
 /** `normalizeInbound()` 翻出来的人话标记：`【表情: 幽灵】` */
 const FACE_MARK_RE = /【表情\s*[:：]\s*[^】]{1,24}】/g;
 
@@ -237,13 +237,22 @@ export function segmentsOf(msg, ids, selfUin = 0, depth = 0) {
     if (qq) segs.push({ type: 'at', data: { qq: String(qq), name: String(m.name ?? '') } });
   }
 
-  /** 正文文字：有官方表情标签时同步发 face 段，并把人话标记从正文里剥掉 */
+  /**
+   * 正文文字：有官方表情标签时同步发 face 段，并把人话标记从正文里剥掉。
+   *
+   * **只转 `faceType=1`（系统小黄脸）**：表情包的 `faceId` 是另一套 id 空间，
+   * 塞进 face 段客户端会画出完全不相干的黄脸。`faceId` 为 `0`（惊讶）是合法值，
+   * 不能用 `filter(Boolean)` 滤掉。
+   */
   const rawContent = String(msg.raw?.content ?? '');
   const faces = [];
   if (rawContent.includes('<faceType')) {
-    for (const m of rawContent.matchAll(FACE_TAG_RE)) faces.push(Number(m[2]) || 0);
+    for (const m of rawContent.matchAll(FACE_TAG_RE)) {
+      if (Number(m[1]) !== 1 || m[2] === '') continue;
+      faces.push(Number(m[2]));
+    }
   }
-  for (const id of faces.filter(Boolean)) segs.push({ type: 'face', data: { id: String(id) } });
+  for (const id of faces) segs.push({ type: 'face', data: { id: String(id) } });
   const text = faces.length ? stripFaceMarks(msg.content) : msg.content;
   if (text) segs.push({ type: 'text', data: { text: String(text) } });
 
