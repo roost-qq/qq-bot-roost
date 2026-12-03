@@ -4134,7 +4134,14 @@ const PLUGIN_VIEW_KEY = 'roost_plugin_view';
 const PLUGIN_VIEWS = ['list', 'grid', 'large'];
 
 /** 已安装列表的视图状态；all/dash/updates 是缓存，筛选排序只重渲染不请求 */
-const PLUGINS = { all: [], dash: {}, updates: {}, q: '', status: '', sort: '' };
+/**
+ * 手机端一次渲染多少张插件卡。插件卡片在手机上大约一屏一张，
+ * 三十个插件就是三十屏，先给 10 个，剩下的点「显示更多」按需追加。
+ * 桌面不限量，行为和以前一致。
+ */
+const PLUGIN_PAGE = 10;
+
+const PLUGINS = { all: [], dash: {}, updates: {}, q: '', status: '', sort: '', shown: PLUGIN_PAGE };
 
 /** 输入防抖：搜索框用，避免每次按键都重画整个列表 */
 function debounce(fn, ms = 180) {
@@ -4287,7 +4294,11 @@ function renderPluginRows() {
   }
 
   const count = $('#pluginCount');
-  if (count) count.textContent = `显示 ${rows.length} / ${PLUGINS.all.length}`;
+  if (count) {
+    count.textContent = isPhoneView() && rows.length > PLUGINS.shown
+      ? `已显示 ${Math.min(PLUGINS.shown, rows.length)} / ${rows.length}（共 ${PLUGINS.all.length}）`
+      : `显示 ${rows.length} / ${PLUGINS.all.length}`;
+  }
 
   if (!PLUGINS.all.length) {
     wrap.innerHTML = '<div class="empty">还没有插件，把文件夹放进 plugins/ 即可</div>';
@@ -4298,7 +4309,14 @@ function renderPluginRows() {
     return;
   }
 
-  wrap.innerHTML = rows.map((p) => {
+  /**
+   * 手机上按 PLUGIN_PAGE 分页：插件卡一屏一张，三十个就是三十屏。
+   * 桌面保持不限量——网格密度够，多一次点击反而是负担。
+   */
+  const phone = isPhoneView();
+  const visible = phone ? rows.slice(0, PLUGINS.shown) : rows;
+
+  wrap.innerHTML = visible.map((p) => {
     // 插件自己上报的指标，卡片上最多露 3 个，详情在「设置 → 运行数据」
     const d = PLUGINS.dash[p.id];
     const chips = renderDashChips(d?.metrics);
@@ -4380,7 +4398,10 @@ function renderPluginRows() {
           <button class="btn small danger" data-act="remove" title="删除插件代码，数据保留">卸载</button>
         </div>
       </div>`;
-  }).join('');
+  }).join('')
+    + (phone && rows.length > visible.length
+      ? `<div class="plugin-more"><button type="button" class="btn" data-plugin-more>显示更多（还有 ${rows.length - visible.length} 个）</button></div>`
+      : '');
 
   bindPluginListActions(wrap);
   // 缓存里已有更新数据时，同步标记到新画的卡片（第二趟尚未回来也可能发生）
@@ -4649,8 +4670,11 @@ function syncLedgerImages(st) {
 }
 
 async function openLedgerChat(chatId, name = '') {
-  /** 群名存下来：结果行点「跳到聊天」时要靠它当会话标题，不然只能显示一串 openid */
-  ledgerView = { chatId, name: String(name ?? '').trim(), page: 1, pages: 1, total: 0, limit: 50 };
+  /**
+   * 群名存下来：结果行点「跳到聊天」时要靠它当会话标题，不然只能显示一串 openid。
+   * 手机上一页 50 条等于往下滚十几屏，服务端本来就支持分页，直接把页大小压到 20。
+   */
+  ledgerView = { chatId, name: String(name ?? '').trim(), page: 1, pages: 1, total: 0, limit: isPhoneView() ? 20 : 50 };
   const box = $('#ledgerRowsBox');
   if (box) box.hidden = false;
   const t = $('#ledgerRowsTitle');
@@ -5795,14 +5819,24 @@ $('#marketSort')?.addEventListener('change', (e) => {
 });
 
 // 已安装列表筛选：都是从缓存重渲染，不碰后端
-const onPluginSearch = debounce((v) => { PLUGINS.q = v; renderPluginRows(); });
+/** 筛选条件一变，手机端的分页要回到第一页，否则会停在上一次的「显示更多」位置 */
+const resetPluginPage = () => { PLUGINS.shown = PLUGIN_PAGE; };
+const onPluginSearch = debounce((v) => { PLUGINS.q = v; resetPluginPage(); renderPluginRows(); });
 $('#pluginSearch')?.addEventListener('input', (e) => onPluginSearch(e.target.value));
 $('#pluginStatus')?.addEventListener('change', (e) => {
   PLUGINS.status = e.target.value;
+  resetPluginPage();
   renderPluginRows();
 });
 $('#pluginSort')?.addEventListener('change', (e) => {
   PLUGINS.sort = e.target.value;
+  resetPluginPage();
+  renderPluginRows();
+});
+/** 手机端「显示更多」：只把渲染窗口往前推一页，不重新请求后端 */
+document.addEventListener('click', (e) => {
+  if (!e.target?.closest?.('[data-plugin-more]')) return;
+  PLUGINS.shown += PLUGIN_PAGE;
   renderPluginRows();
 });
 
@@ -6701,7 +6735,7 @@ async function loadSearch(reset) {
     body.innerHTML = '<tr><td colspan="4" class="empty">查询中…</td></tr>';
   }
 
-  const p = new URLSearchParams({ limit: '50' });
+  const p = new URLSearchParams({ limit: isPhoneView() ? '20' : '50' });
   if (cond.q) p.set('q', cond.q);
   if (cond.person) p.set('person', cond.person);
   if (cond.kind) p.set('kind', cond.kind);
@@ -9154,6 +9188,9 @@ function applyNavPrefs() {
   const active = $('.app-nav .tab-item.active')?.closest('.tab-group');
   if (active) setGroupCollapsed(active, false);
 }
+
+/** 与 CSS 的 720px 断点保持一致；列表分页、卡片折叠都按它判断 */
+const isPhoneView = () => window.matchMedia('(max-width: 720px)').matches;
 
 /**
  * 给表格单元格补 data-label，供窄屏卡片化的 td::before 使用。
