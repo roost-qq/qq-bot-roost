@@ -195,22 +195,6 @@ body {
 [data-theme="dark"] .icon-btn .ic-sun { display: block; }
 [data-theme="dark"] .icon-btn .ic-moon { display: none; }
 
-/* 顶栏里少数「带字」的按钮。
- *
- * `.icon-btn` 是 34×34 的方块（给图标用的），直接往里塞「更换主题」四个字
- * 会被挤成两行或者溢出。这里改成按内容撑宽 + 左右留白，高度仍跟旁边图标
- * 按钮对齐，免得顶栏高低不齐。
- */
-.icon-btn-text {
-  width: auto;
-  min-width: 34px;
-  padding: 0 11px;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 12.5px; line-height: 1;
-  letter-spacing: .02em;
-  white-space: nowrap;
-}
-
 /**
  * 关闭程序按钮：平时低调，悬停才显红，避免误点。
  *

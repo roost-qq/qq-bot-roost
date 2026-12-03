@@ -4141,6 +4141,15 @@ const PLUGIN_VIEWS = ['list', 'grid', 'large'];
  */
 const PLUGIN_PAGE = 10;
 
+/**
+ * 与 CSS 的 720px 断点保持一致；列表分页都按它判断。
+ *
+ * 必须定义在这里（而不是挪到表格卡片化那段）：`renderPluginRows` 与
+ * `openLedgerChat` 都在它上面，虽然调用发生在 `await` 之后、运行时不会踩 TDZ，
+ * 但同一个文件里跨 5000 行引用一个 `const` 太脆——挪一次代码顺序就炸。
+ */
+const isPhoneView = () => window.matchMedia('(max-width: 720px)').matches;
+
 const PLUGINS = { all: [], dash: {}, updates: {}, q: '', status: '', sort: '', shown: PLUGIN_PAGE };
 
 /** 输入防抖：搜索框用，避免每次按键都重画整个列表 */
@@ -9188,9 +9197,6 @@ function applyNavPrefs() {
   const active = $('.app-nav .tab-item.active')?.closest('.tab-group');
   if (active) setGroupCollapsed(active, false);
 }
-
-/** 与 CSS 的 720px 断点保持一致；列表分页、卡片折叠都按它判断 */
-const isPhoneView = () => window.matchMedia('(max-width: 720px)').matches;
 
 /**
  * 给表格单元格补 data-label，供窄屏卡片化的 td::before 使用。
