@@ -195,22 +195,6 @@ body {
 [data-theme="dark"] .icon-btn .ic-sun { display: block; }
 [data-theme="dark"] .icon-btn .ic-moon { display: none; }
 
-/* 顶栏里少数「带字」的按钮。
- *
- * `.icon-btn` 是 34×34 的方块（给图标用的），直接往里塞「更换主题」四个字
- * 会被挤成两行或者溢出。这里改成按内容撑宽 + 左右留白，高度仍跟旁边图标
- * 按钮对齐，免得顶栏高低不齐。
- */
-.icon-btn-text {
-  width: auto;
-  min-width: 34px;
-  padding: 0 11px;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 12.5px; line-height: 1;
-  letter-spacing: .02em;
-  white-space: nowrap;
-}
-
 /**
  * 关闭程序按钮：平时低调，悬停才显红，避免误点。
  *
@@ -612,6 +596,8 @@ label.switch.small { font-size: 12.5px; color: var(--muted); }
 .plugin-list.view-list { grid-template-columns: 1fr; gap: 8px; align-items: start; }
 .plugin-list.view-grid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
 .plugin-list.view-large { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 18px; }
+/* 手机端分页的「显示更多」：跨满整行居中，不占一格卡片位 */
+.plugin-more { grid-column: 1 / -1; display: flex; justify-content: center; padding: 4px 0 8px; }
 
 .plugin {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -2423,6 +2409,29 @@ main.wide-main > #tab-chat .chat-box { height: 100%; }
   tbody td[colspan]:not(.empty)::before { content: none; }
   tbody td[colspan] { display: block; text-align: center; padding: 18px 0; }
   tbody td.num { text-align: left; }
+  /*
+   * 卡片里的操作列：卡片化之后它和普通字段一样占一行，前面还顶着「操作」两个字，
+   * 读起来像又一条数据。这里让它单独成行——顶部虚线分隔、右对齐、去掉字段名，
+   * 视觉上明确是「这张卡能做什么」而不是「这张卡的某个字段」。
+   * :has(.btn) 是必要的：有些表的操作列在特定行是空的，不该留一条空虚线。
+   */
+  tbody td[data-label="操作"]:has(.btn),
+  tbody td[data-label="动作"]:has(.btn) {
+    margin-top: 6px; padding-top: 8px;
+    border-top: 1px dashed var(--border);
+    justify-content: flex-end;
+  }
+  tbody td[data-label="操作"]:has(.btn)::before,
+  tbody td[data-label="动作"]:has(.btn)::before { content: none; }
+  /*
+   * 页签标题右侧的说明文字：手机一屏很贵，收起。
+   * 带 id 的是动态状态（gateState / doctorSummary / mediaQuota / notifyTestMsg …），
+   * 藏了等于把反馈一起藏了，所以只藏没有 id 的纯说明。
+   * 少数「不看会误解操作」的说明加 .hint-keep 单独保留。
+   */
+  .box-hd > .hint:not([id]):not(.hint-keep),
+  .box-hd > p.hint:not([id]):not(.hint-keep),
+  .box-hd .box-hd-right > .hint:not([id]):not(.hint-keep) { display: none; }
   /* 账本页原本写死列宽且 table-layout:fixed，窄屏必须一并复位 */
   #tab-ledger .lg-chat, #tab-ledger .lg-kind, #tab-ledger .lg-num,
   #tab-ledger .lg-range, #tab-ledger .lg-ops, #tab-ledger .lg-when,

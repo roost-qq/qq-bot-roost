@@ -236,8 +236,15 @@
 
   <div class="topbar-spacer"></div>
   <div class="crumb" id="navCrumb">概览</div>
-  <button class="icon-btn icon-btn-text" id="btnPalette" title="配色：归巢暖琥珀（点击轮换）" aria-label="更换配色主题">
-    更换主题
+  <button class="icon-btn" id="btnPalette" title="配色（点击打开外观设置）" aria-label="打开外观设置">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+         stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13a1.6 1.6 0 0 1-.44-1.12 1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C22 6.01 17.46 2 12 2z"/>
+      <circle cx="13.5" cy="6.5" r="1.3" fill="currentColor" stroke="none"/>
+      <circle cx="17.5" cy="10.5" r="1.3" fill="currentColor" stroke="none"/>
+      <circle cx="8.5" cy="7.5" r="1.3" fill="currentColor" stroke="none"/>
+      <circle cx="6.5" cy="12.5" r="1.3" fill="currentColor" stroke="none"/>
+    </svg>
   </button>
   <button class="icon-btn" id="btnTheme" title="切换日间 / 夜间" aria-label="切换主题">
     <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -329,7 +336,7 @@
     <div class="box" id="gateBox">
       <div class="box-hd">
         <h3>暂停闸</h3>
-        <span class="hint">关着就不对任何人说话。消息照样进账本，恢复后能补看</span>
+        <span class="hint hint-keep">关着就不对任何人说话。消息照样进账本，恢复后能补看</span>
       </div>
       <div class="form-inline">
         <button class="btn" id="btnGateGlobal">全局暂停</button>
@@ -502,7 +509,7 @@
     <div class="box">
       <div class="box-hd">
         <h3>测试邮件通知</h3>
-        <span class="hint">发送一封测试邮件到「主人邮箱」</span>
+        <span class="hint hint-keep">发送一封测试邮件到「主人邮箱」；会先把上面表单里的当前值保存一次</span>
       </div>
       <div class="cred-actions">
         <span class="hint" id="notifyTestMsg"></span>
@@ -838,6 +845,16 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </div>
         <div class="hint" id="devBotMeta" style="align-self:end"></div>
       </div>
+      <!--
+        一个 QQ 号名下可能有好几只机器人。以前面板只会认「本机配置里那只」，
+        账号里其它几只连看都看不到。这里给一个切换入口，选谁就改谁。
+      -->
+      <div class="form-inline" id="devBotPickRow" style="margin-top:10px" hidden>
+        <label style="display:flex;align-items:center;gap:8px">
+          <span class="hint">改哪一只</span>
+          <select id="devBotPick"></select>
+        </label>
+      </div>
       <p class="hint" id="devBoundMsg"></p>
     </div>
 
@@ -954,7 +971,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <form id="cfgForm">
       <div class="box" data-cfg="creds">
         <div class="box-hd"><h3>连接凭证</h3>
-          <span class="hint">只保存本区块；下面的设置都是改动即生效</span>
+          <span class="hint hint-keep">只保存本区块；下面的设置都是改动即生效</span>
         </div>
         <div class="grid2">
           <label>AppID<input name="appId" placeholder="机器人 AppID"></label>
@@ -1118,7 +1135,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
       </div>
 
       <div class="box">
-        <div class="box-hd"><h3>群管能力</h3><span class="hint">禁言 / 撤回已开放；群成员与踢人需官方白名单</span></div>
+        <div class="box-hd"><h3>群管能力</h3><span class="hint hint-keep">禁言 / 撤回已开放；群成员与踢人需官方白名单</span></div>
         <label class="switch">
           <input type="checkbox" name="groupInvited">
           我已申请到群管内邀资格（群成员列表 / 踢人 / 群黑名单）
@@ -1253,7 +1270,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
       <div class="box-hd">
         <h3>已安装插件</h3>
         <div class="plugin-tools">
-          <span class="hint">往 plugins/ 里放了新插件，点「刷新」即可加载，不用重启</span>
+          <span class="hint hint-keep">往 plugins/ 里放了新插件，点「刷新」即可加载，不用重启</span>
           <button class="btn small" id="btnRescanPlugins">刷新</button>
         </div>
       </div>
@@ -1411,7 +1428,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
       <div class="box-hd">
         <h3>事件订阅与接收</h3>
         <div class="box-hd-right">
-          <span class="hint">
+          <span class="hint hint-keep">
             官方事件全部可接收并转交插件。灰掉的是当前 intents 没订阅，
             去「配置 → 事件订阅」勾上才会推送
           </span>
@@ -1708,7 +1725,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box" style="margin-top:14px">
       <div class="box-hd">
         <h3>openid 变更</h3>
-        <span class="hint">换 AppID / 重新绑定之后，把旧 openid 下的记录改到新的</span>
+        <span class="hint hint-keep">换 AppID / 重新绑定之后，把旧 openid 下的记录改到新的</span>
       </div>
       <ul class="tips">
         <li>一个号码可能同时挂着<b>多条</b> openid——绑定是<b>有意不撤销旧的</b>
@@ -1741,7 +1758,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box" id="srchMsgBox">
       <div class="box-hd">
         <h3>消息查询</h3>
-        <span class="hint">跨会话查账本 · 关键词空格分隔（默认全部命中，没有结果时自动放宽为任一）</span>
+        <span class="hint hint-keep">跨会话查账本 · 关键词空格分隔（默认全部命中，没有结果时自动放宽为任一）</span>
       </div>
       <div class="form-inline srch-form">
         <input id="srchQ" placeholder="关键词，空格分隔多个词" autocomplete="off" />
@@ -1778,7 +1795,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box" id="srchWhoBox" hidden>
       <div class="box-hd">
         <h3>人物反查</h3>
-        <span class="hint">给昵称、群名片、QQ 号或 openid，查出这个人的其它字段（头像只作为结果，不能当条件）</span>
+        <span class="hint hint-keep">给昵称、群名片、QQ 号或 openid，查出这个人的其它字段（头像只作为结果，不能当条件）</span>
       </div>
       <div class="form-inline srch-form">
         <input id="whoQ" placeholder="昵称 / 群名片 / QQ 号 / openid" autocomplete="off" />
@@ -2058,7 +2075,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box">
       <div class="box-hd">
         <h3>能不能主动找到人</h3>
-        <span class="hint">两道门：先得是好友，还得开着主动推送</span>
+        <span class="hint hint-keep">两道门：先得是好友，还得开着主动推送</span>
       </div>
       <ul class="tips">
         <li><b>好友</b>是用户把机器人加为好友；<b>主动推送</b>是用户在机器人资料卡里单独开的开关——
@@ -2116,7 +2133,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box">
       <div class="box-hd">
         <h3>群主动推送</h3>
-        <span class="hint">群管理员可以整个群关掉机器人的主动消息</span>
+        <span class="hint hint-keep">群管理员可以整个群关掉机器人的主动消息</span>
       </div>
       <div class="table-wrap">
         <table>
@@ -2173,7 +2190,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box">
       <div class="box-hd">
         <h3>手动登记群</h3>
-        <span class="hint">官方没有「列出机器人所在的群」的接口，群只能靠事件发现</span>
+        <span class="hint hint-keep">官方没有「列出机器人所在的群」的接口，群只能靠事件发现</span>
       </div>
       <ul class="tips">
         <li>机器人被拉进群、或在群里被 @ 过一次，下面列表里就会自动出现</li>
@@ -2241,7 +2258,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box">
       <div class="box-hd">
         <h3>权限等级</h3>
-        <span class="hint">作用域决定「在哪管」，等级决定「能管谁」；数字越小权限越高，只能授予数字更大的等级</span>
+        <span class="hint hint-keep">作用域决定「在哪管」，等级决定「能管谁」；数字越小权限越高，只能授予数字更大的等级</span>
       </div>
       <div class="perm-legend">
         <span class="hint" style="margin-right:6px">数字越小权限越高：</span>
@@ -2281,7 +2298,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box">
       <div class="box-hd">
         <h3>人员一览</h3>
-        <span class="hint">按权限等级分组，优先显示昵称；没说过话的人只有 openid</span>
+        <span class="hint hint-keep">按权限等级分组，优先显示昵称；没说过话的人只有 openid</span>
         <button class="btn small" id="btnReloadRoster">刷新</button>
       </div>
       <div id="rosterList" class="roster-list">
@@ -2292,7 +2309,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
     <div class="box">
       <div class="box-hd">
         <h3>最近说过话的人</h3>
-        <span class="hint">点一下自动填好 openid 和作用域，不用去日志里翻</span>
+        <span class="hint hint-keep">点一下自动填好 openid 和作用域，不用去日志里翻</span>
         <button class="btn small" id="btnReloadPeople">刷新</button>
       </div>
       <div id="peopleList" class="people-list">

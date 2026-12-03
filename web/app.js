@@ -3476,10 +3476,9 @@ async function loadNotify() {
   }
 }
 
-$('#notifyForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const payload = {
+/** 通知表单 → 保存载荷。测试邮件也走这一份，避免两处各写一遍字段 */
+function notifyPayload(f) {
+  return {
     enabled: f.enabled.checked,
     host: f.host.value.trim(),
     port: Number(f.port.value) || 587,
@@ -3489,24 +3488,51 @@ $('#notifyForm').addEventListener('submit', async (e) => {
     fromName: f.fromName.value.trim(),
     ownerEmail: f.ownerEmail.value.trim(),
   };
+}
+
+/** 保存通知配置。返回是否成功——测试邮件要先确认这一步过了再发 */
+async function saveNotifyForm({ silent = false } = {}) {
+  const f = $('#notifyForm');
+  if (!f) return false;
   const btn = f.querySelector('button[type=submit]');
-  btn.disabled = true;
-  $('#notifyMsg').textContent = '保存中…';
+  if (btn) btn.disabled = true;
+  if (!silent) $('#notifyMsg').textContent = '保存中…';
   try {
-    await api('/api/notify', { method: 'PUT', body: JSON.stringify(payload) });
-    $('#notifyMsg').textContent = '已保存，立即生效（不用重启）';
+    await api('/api/notify', { method: 'PUT', body: JSON.stringify(notifyPayload(f)) });
+    if (!silent) {
+      $('#notifyMsg').textContent = '已保存，立即生效（不用重启）';
+      setTimeout(() => ($('#notifyMsg').textContent = ''), 4000);
+    }
     await loadNotify();
-    setTimeout(() => ($('#notifyMsg').textContent = ''), 4000);
+    return true;
   } catch (err) {
     $('#notifyMsg').textContent = '保存失败: ' + err.message;
+    return false;
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
+}
+
+$('#notifyForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saveNotifyForm();
 });
 
 $('#btnNotifyTest').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
   btn.disabled = true;
+  /**
+   * 先存再发。以前直接调 `/api/notify/test`，用的是**已保存**的配置：
+   * 用户刚把服务器和授权码填进表单、点了「发送」，信发不出去还找不到原因——
+   * 填的东西根本没落盘。现在把这一步显式做掉，测试发的就是眼前这份配置。
+   */
+  $('#notifyTestMsg').textContent = '正在保存配置…';
+  const saved = await saveNotifyForm({ silent: true });
+  if (!saved) {
+    $('#notifyTestMsg').textContent = '配置没保存成功，先修上面的错误再测试';
+    btn.disabled = false;
+    return;
+  }
   $('#notifyTestMsg').textContent = '正在发送…';
   try {
     const r = await api('/api/notify/test', { method: 'POST', body: '{}' });
@@ -4108,7 +4134,23 @@ const PLUGIN_VIEW_KEY = 'roost_plugin_view';
 const PLUGIN_VIEWS = ['list', 'grid', 'large'];
 
 /** 已安装列表的视图状态；all/dash/updates 是缓存，筛选排序只重渲染不请求 */
-const PLUGINS = { all: [], dash: {}, updates: {}, q: '', status: '', sort: '' };
+/**
+ * 手机端一次渲染多少张插件卡。插件卡片在手机上大约一屏一张，
+ * 三十个插件就是三十屏，先给 10 个，剩下的点「显示更多」按需追加。
+ * 桌面不限量，行为和以前一致。
+ */
+const PLUGIN_PAGE = 10;
+
+/**
+ * 与 CSS 的 720px 断点保持一致；列表分页都按它判断。
+ *
+ * 必须定义在这里（而不是挪到表格卡片化那段）：`renderPluginRows` 与
+ * `openLedgerChat` 都在它上面，虽然调用发生在 `await` 之后、运行时不会踩 TDZ，
+ * 但同一个文件里跨 5000 行引用一个 `const` 太脆——挪一次代码顺序就炸。
+ */
+const isPhoneView = () => window.matchMedia('(max-width: 720px)').matches;
+
+const PLUGINS = { all: [], dash: {}, updates: {}, q: '', status: '', sort: '', shown: PLUGIN_PAGE };
 
 /** 输入防抖：搜索框用，避免每次按键都重画整个列表 */
 function debounce(fn, ms = 180) {
@@ -4261,7 +4303,11 @@ function renderPluginRows() {
   }
 
   const count = $('#pluginCount');
-  if (count) count.textContent = `显示 ${rows.length} / ${PLUGINS.all.length}`;
+  if (count) {
+    count.textContent = isPhoneView() && rows.length > PLUGINS.shown
+      ? `已显示 ${Math.min(PLUGINS.shown, rows.length)} / ${rows.length}（共 ${PLUGINS.all.length}）`
+      : `显示 ${rows.length} / ${PLUGINS.all.length}`;
+  }
 
   if (!PLUGINS.all.length) {
     wrap.innerHTML = '<div class="empty">还没有插件，把文件夹放进 plugins/ 即可</div>';
@@ -4272,7 +4318,14 @@ function renderPluginRows() {
     return;
   }
 
-  wrap.innerHTML = rows.map((p) => {
+  /**
+   * 手机上按 PLUGIN_PAGE 分页：插件卡一屏一张，三十个就是三十屏。
+   * 桌面保持不限量——网格密度够，多一次点击反而是负担。
+   */
+  const phone = isPhoneView();
+  const visible = phone ? rows.slice(0, PLUGINS.shown) : rows;
+
+  wrap.innerHTML = visible.map((p) => {
     // 插件自己上报的指标，卡片上最多露 3 个，详情在「设置 → 运行数据」
     const d = PLUGINS.dash[p.id];
     const chips = renderDashChips(d?.metrics);
@@ -4354,7 +4407,10 @@ function renderPluginRows() {
           <button class="btn small danger" data-act="remove" title="删除插件代码，数据保留">卸载</button>
         </div>
       </div>`;
-  }).join('');
+  }).join('')
+    + (phone && rows.length > visible.length
+      ? `<div class="plugin-more"><button type="button" class="btn" data-plugin-more>显示更多（还有 ${rows.length - visible.length} 个）</button></div>`
+      : '');
 
   bindPluginListActions(wrap);
   // 缓存里已有更新数据时，同步标记到新画的卡片（第二趟尚未回来也可能发生）
@@ -4623,8 +4679,11 @@ function syncLedgerImages(st) {
 }
 
 async function openLedgerChat(chatId, name = '') {
-  /** 群名存下来：结果行点「跳到聊天」时要靠它当会话标题，不然只能显示一串 openid */
-  ledgerView = { chatId, name: String(name ?? '').trim(), page: 1, pages: 1, total: 0, limit: 50 };
+  /**
+   * 群名存下来：结果行点「跳到聊天」时要靠它当会话标题，不然只能显示一串 openid。
+   * 手机上一页 50 条等于往下滚十几屏，服务端本来就支持分页，直接把页大小压到 20。
+   */
+  ledgerView = { chatId, name: String(name ?? '').trim(), page: 1, pages: 1, total: 0, limit: isPhoneView() ? 20 : 50 };
   const box = $('#ledgerRowsBox');
   if (box) box.hidden = false;
   const t = $('#ledgerRowsTitle');
@@ -5769,14 +5828,24 @@ $('#marketSort')?.addEventListener('change', (e) => {
 });
 
 // 已安装列表筛选：都是从缓存重渲染，不碰后端
-const onPluginSearch = debounce((v) => { PLUGINS.q = v; renderPluginRows(); });
+/** 筛选条件一变，手机端的分页要回到第一页，否则会停在上一次的「显示更多」位置 */
+const resetPluginPage = () => { PLUGINS.shown = PLUGIN_PAGE; };
+const onPluginSearch = debounce((v) => { PLUGINS.q = v; resetPluginPage(); renderPluginRows(); });
 $('#pluginSearch')?.addEventListener('input', (e) => onPluginSearch(e.target.value));
 $('#pluginStatus')?.addEventListener('change', (e) => {
   PLUGINS.status = e.target.value;
+  resetPluginPage();
   renderPluginRows();
 });
 $('#pluginSort')?.addEventListener('change', (e) => {
   PLUGINS.sort = e.target.value;
+  resetPluginPage();
+  renderPluginRows();
+});
+/** 手机端「显示更多」：只把渲染窗口往前推一页，不重新请求后端 */
+document.addEventListener('click', (e) => {
+  if (!e.target?.closest?.('[data-plugin-more]')) return;
+  PLUGINS.shown += PLUGIN_PAGE;
   renderPluginRows();
 });
 
@@ -6675,7 +6744,7 @@ async function loadSearch(reset) {
     body.innerHTML = '<tr><td colspan="4" class="empty">查询中…</td></tr>';
   }
 
-  const p = new URLSearchParams({ limit: '50' });
+  const p = new URLSearchParams({ limit: isPhoneView() ? '20' : '50' });
   if (cond.q) p.set('q', cond.q);
   if (cond.person) p.set('person', cond.person);
   if (cond.kind) p.set('kind', cond.kind);
@@ -7244,40 +7313,32 @@ async function openGroupPlugins(chatId, name = '') {
 
 $('#btnReloadGroups')?.addEventListener('click', loadGroups);
 
-// 手动登记群：官方没有「列出所在群」的接口，只能靠事件被动发现
+/**
+ * 手动登记群：官方没有「列出所在群」的接口，只能靠事件被动发现。
+ *
+ * 全页只留这一个入口（带备注框的那套）。以前「群列表」卡片底下还有一个
+ * 只填 openid 的框，两个入口行为还不一样：一个能写备注、一个把备注写死成
+ * 「手动登记」。同一个动作两套实现，用户不知道该用哪个。
+ */
 $('#btnAddGroup')?.addEventListener('click', async () => {
   const gid = $('#groupOpenidInput')?.value.trim();
   const note = $('#groupNoteInput')?.value.trim();
-  if (!gid) return alert('群 openid 不能为空');
+  if (!gid) return toast('群 openid 不能为空', 'error');
   try {
     await api('/api/groups', { method: 'POST', body: JSON.stringify({ groupOpenid: gid, note }) });
     if ($('#groupOpenidInput')) $('#groupOpenidInput').value = '';
     if ($('#groupNoteInput')) $('#groupNoteInput').value = '';
     await loadGroups();
+    toast('已登记', 'ok');
   } catch (e) {
-    alert(`登记失败：${e.message}`);
+    toast(`登记失败：${e.message}`, 'error');
   }
 });
-
-async function addGroupManually() {
-  const input = $('#groupInput');
-  const id = input.value.trim();
-  if (!id) return;
-  try {
-    await api(`/api/groups/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify({ enabled: true, note: '手动登记' }),
-    });
-    input.value = '';
-    await loadGroups();
-  } catch (e) {
-    alert('登记失败: ' + e.message);
-  }
-}
-
-$('#btnAddGroupManual')?.addEventListener('click', addGroupManually);
-$('#groupInput')?.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); addGroupManually(); }
+/** 排查段里的「去登记」：把焦点送回上面那个唯一的入口 */
+$('#lnkGotoGroupAdd')?.addEventListener('click', () => {
+  const input = $('#groupOpenidInput');
+  input?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  input?.focus();
 });
 
 /* ---------------- 权限 ---------------- */
@@ -10590,6 +10651,37 @@ function scheduleDevWake(ms) {
   }, Math.max(1000, Number(ms) || 66_000));
 }
 
+/**
+ * 账号下多只机器人时，给一个「改哪一只」的下拉。
+ *
+ * 只有一只（或者平台没回清单）就整行隐藏——多一个只有单个选项的下拉，
+ * 只会让人以为还有别的地方可选。
+ */
+function paintDevBotPick(st) {
+  const row = $('#devBotPickRow');
+  const sel = $('#devBotPick');
+  const list = Array.isArray(st?.bots) ? st.bots.filter((b) => b?.appid) : [];
+  if (!row || !sel) return;
+  if (list.length < 2) { row.hidden = true; return; }
+  row.hidden = false;
+  sel.innerHTML = list
+    .map((b) => `<option value="${escapeHtml(b.appid)}">${escapeHtml(b.name || '未命名')}（${escapeHtml(b.appid)}）</option>`)
+    .join('');
+  sel.value = DEV_CURRENT || list[0].appid;
+}
+
+$('#devBotPick')?.addEventListener('change', async (e) => {
+  const appid = String(e.target.value || '');
+  if (!appid || appid === DEV_CURRENT) return;
+  /**
+   * 只切「面板在看哪一只」，不动本机配置里绑的那只。
+   * 后面所有操作（改配置、改沙箱名单）都读 `DEV_CURRENT`，所以切完直接重拉一遍即可。
+   */
+  DEV_CURRENT = appid;
+  await loadDevBot(appid);
+  await loadDevScope(appid);
+});
+
 async function loadDevBots() {
   let st;
   try {
@@ -10602,6 +10694,7 @@ async function loadDevBots() {
   paintDevBound();
   $('#devBotsBox').hidden = false;
   $('#devBotCount').textContent = st?.botCount == null ? '' : `账号下共 ${st.botCount} 只`;
+  paintDevBotPick(st);
 
   if (st?.state === 'ready') {
     if (devWakeTimer) { clearTimeout(devWakeTimer); devWakeTimer = null; }
