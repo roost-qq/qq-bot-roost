@@ -3896,11 +3896,15 @@ await testUpdaterRestartHint();
     OFFICIAL_ENDPOINTS.filter((e) => !e.api).map((e) => `${e.method} ${e.path}`).join(','),
   );
 
-  // 同一个 method+path 只能登记一次，重复说明清单维护出错了
+  // 同一个 method+path+api 只能登记一次，重复说明清单维护出错了。
+  //
+  // 为什么把 api 也拼进 key：`POST /v2/groups/{group_openid}/restrict_chat_setting`
+  // 是有意登记两条的——body 形态不同（`members[]` 单个成员禁言 vs `global_rule`
+  // 全员禁言），对应两个 api 方法。只按 method+path 判重会把这种正常情况当错。
   const seen = new Set();
   const dup = [];
   for (const e of OFFICIAL_ENDPOINTS) {
-    const k = `${e.method} ${e.path}`;
+    const k = `${e.method} ${e.path} ${e.api}`;
     if (seen.has(k)) dup.push(k);
     seen.add(k);
   }
