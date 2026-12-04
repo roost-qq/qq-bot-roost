@@ -17,6 +17,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DIRS } from '../paths.js';
+import { withMediaPaths } from './media-path.js';
 /** 二维码：扫码登录和面板画「资料卡链接」共用同一套实现，不各写一份 */
 import { toSvg as qrToSvg } from '../qq/qrsvg.js';
 import { saveBotConfig } from '../config.js';
@@ -144,26 +145,33 @@ export function registerOps(def, { R, err, log = (() => { }) }) {
                 message: '找不到这条事件——可能超过保留期被滚动删了，证据快照还在记忆里',
             };
         }
-        const items = L.timeline({
+        /**
+         * 邻文里的图要补绝对路径：调用方（宿主）拿到 `id` 多半是为了「把这条附近
+         * 说的东西再说一遍」，图在这里能直接回给模型，省一次搜索。
+         */
+        const items = withMediaPaths(L.timeline({
             chatId: row.chat_id,
             anchorSeq: row.seq,
             before: clamp(p.before, 2, 10),
             after: clamp(p.after, 2, 10),
-        });
+        }), String(L.mediaDir ?? ''));
         return {
             ok: true,
             anchor: { id: row.id, seq: row.seq, at: row.at, chatId: row.chat_id },
             items,
         };
     });
-    def('ledger.timeline', 'read', '按会话与 seq 取前后文', async (p) => ({
-        items: ledger().timeline({
-            chatId: str(p.chatId),
-            anchorSeq: Number(p.anchorSeq) || 0,
-            before: clamp(p.before, 2, 10),
-            after: clamp(p.after, 2, 10),
-        }),
-    }));
+    def('ledger.timeline', 'read', '按会话与 seq 取前后文', async (p) => {
+        const L = ledger();
+        return {
+            items: withMediaPaths(L.timeline({
+                chatId: str(p.chatId),
+                anchorSeq: Number(p.anchorSeq) || 0,
+                before: clamp(p.before, 2, 10),
+                after: clamp(p.after, 2, 10),
+            }), String(L.mediaDir ?? '')),
+        };
+    });
     def('ledger.stats', 'read', '事件账本统计', async () => await ledger().stats());
     def('delivery.get', 'read', '按 requestId 查投递终态，多分块自动聚合（ai-chat /r/delivery 等价）', async (p) => {
         const rid = str(p.requestId).trim();
