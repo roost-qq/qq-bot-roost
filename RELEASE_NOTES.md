@@ -1,3 +1,29 @@
+## v1.2.6-beta.2：账本图片可再发、留档开关开放给宿主
+
+> 本节记录与 v1.2.6-beta.1 的差异，改动集中在宿主协议与账本图片：不改官方接口的调用方式，不改消息收发的报文形态。此前的账本虽已把图片落盘，但宿主拿到的是相对 `<data>/bots/<id>/ledger-media/` 的路径，既拼不出可发送的地址，也没有入口打开留档开关——模型因此无法回应「把刚才那张图再发一遍」，用户也无从得知图片存在何处。
+
+### 一、账本图片路径
+
+- `ledger.search` 与 `ledger.around` 的返回新增 `mediaDir`（图片根目录）；每个 `media` 项新增 `abs`，即按根目录解析出的绝对路径，可直接用于 `media.send` 或 `<<image:>>` 重发同一张图。
+- 越界路径（含 `../`、绝对路径、解析后跑出根目录）一律不补 `abs`，只保留相对 `file`。该字段用于「把文件发出去」，宁可缺省，也不让根目录之外的文件成为可发路径。
+- 新增 `ledger.mediaPaths`（read 档）：返回 `mediaDir` 与留档开关 `saveImages`，供宿主向用户说明图片落在何处。
+- 留档关着时 `mediaDir` 照样返回：目录位置由布局固定，开关只决定是否下载。账本构造时即使 `mediaStore` 为空也传入 `mediaDir`，使面板在开启开关之前就能展示目标目录。
+
+### 二、宿主可改留档开关
+
+- `config.set` 的白名单新增 `ledger`，接受 `saveImages`、`imageMaxKb`、`enabled`；单张上限 64–51200 KB，校验口径与网页面板的 `PUT /api/ledger/images` 一致。改完立即热换媒体存储，无需重启机器人。
+- 写入按字段合并：只传 `imageMaxKb` 时不会把 `saveImages` 重置为关闭，避免「只想改上限、顺手把留档关掉」。
+
+### 三、文档
+
+- 《宿主协议 v1》方法表补入 `ledger.search`、`ledger.around`、`ledger.mediaPaths`；新增「账本里的图片」一节，说明 `file` 与 `abs` 的区别、越界不补的规则，以及 `mediaDir` 与留档开关的独立性；`config.set` 的白名单同步补 `ledger`。
+
+### 四、测试
+
+- `test/host-ledger.mjs` 增加 3 项：图片补绝对路径、越界不补、留档关闭时仍返回 `mediaDir`。
+- 新增 `test/host-ledger-media-paths.mjs`（3 项）与 `test/host-ledger-media-config.mjs`（6 项）：覆盖 `mediaPaths` 的 read 档与账本未就绪、`config.set` 的写入与回读、越界拒绝、部分更新不误关开关、写盘后重新读取仍在。
+- 版本号由 1.2.6-beta.1 升为 1.2.6-beta.2，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
 ## v1.2.6-beta.1：群管协议出口补齐
 
 > 本节为 v1.2.5 之后的预发布版本。与 v1.2.5 的差异集中在宿主协议：新增七条群管方法，并把群禁言状态的读取与全员禁言的写入分开处理。此前的协议层只提供 `group.info` / `group.mute` / `group.kick` / `group.join` 四条，群成员列表、群黑名单、入群自动审批策略与禁言状态虽已在 `api.ts` 中封装，但没有出口可供宿主调用。
