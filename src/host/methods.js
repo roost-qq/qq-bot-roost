@@ -11,7 +11,6 @@
  * 每个方法声明一个 scope。`call()` 在进方法体之前先校验，
  * 不把权限判断散落到各个方法里。
  */
-import path from 'node:path';
 import { saveBotConfig } from '../config.js';
 import { recentLogs } from '../logger.js';
 import { createToolCaller } from '../plugin/tools.js';
@@ -25,41 +24,8 @@ import { createMediaStore } from '../media-store.js';
 import { registerOps } from './ops.js';
 import { registerDev } from './dev.js';
 import { sendOut, receivedAtOf, isChatKind, CHAT_KINDS, HOST_PLUGIN } from './dispatch.js';
+import { withMediaPaths } from './media-path.js';
 export const HOST_PROTOCOL = 1;
-/**
- * 给账本条目的图片补上**绝对路径**（`media[].abs`）。
- *
- * 为什么需要：账本里的 `media[].file` 是相对 `<data>/bots/<botId>/ledger-media/`
- * 的路径，只有框架自己知道根目录。宿主（dsh-roost）是独立进程，拿到相对路径
- * 拼不出能用的东西——而模型要把旧图再发一次，需要一条 `<<image: 绝对路径>>`
- * 直接可用的路径。根目录另以 `mediaDir` 字段回给宿主，面板要展示「图存哪儿」
- * 时也用它。
- *
- * 越界（`../`、绝对路径、解析后跑出根目录）**一律不补 `abs`**：这个字段是给
- * 「发出去」用的，宁可少一个字段，也不能把根目录之外的文件暴露成可发路径。
- */
-function withMediaPaths(items, root) {
-    const base = String(root ?? '');
-    if (!base || !Array.isArray(items) || !items.length)
-        return items;
-    return items.map((it) => {
-        if (!it || !Array.isArray(it.media) || !it.media.length)
-            return it;
-        return {
-            ...it,
-            media: it.media.map((m) => {
-                const rel = String(m?.file ?? '').replace(/\\/g, '/');
-                if (!rel)
-                    return m;
-                const abs = path.resolve(base, rel);
-                const back = path.relative(base, abs);
-                if (!back || back.startsWith('..') || path.isAbsolute(back))
-                    return m;
-                return { ...m, abs };
-            }),
-        };
-    });
-}
 /** 带 code 的错误：协议层要把它变成 res.error，不能只给一句 message */
 export class HostError extends Error {
     constructor(code, message, http = 400) {
@@ -331,12 +297,19 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
         };
         const before = clampAround(p.before);
         const after = clampAround(p.after);
-        const items = R.ledger.timeline?.({
+        /**
+         * 图片根目录：**留档关着也给**（目录位置固定，开关只决定下不下载）。
+         * 邻文里的 `media` 由 `timeline()` 带出，这里统一补绝对路径——
+         * 「搜到一条 → 看前后文 → 顺手把那张图再发一次」是一条连续的动作，
+         * 不能要求用户（或模型）看完上下文再回去搜一遍。
+         */
+        const mediaRoot = String(R.ledger.mediaDir ?? '');
+        const items = withMediaPaths(R.ledger.timeline?.({
             chatId: anchor.chatId,
             anchorSeq: seq,
             before,
             after,
-        }) ?? [];
+        }) ?? [], mediaRoot);
         return {
             anchor: {
                 seq: anchor.seq,
@@ -346,8 +319,7 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 at: anchor.at,
             },
             items,
-            /** 图片根目录：邻文本身不带 media，但宿主要拼「图存在哪儿」还得用它 */
-            mediaDir: String(R.ledger.mediaDir ?? ''),
+            mediaDir: mediaRoot,
         };
     });
     /**

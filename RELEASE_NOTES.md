@@ -1,3 +1,27 @@
+## v1.2.6-beta.3：邻文也带图
+
+> 本节记录与 v1.2.6-beta.2 的差异，只有一件事：账本的邻文（`ledger.around` / `ledger.context` /
+> `ledger.timeline`）现在会带出图片，并同样补绝对路径。上一版只给搜索结果补了 `media[].abs`，
+> 于是「搜到一条 → 看前后文 → 把那张图再发一次」要在中间回去再搜一遍；这次把这条缝补上。
+
+### 一、邻文带图
+
+- `timeline()` 的查询列加入 `media`，返回条目在有图时带 `media` 数组；**没有图的条目不带该字段**
+  （邻文每轮都要拼进 prompt，`media: []` 是白付的 token）。
+- `ledger.around`、`ledger.context`、`ledger.timeline` 三个方法的返回统一经
+  `withMediaPaths()` 补 `abs`，与 `ledger.search` 同一套口径：越界路径（`../`、根目录外）不补。
+- 补路径的逻辑从 `host/methods.ts` 抽到 `host/media-path.ts`，四处调用共用一份。
+  「越界不补」这条规则抄第二份的时候必然有人漏掉，所以不再各写一遍。
+- 《宿主协议 v1》的「账本里的图片」一节补上邻文的行为与「空数组不写」的原因。
+
+### 二、测试
+
+- `test/ledger-media.mjs` 新增 1 项：邻文里带图的行有 `media`，没图的行**没有这个字段**。
+- `test/host-ledger-media-paths.mjs` 新增 2 项：`ledger.around` 的图补绝对路径且越界不补；
+  `ledger.context` 按 eventId 取邻文时同样补。文件头里「配对只申请 read+message」的旧说明一并更正
+  （2026-12-04 起配对默认带 `manage`）。
+- 版本号由 1.2.6-beta.2 升为 1.2.6-beta.3，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
 ## v1.2.6-beta.2：账本图片可再发、留档开关开放给宿主
 
 > 本节记录与 v1.2.6-beta.1 的差异，改动集中在宿主协议与账本图片：不改官方接口的调用方式，不改消息收发的报文形态。此前的账本虽已把图片落盘，但宿主拿到的是相对 `<data>/bots/<id>/ledger-media/` 的路径，既拼不出可发送的地址，也没有入口打开留档开关——模型因此无法回应「把刚才那张图再发一遍」，用户也无从得知图片存在何处。

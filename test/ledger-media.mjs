@@ -101,6 +101,30 @@ test('纯图消息：正文给占位，账本里不留空白行', (t) => {
   assert.equal(row.content, '[图片]');
 });
 
+test('邻文：timeline 要带出 media，没有图的行走原样（不写空数组）', async (t) => {
+  const { dir, ledger } = rig(t);
+  const src = path.join(dir, 'src.png');
+  fs.writeFileSync(src, PNG);
+
+  const pic = add(ledger, 'm1', '[图片]', { attachments: [{ type: 'image', url: 'https://example.com/a.png' }] });
+  const [saved] = await ledger.saveMedia(pic, [{ path: src }]);
+  const plain = add(ledger, 'm2', '这句没图');
+
+  /**
+   * 宿主「搜到一条 → 看前后文 → 把那张图再发一次」走的就是这条：
+   * 邻文必须能拿到 `media`，否则模型只能回去再搜一遍。
+   */
+  const rows = ledger.timeline({ chatId: 'G1', anchorSeq: pic.seq, before: 1, after: 2 });
+  const hit = rows.find((r) => r.seq === pic.seq);
+  assert.equal(hit?.role, 'hit');
+  assert.equal(hit?.media?.length, 1, '命中行要带图');
+  assert.equal(hit.media[0].file, saved.file);
+
+  const other = rows.find((r) => r.seq === plain.seq);
+  assert.ok(other, '后面那条也要在邻文里');
+  assert.equal('media' in other, false, '没图的行不该多一个 media: []（每轮都要拼进 prompt）');
+});
+
 test('存图：本地文件 → 落盘 → media 回填 → mediaStats 计数', async (t) => {
   const { dir, ledger, mediaDir } = rig(t);
   const src = path.join(dir, 'src.png');
