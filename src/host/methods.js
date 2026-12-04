@@ -11,6 +11,7 @@
  * 每个方法声明一个 scope。`call()` 在进方法体之前先校验，
  * 不把权限判断散落到各个方法里。
  */
+import path from 'node:path';
 import { saveBotConfig } from '../config.js';
 import { recentLogs } from '../logger.js';
 import { createToolCaller } from '../plugin/tools.js';
@@ -20,10 +21,45 @@ import { INTENTS, INTENT_META, EVENTS } from '../events.js';
 import { CHANNEL_DAILY_ACTIVE } from '../outbound.js';
 import { registerMedia } from './media.js';
 import { splitQuery } from '../search-query.js';
+import { createMediaStore } from '../media-store.js';
 import { registerOps } from './ops.js';
 import { registerDev } from './dev.js';
 import { sendOut, receivedAtOf, isChatKind, CHAT_KINDS, HOST_PLUGIN } from './dispatch.js';
 export const HOST_PROTOCOL = 1;
+/**
+ * 给账本条目的图片补上**绝对路径**（`media[].abs`）。
+ *
+ * 为什么需要：账本里的 `media[].file` 是相对 `<data>/bots/<botId>/ledger-media/`
+ * 的路径，只有框架自己知道根目录。宿主（dsh-roost）是独立进程，拿到相对路径
+ * 拼不出能用的东西——而模型要把旧图再发一次，需要一条 `<<image: 绝对路径>>`
+ * 直接可用的路径。根目录另以 `mediaDir` 字段回给宿主，面板要展示「图存哪儿」
+ * 时也用它。
+ *
+ * 越界（`../`、绝对路径、解析后跑出根目录）**一律不补 `abs`**：这个字段是给
+ * 「发出去」用的，宁可少一个字段，也不能把根目录之外的文件暴露成可发路径。
+ */
+function withMediaPaths(items, root) {
+    const base = String(root ?? '');
+    if (!base || !Array.isArray(items) || !items.length)
+        return items;
+    return items.map((it) => {
+        if (!it || !Array.isArray(it.media) || !it.media.length)
+            return it;
+        return {
+            ...it,
+            media: it.media.map((m) => {
+                const rel = String(m?.file ?? '').replace(/\\/g, '/');
+                if (!rel)
+                    return m;
+                const abs = path.resolve(base, rel);
+                const back = path.relative(base, abs);
+                if (!back || back.startsWith('..') || path.isAbsolute(back))
+                    return m;
+                return { ...m, abs };
+            }),
+        };
+    });
+}
 /** 带 code 的错误：协议层要把它变成 res.error，不能只给一句 message */
 export class HostError extends Error {
     constructor(code, message, http = 400) {
@@ -73,6 +109,11 @@ export function effectiveScopes(cfg = {}) {
 const CONFIG_KEYS = new Set([
     'name', 'commandPrefix', 'owners', 'whitelist', 'rateLimit',
     'dedupWindowSec', 'messageLog', 'groupManage', 'media',
+    /**
+     * 账本图片留档。宿主面板要能开（用户常年在 DSH 里，找不到框架面板），
+     * 所以放进白名单；`mediaStore` 跟着热换，不用重启机器人。
+     */
+    'ledger',
     /**
      * 频道能力要开 `GUILDS(1<<0)` / `PUBLIC_GUILD_MESSAGES(1<<30)` 等位，
      * 以前协议层不给改 intents，宿主只能去面板操作。放行但要说清需重连，
@@ -305,6 +346,8 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 at: anchor.at,
             },
             items,
+            /** 图片根目录：邻文本身不带 media，但宿主要拼「图存在哪儿」还得用它 */
+            mediaDir: String(R.ledger.mediaDir ?? ''),
         };
     });
     /**
@@ -373,6 +416,11 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 relaxed: false,
                 hasMore: false,
                 note: '关键词里没有可检索的内容（全是疑问词/语气词），换个实义词试试',
+                /**
+                 * 这条提前返回也要带 `mediaDir`：宿主的「图存哪儿」不依赖这次搜索的
+                 * 结果，少给一个字段等于让同一份契约有两个形状，客户端迟早踩空。
+                 */
+                mediaDir: String(R.ledger.mediaDir ?? ''),
             };
         }
         const base = {
@@ -393,15 +441,40 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
             rows = run({ chatId, mode: 'or' });
             relaxed = rows.length > 0;
         }
+        /**
+         * 图片根目录：**留档开关关着也给**。
+         *
+         * 目录位置是固定的（`<data>/bots/<id>/ledger-media`），开关只决定
+         * 「下不下载」，不决定「存在哪儿」。宿主面板要告诉用户图片落在哪里，
+         * 关着的时候同样需要这个值——否则用户开了开关才发现找不到文件。
+         */
+        const mediaRoot = String(R.ledger.mediaDir ?? '');
         return {
-            items: rows.map((r) => ({
+            items: withMediaPaths(rows.map((r) => ({
                 ...r,
                 openid: String(r.userId ?? ''),
                 chatName: r.kind === 'group' ? String(R.groupName?.(r.chatId) ?? '') : '',
-            })),
+            })), mediaRoot),
             terms: finalTerms,
             relaxed,
             hasMore: rows.length >= limit,
+            mediaDir: mediaRoot,
+        };
+    });
+    /**
+     * 账本图片的存放位置。
+     *
+     * 宿主面板要**明确告诉用户图存在哪儿**（含「现在有没有开留档」），
+     * 但宿主是独立进程，猜不出框架的数据目录，所以由框架自己报。
+     * 开关关着时 `mediaDir` 照样有值——目录是固定的，只是还没往里写。
+     */
+    def('ledger.mediaPaths', 'read', '账本图片的存放位置与留档开关状态', async () => {
+        /** 和其它 `ledger.*` 一样：账本没就绪就说清楚，别回一个空目录让面板猜 */
+        if (!R.ledger)
+            throw notReady('账本未就绪');
+        return {
+            mediaDir: String(R.ledger.mediaDir ?? ''),
+            saveImages: Boolean(R.ledger.mediaStore),
         };
     });
     /* ---------------- 官方 API 全量透传 ---------------- */
@@ -1441,6 +1514,40 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                             .filter((x) => ['group', 'c2c', 'guild', 'dm'].includes(x)),
                     };
                     break;
+                case 'ledger': {
+                    if (!v || typeof v !== 'object' || Array.isArray(v))
+                        throw bad('ledger 要是对象');
+                    /**
+                     * **按字段合并，不是整体替换。**
+                     *
+                     * 只传 `imageMaxKb` 的客户端（比如以后的面板只调上限）如果被当成
+                     * 「没传 saveImages ⇒ false」，会把用户的留档开关悄悄关掉。
+                     */
+                    const saveImages = v.saveImages === undefined
+                        ? cfg.ledger?.saveImages === true
+                        : v.saveImages === true;
+                    const kb = Math.round(Number(v.imageMaxKb ?? cfg.ledger?.imageMaxKb ?? 2048));
+                    if (!Number.isFinite(kb) || kb < 64 || kb > 51200)
+                        throw bad('ledger.imageMaxKb 要在 64–51200 之间');
+                    cfg.ledger = {
+                        ...(cfg.ledger ?? {}),
+                        enabled: v.enabled === undefined ? cfg.ledger?.enabled !== false : v.enabled !== false,
+                        saveImages,
+                        imageMaxKb: kb,
+                    };
+                    /**
+                     * store 立刻换掉，和网页面板的 `PUT /api/ledger/images` 同语义：
+                     * 改完下一轮消息就按新值走，不用重启。
+                     * 根目录不动（构造时已传 `mediaDir`），这里只决定「下不下载」。
+                     */
+                    if (R.ledger) {
+                        const dir = String(R.ledger.mediaDir || '');
+                        R.ledger.mediaStore = saveImages && dir
+                            ? createMediaStore({ dir, maxBytes: kb * 1024 })
+                            : null;
+                    }
+                    break;
+                }
                 case 'groupManage':
                     if (!v || typeof v !== 'object' || typeof v.invited !== 'boolean') {
                         throw bad('groupManage.invited 必须是布尔值');

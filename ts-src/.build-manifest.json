@@ -1,7 +1,7 @@
 {
   "sources": {
     "api.ts": "51d19f71df50053cfe83a7c35490f52917407864e964323f327aeb245cc74449",
-    "bot.ts": "95bdb0fe81efb9a1daf0cdee3f97f6292eb2f4b9dc0eda74865f3763c2c9d791",
+    "bot.ts": "d0c5561236da6658bca6c23fd99ef93397dceb87c73e154ef0217fd102af021e",
     "browser.ts": "1d8909659e69336ea6228ffa418e12b2e64f7dc242aa050655efce36879fe56a",
     "check.ts": "8368e9c26394bc179eb06a7a448e72bb580bc8829ed743a6d53a7e7f299608de",
     "command-perm.ts": "977b98a3967f80fa871e23572fa32988594991d9b7e0066d90e2747b116ad00e",
@@ -32,7 +32,7 @@
     "host/inbound-forward.ts": "ea80636f369744211e7ceb1d160ade84b9d6bf38155e300507825299b8c41f8b",
     "host/index.ts": "77d08d4fa0735e95d508e1dbd6e6096d3cd996aed76ff15a923aa3a017a68339",
     "host/media.ts": "bb5a6c2463474f5d1dfc9568ac2cca6302a796c89ad23fee1aeea54ad136846b",
-    "host/methods.ts": "3fb504fc589cfa86de63fe5c742a70afb528875fe27afc1f1f668099e8e1f90c",
+    "host/methods.ts": "5f482ec27e5ebceba3b54b9afdaafaf621389f55ee87393527457cb9af8ea184",
     "host/ops.ts": "aaa6cd900ba7b8792d6135cd1ff7e2d56ebe2462f112eecb1f2c432b68fddc82",
     "host/serialize.ts": "133e8c769e7da3c11a9c90307730043c27a9c8302420577f421b54e288066f2e",
     "host/server.ts": "4b63e1852b48c4285913a9e92c7203ef21ab715c42b9a6d50bcfdf2ef030cc87",
