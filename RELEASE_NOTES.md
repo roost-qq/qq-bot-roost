@@ -1,3 +1,11 @@
+## v1.2.6-beta.4：配置参考补账本一节
+
+> 本节只补文档，代码与协议无变化：`docs/配置参考.md` 增加「账本 `ledger`」小节，说明
+> `enabled` / `retentionDays` / `saveImages` / `imageMaxKb` 四项的默认值与行为，并写明
+> 宿主可通过宿主协议 `config.set` 改其中三项。此前该段配置只能从源码注释里找。
+
+- 版本号由 1.2.6-beta.3 升为 1.2.6-beta.4，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
 ## v1.2.6-beta.3：邻文也带图
 
 > 本节记录与 v1.2.6-beta.2 的差异，只有一件事：账本的邻文（`ledger.around` / `ledger.context` /
