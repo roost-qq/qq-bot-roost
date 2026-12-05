@@ -1,3 +1,136 @@
+## v1.2.6：群管协议出口补齐、账本图片可再发
+
+> 本节汇总与 v1.2.5 的全部差异，覆盖 v1.2.6-beta.1 至 v1.2.6-beta.4 四个预发布版本。协议层新增七条群管方法与账本图片的绝对路径字段，账本邻文开始带图，配置参考补入账本一节。消息收发的报文形态不变，既有插件与宿主无需改动即可升级；宿主若要使用新能力，需按方法表申请对应 scope。
+
+一句话：本次更新补齐群管协议出口（成员名单、禁言状态、群黑名单、入群自动审批策略与全员禁言），把账本图片补成可直接重发的绝对路径并让邻文也带图，配置参考补入账本一节。
+
+### 一、群管协议出口
+
+- 新增 `group.mute_status`（read）：返回全员禁言规则与当前在禁成员。`global_rule.mode` 归一为 `none` / `always` / `schedule`，定时与周期规则原样带出；在禁名单含昵称与到期时间，宿主无需另行保存状态。响应新增 `supported` 字段，区分「确实未开启」与「接口未返回该字段」。
+- 新增 `group.ban_all`（manage）：全员禁言开关。写入接口属官方文档未声明的范围，故按探针处理：读取基线、写入、回读复核。回读一致返回 `verified: true`；请求被接受但状态未变返回 `reason: 'unsupported'` 并附基线；请求报错返回 `reason: 'write_failed'` 并附原始原因。三种结果不合并，避免把未生效报告为成功。
+- 新增 `group.members` / `group.member`（read）：群成员列表与单个成员信息，属内邀接口。列表参数 `startIndex`，每页上限 30，下一页起点取响应的 `nextIndex`。
+- 新增 `group.blacklist`（message）：群黑名单查询与增删，参数为 `memberOpenids`。
+- 新增 `group.strategy`（read）/ `group.strategy_admin`（manage）：入群自动审批策略的只读查询与写操作。官方不提供按群查询参数，只读方法在本地按 `groupOpenids` / `groupIds` 过滤；写方法以 `action` 分发 create / update / delete / execute / whitelist，`execute` 为异步（官方约十分钟），白名单填 QQ 号而非 openid。
+- `api.ts` 新增 `setGroupMuteRule(groupOpenid, { mode })`，与 `getMuteStatus` 共用 `restrict_chat_setting` 路径；`endpoints.ts` 将其登记为 `internal: true`，只允许协议层 `group.ban_all` 调用，不进入 `/api/qq/call` 白名单与对外能力清单。
+- 接口清单去重口径由 `method + path` 调整为 `method + path + api`：同一路径的两条 POST 是两种请求体形态，原口径会误判为重复登记。
+- 权限：`group.ban_all` 与 `group.strategy_admin` 归 `manage`（影响面与持续时间大），其余群管写操作仍为 `message`。宿主侧 `manage` 需 `host.scopes` 含 `manage` 且 `host.allowManage` 为真，未满足时应在界面置灰并提示。
+
+### 二、账本图片
+
+- `ledger.search` 与 `ledger.around` 的返回新增 `mediaDir`（图片根目录）；每个 `media` 项新增 `abs`（按根目录解析出的绝对路径），可直接用于 `media.send` 或 `<<image:>>` 重发同一张图。
+- 越界路径（含 `../`、绝对路径、解析后跑出根目录）一律不补 `abs`，只保留相对 `file`。
+- 新增 `ledger.mediaPaths`（read）：返回 `mediaDir` 与留档开关 `saveImages`，供宿主向用户说明图片落在何处。留档关着时 `mediaDir` 照样返回——目录位置由布局固定，开关只决定是否下载。
+- `config.set` 的白名单新增 `ledger`，接受 `saveImages`、`imageMaxKb`、`enabled`；单张上限 64–51200 KB，校验口径与面板 `PUT /api/ledger/images` 一致。改完立即热换媒体存储，无需重启机器人。写入按字段合并，只传 `imageMaxKb` 时不会把 `saveImages` 重置为关闭。
+
+### 三、邻文带图
+
+- `timeline()` 的查询列加入 `media`，`ledger.around` / `ledger.context` / `ledger.timeline` 的条目在有图时带 `media` 数组，并统一经 `withMediaPaths()` 补 `abs`；**没有图的条目不带该字段**（邻文每轮都要拼进 prompt，`media: []` 是白付的 token）。
+- 补路径逻辑从 `host/methods.ts` 抽到 `host/media-path.ts`，四处调用共用一份，「越界不补」的规则不再各写一遍。
+
+### 四、文档
+
+- 《宿主协议 v1》方法总表补入群管三行（read / message / manage 分档）与账本检索、邻文、`ledger.mediaPaths`；新增「账本里的图片」一节，说明 `file` 与 `abs` 的区别、越界不补的规则，以及 `mediaDir` 与留档开关的独立性；`config.set` 白名单同步补 `ledger`。
+- 《官方接口限制》补充 `global_rule` 的读取结构、写入的灰区性质与三种结果口径，说明定时与周期规则本版只读；封装表补入 `setGroupMuteRule`，`createJoinStrategy` 补 `groupIds` 参数。群管接口口径修正为「相关接口 21 条，其中纯群管动作 17 条」。
+- 《配置参考》新增「账本 `ledger`」小节，说明 `enabled` / `retentionDays` / `saveImages` / `imageMaxKb` 四项的默认值与行为。
+
+### 五、测试
+
+- `test/group-manage.mjs` 由 18 项增至 35 项，覆盖禁言状态归一化、`supported` 分支、全员禁言三态结果、成员列表分页、黑名单去重、策略过滤与写操作参数转换。
+- `test/host-protocol.mjs` 新增七条方法在方法表上的断言；`test/host-ledger.mjs`、`test/host-ledger-media-paths.mjs`、`test/host-ledger-media-config.mjs`、`test/ledger-media.mjs` 覆盖图片绝对路径、邻文带图、留档开关白名单与越界路径。
+- 全量测试 1079 项（含 757 项脚本自检），README 徽章口径 1836。
+
+## v1.2.6-beta.4：配置参考补账本一节
+
+> 本节只补文档，代码与协议无变化：`docs/配置参考.md` 增加「账本 `ledger`」小节，说明
+> `enabled` / `retentionDays` / `saveImages` / `imageMaxKb` 四项的默认值与行为，并写明
+> 宿主可通过宿主协议 `config.set` 改其中三项。此前该段配置只能从源码注释里找。
+
+- 版本号由 1.2.6-beta.3 升为 1.2.6-beta.4，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
+## v1.2.6-beta.3：邻文也带图
+
+> 本节记录与 v1.2.6-beta.2 的差异，只有一件事：账本的邻文（`ledger.around` / `ledger.context` /
+> `ledger.timeline`）现在会带出图片，并同样补绝对路径。上一版只给搜索结果补了 `media[].abs`，
+> 于是「搜到一条 → 看前后文 → 把那张图再发一次」要在中间回去再搜一遍；这次把这条缝补上。
+
+### 一、邻文带图
+
+- `timeline()` 的查询列加入 `media`，返回条目在有图时带 `media` 数组；**没有图的条目不带该字段**
+  （邻文每轮都要拼进 prompt，`media: []` 是白付的 token）。
+- `ledger.around`、`ledger.context`、`ledger.timeline` 三个方法的返回统一经
+  `withMediaPaths()` 补 `abs`，与 `ledger.search` 同一套口径：越界路径（`../`、根目录外）不补。
+- 补路径的逻辑从 `host/methods.ts` 抽到 `host/media-path.ts`，四处调用共用一份。
+  「越界不补」这条规则抄第二份的时候必然有人漏掉，所以不再各写一遍。
+- 《宿主协议 v1》的「账本里的图片」一节补上邻文的行为与「空数组不写」的原因。
+
+### 二、测试
+
+- `test/ledger-media.mjs` 新增 1 项：邻文里带图的行有 `media`，没图的行**没有这个字段**。
+- `test/host-ledger-media-paths.mjs` 新增 2 项：`ledger.around` 的图补绝对路径且越界不补；
+  `ledger.context` 按 eventId 取邻文时同样补。文件头里「配对只申请 read+message」的旧说明一并更正
+  （2026-12-04 起配对默认带 `manage`）。
+- 版本号由 1.2.6-beta.2 升为 1.2.6-beta.3，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
+## v1.2.6-beta.2：账本图片可再发、留档开关开放给宿主
+
+> 本节记录与 v1.2.6-beta.1 的差异，改动集中在宿主协议与账本图片：不改官方接口的调用方式，不改消息收发的报文形态。此前的账本虽已把图片落盘，但宿主拿到的是相对 `<data>/bots/<id>/ledger-media/` 的路径，既拼不出可发送的地址，也没有入口打开留档开关——模型因此无法回应「把刚才那张图再发一遍」，用户也无从得知图片存在何处。
+
+### 一、账本图片路径
+
+- `ledger.search` 与 `ledger.around` 的返回新增 `mediaDir`（图片根目录）；每个 `media` 项新增 `abs`，即按根目录解析出的绝对路径，可直接用于 `media.send` 或 `<<image:>>` 重发同一张图。
+- 越界路径（含 `../`、绝对路径、解析后跑出根目录）一律不补 `abs`，只保留相对 `file`。该字段用于「把文件发出去」，宁可缺省，也不让根目录之外的文件成为可发路径。
+- 新增 `ledger.mediaPaths`（read 档）：返回 `mediaDir` 与留档开关 `saveImages`，供宿主向用户说明图片落在何处。
+- 留档关着时 `mediaDir` 照样返回：目录位置由布局固定，开关只决定是否下载。账本构造时即使 `mediaStore` 为空也传入 `mediaDir`，使面板在开启开关之前就能展示目标目录。
+
+### 二、宿主可改留档开关
+
+- `config.set` 的白名单新增 `ledger`，接受 `saveImages`、`imageMaxKb`、`enabled`；单张上限 64–51200 KB，校验口径与网页面板的 `PUT /api/ledger/images` 一致。改完立即热换媒体存储，无需重启机器人。
+- 写入按字段合并：只传 `imageMaxKb` 时不会把 `saveImages` 重置为关闭，避免「只想改上限、顺手把留档关掉」。
+
+### 三、文档
+
+- 《宿主协议 v1》方法表补入 `ledger.search`、`ledger.around`、`ledger.mediaPaths`；新增「账本里的图片」一节，说明 `file` 与 `abs` 的区别、越界不补的规则，以及 `mediaDir` 与留档开关的独立性；`config.set` 的白名单同步补 `ledger`。
+
+### 四、测试
+
+- `test/host-ledger.mjs` 增加 3 项：图片补绝对路径、越界不补、留档关闭时仍返回 `mediaDir`。
+- 新增 `test/host-ledger-media-paths.mjs`（3 项）与 `test/host-ledger-media-config.mjs`（6 项）：覆盖 `mediaPaths` 的 read 档与账本未就绪、`config.set` 的写入与回读、越界拒绝、部分更新不误关开关、写盘后重新读取仍在。
+- 版本号由 1.2.6-beta.1 升为 1.2.6-beta.2，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
+## v1.2.6-beta.1：群管协议出口补齐
+
+> 本节为 v1.2.5 之后的预发布版本。与 v1.2.5 的差异集中在宿主协议：新增七条群管方法，并把群禁言状态的读取与全员禁言的写入分开处理。此前的协议层只提供 `group.info` / `group.mute` / `group.kick` / `group.join` 四条，群成员列表、群黑名单、入群自动审批策略与禁言状态虽已在 `api.ts` 中封装，但没有出口可供宿主调用。
+
+### 一、新增协议方法
+
+- `group.mute_status`（read）：返回全员禁言规则与当前在禁成员。`global_rule.mode` 归一为 `none` / `always` / `schedule` 三态，`scheduleRules` 与 `recurringRules` 原样带出；在禁名单含昵称与到期时间，因此无需另行保存禁言状态。响应体新增 `supported` 字段，用于区分「确实未开启全员禁言」与「接口未返回该字段」，避免面板将后者显示为前者。
+- `group.ban_all`（manage）：全员禁言开关。写入接口属于官方文档未声明的范围，故按探针处理：读取基线、写入、回读复核。回读结果与目标一致时返回 `verified: true`；请求被接受但状态未变时返回 `reason: 'unsupported'` 并附基线；请求本身报错时返回 `reason: 'write_failed'` 并附原始原因。三种结果不合并，以免把未生效报告为成功。
+- `group.members`（read）/ `group.member`（read）：群成员列表与单个成员信息，属内邀接口。列表请求参数为 `startIndex`，每页上限 30，下一页起点取响应的 `nextIndex`。
+- `group.blacklist`（message）：群黑名单查询与增删，参数名与 `api.ts` 一致（`memberOpenids`）。
+- `group.strategy`（read）/ `group.strategy_admin`（manage）：入群自动审批策略的只读查询与写操作。官方接口不提供按群查询的参数，只读方法在本地按 `groupOpenids` 与 `groupIds` 过滤；写方法以 `action` 分发 create / update / delete / execute / whitelist，`execute` 为异步（官方约十分钟），白名单填 QQ 号而非 openid。
+
+### 二、接口封装与登记
+
+- `api.ts` 新增 `setGroupMuteRule(groupOpenid, { mode })`，与 `getMuteStatus` 共用 `restrict_chat_setting` 路径。
+- `endpoints.ts` 将该接口登记为 `internal: true`：它不属于官方文档声明的写面，只允许协议层 `group.ban_all`（manage 档，写后回读复核）调用，不加入 `/api/qq/call` 的白名单，也不出现在对外能力清单中。
+- 接口清单的去重口径由 `method + path` 调整为 `method + path + api`。同一路径登记两条 POST 是本次有意为之：`members[]` 与 `global_rule` 是两种请求体形态，对应两个 api 方法；原口径会把这种情况判为重复登记。
+
+### 三、权限归属
+
+- `group.ban_all` 与 `group.strategy_admin` 归 `manage`。判据是影响面与持续时间：前者一次作用于全群发言，后者作用于此后每一条入群申请，且都不像禁言、踢人那样即时可见。其余群管写操作仍归 `message`，未随之收紧。
+- 宿主侧 `manage` 为两道条件同时成立：`host.scopes` 含 `manage` 且 `host.allowManage` 为真。未满足时这两条方法会被拒绝，调用方应据此在界面上置灰并提示，而非静默失败。
+
+### 四、文档
+
+- `docs/宿主协议v1.md` 方法总表补入群管三行（read / message / manage 分档）。
+- `docs/官方接口限制.md` 补充 `global_rule` 的读取结构、写入的灰区性质与三种结果口径，并说明定时与周期规则本版只读不写；封装表补入 `setGroupMuteRule`，`createJoinStrategy` 补上 `groupIds` 参数。群管接口口径修正为「相关接口 21 条，其中纯群管动作 17 条」。
+
+### 五、测试
+
+- `test/group-manage.mjs` 由 18 项增至 35 项，覆盖禁言状态归一化、`supported` 分支、全员禁言三态结果、成员列表分页参数、黑名单去重、策略过滤与写操作参数转换、以及新增方法的 scope 断言。
+- `test/host-protocol.mjs` 新增一条：七条方法均在方法表上，`setGroupMuteRule` 为 `internal` 且不在可调用白名单内。
+- 版本号由 1.2.5 升为 1.2.6-beta.1，按预发布分支发布，不建 tag、不建 Release、不发 npm。
+
 ## v1.2.5：面板体验改造、移动端打磨与入站解析修复
 
 > 本节汇总与 v1.2.4 的全部差异，覆盖 v1.2.5-beta.1 至 v1.2.5-beta.3 三个预发布版本。除入站表情与 Ark 卡片的解析结果外，其余改动均只影响控制台面板与插件配置流程，不改协议、不改任何对外报文。

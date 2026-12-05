@@ -654,7 +654,11 @@ export class EventLedger {
             .get(this.botId, String(chatId), Number(anchorSeq) || 0);
         if (!anchor)
             return [];
-        const cols = `seq, id, kind, chat_id, msg_id, user_id, user_name, content, at, time_basis, msg_idx, ref_msg_idx, quoted, source`;
+        /**
+         * `media` 必须带上：宿主「搜到一条 → 看前后文 → 把那张图再发一次」时，
+         * 邻文里的图就是靠这一列拿到的（v6 起有这一列，老库由 migrateEvents 补）。
+         */
+        const cols = `seq, id, kind, chat_id, msg_id, user_id, user_name, content, at, time_basis, msg_idx, ref_msg_idx, quoted, source, media`;
         const prev = this.db
             .prepare(
         /**
@@ -692,6 +696,13 @@ export class EventLedger {
             /** 邻文也带来源：AI 拿到上下文时能知道哪条是 OneBot/宿主发的 */
             source: r.source ?? '',
             content: contentOf(r),
+            /**
+             * 图片只在这条真有图时才出现。
+             *
+             * 每行都写一个 `media: []` 会让邻文的 JSON 多出一串空数组，而邻文是每轮
+             * 都要拼进 prompt 的；没有图的绝大多数行不该为此付费。
+             */
+            ...(mediaOf(r.media).length ? { media: mediaOf(r.media) } : {}),
             role: r.hit ? 'hit' : 'neighbor',
         }));
     }

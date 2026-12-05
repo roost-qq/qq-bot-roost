@@ -20,9 +20,11 @@ import { INTENTS, INTENT_META, EVENTS } from '../events.js';
 import { CHANNEL_DAILY_ACTIVE } from '../outbound.js';
 import { registerMedia } from './media.js';
 import { splitQuery } from '../search-query.js';
+import { createMediaStore } from '../media-store.js';
 import { registerOps } from './ops.js';
 import { registerDev } from './dev.js';
 import { sendOut, receivedAtOf, isChatKind, CHAT_KINDS, HOST_PLUGIN } from './dispatch.js';
+import { withMediaPaths } from './media-path.js';
 export const HOST_PROTOCOL = 1;
 /** 带 code 的错误：协议层要把它变成 res.error，不能只给一句 message */
 export class HostError extends Error {
@@ -73,6 +75,11 @@ export function effectiveScopes(cfg = {}) {
 const CONFIG_KEYS = new Set([
     'name', 'commandPrefix', 'owners', 'whitelist', 'rateLimit',
     'dedupWindowSec', 'messageLog', 'groupManage', 'media',
+    /**
+     * 账本图片留档。宿主面板要能开（用户常年在 DSH 里，找不到框架面板），
+     * 所以放进白名单；`mediaStore` 跟着热换，不用重启机器人。
+     */
+    'ledger',
     /**
      * 频道能力要开 `GUILDS(1<<0)` / `PUBLIC_GUILD_MESSAGES(1<<30)` 等位，
      * 以前协议层不给改 intents，宿主只能去面板操作。放行但要说清需重连，
@@ -290,12 +297,19 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
         };
         const before = clampAround(p.before);
         const after = clampAround(p.after);
-        const items = R.ledger.timeline?.({
+        /**
+         * 图片根目录：**留档关着也给**（目录位置固定，开关只决定下不下载）。
+         * 邻文里的 `media` 由 `timeline()` 带出，这里统一补绝对路径——
+         * 「搜到一条 → 看前后文 → 顺手把那张图再发一次」是一条连续的动作，
+         * 不能要求用户（或模型）看完上下文再回去搜一遍。
+         */
+        const mediaRoot = String(R.ledger.mediaDir ?? '');
+        const items = withMediaPaths(R.ledger.timeline?.({
             chatId: anchor.chatId,
             anchorSeq: seq,
             before,
             after,
-        }) ?? [];
+        }) ?? [], mediaRoot);
         return {
             anchor: {
                 seq: anchor.seq,
@@ -305,6 +319,7 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 at: anchor.at,
             },
             items,
+            mediaDir: mediaRoot,
         };
     });
     /**
@@ -373,6 +388,11 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 relaxed: false,
                 hasMore: false,
                 note: '关键词里没有可检索的内容（全是疑问词/语气词），换个实义词试试',
+                /**
+                 * 这条提前返回也要带 `mediaDir`：宿主的「图存哪儿」不依赖这次搜索的
+                 * 结果，少给一个字段等于让同一份契约有两个形状，客户端迟早踩空。
+                 */
+                mediaDir: String(R.ledger.mediaDir ?? ''),
             };
         }
         const base = {
@@ -393,15 +413,40 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
             rows = run({ chatId, mode: 'or' });
             relaxed = rows.length > 0;
         }
+        /**
+         * 图片根目录：**留档开关关着也给**。
+         *
+         * 目录位置是固定的（`<data>/bots/<id>/ledger-media`），开关只决定
+         * 「下不下载」，不决定「存在哪儿」。宿主面板要告诉用户图片落在哪里，
+         * 关着的时候同样需要这个值——否则用户开了开关才发现找不到文件。
+         */
+        const mediaRoot = String(R.ledger.mediaDir ?? '');
         return {
-            items: rows.map((r) => ({
+            items: withMediaPaths(rows.map((r) => ({
                 ...r,
                 openid: String(r.userId ?? ''),
                 chatName: r.kind === 'group' ? String(R.groupName?.(r.chatId) ?? '') : '',
-            })),
+            })), mediaRoot),
             terms: finalTerms,
             relaxed,
             hasMore: rows.length >= limit,
+            mediaDir: mediaRoot,
+        };
+    });
+    /**
+     * 账本图片的存放位置。
+     *
+     * 宿主面板要**明确告诉用户图存在哪儿**（含「现在有没有开留档」），
+     * 但宿主是独立进程，猜不出框架的数据目录，所以由框架自己报。
+     * 开关关着时 `mediaDir` 照样有值——目录是固定的，只是还没往里写。
+     */
+    def('ledger.mediaPaths', 'read', '账本图片的存放位置与留档开关状态', async () => {
+        /** 和其它 `ledger.*` 一样：账本没就绪就说清楚，别回一个空目录让面板猜 */
+        if (!R.ledger)
+            throw notReady('账本未就绪');
+        return {
+            mediaDir: String(R.ledger.mediaDir ?? ''),
+            saveImages: Boolean(R.ledger.mediaStore),
         };
     });
     /* ---------------- 官方 API 全量透传 ---------------- */
@@ -709,6 +754,11 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
      * 代价是：谁拿到 `message` 谁就能管群——防线在调用方（roost 侧的档位、二次确认、
      * 每日上限、审计），不是协议层。
      *
+     * **例外两条（2026-12-03）**：`group.ban_all`（全员禁言）与 `group.strategy_admin`
+     * （入群自动审批策略）归 `manage`。判据是「影响面与持续时间」：这两个一次动作
+     * 会压住全群发言、或作用于此后的**每一条**入群申请，且不像禁言/踢人那样
+     * 立刻能看出效果。其余写操作仍留在 `message`，不跟着一起收紧。
+     *
      * 返回值统一成 `{ ok, reason, ... }` 而不是抛错：官方错误码得翻译成
      * `not_admin` / `need_invite` / `rate_limited` 这种调用方能判断的原因，
      * 让面板和模型都不去猜中文。
@@ -894,6 +944,328 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
             return { ok: true, reason: '', action, memberOpenid, joinRequestId };
         }
         catch (e) {
+            return groupFail(e);
+        }
+    });
+    /* ---------------- 群管：状态、成员、黑名单、自动审批 ---------------- */
+    /**
+     * 禁言状态：全员禁言规则 + 当前在禁名单。
+     *
+     * 为什么要有 `supported`：官方文档里 `global_rule` 是禁言状态的一部分，但老版本
+     * 或异常返回可能整个字段都不给。直接把它当「没开全员禁言」会让面板把事情说反
+     * （明明是读不到，却显示成「未开启」），所以用一个布尔把两种情况分开。
+     */
+    def('group.mute_status', 'read', '群禁言状态：全员禁言规则（none/always/定时/周期）+ 当前在禁成员（含昵称、到期时间）', async (p) => {
+        if (!R.api)
+            throw notReady('官方接口未就绪');
+        const groupOpenid = str(p.groupOpenid).trim();
+        if (!groupOpenid)
+            throw bad('要给 groupOpenid');
+        let raw = null;
+        try {
+            raw = await R.api.getMuteStatus(groupOpenid);
+        }
+        catch (e) {
+            return groupFail(e);
+        }
+        const rule = raw?.global_rule ?? {};
+        const mode = ['none', 'always', 'schedule'].includes(rule.mode) ? rule.mode : 'none';
+        const members = Array.isArray(raw?.members) ? raw.members : [];
+        return {
+            ok: true,
+            reason: '',
+            supported: Boolean(raw && raw.global_rule && typeof raw.global_rule === 'object'),
+            globalRule: {
+                mode,
+                scheduleRules: Array.isArray(rule.schedule_rules) ? rule.schedule_rules : [],
+                recurringRules: Array.isArray(rule.recurring_rules) ? rule.recurring_rules : [],
+            },
+            members: members.map((m) => ({
+                memberOpenid: str(m.member_openid),
+                username: str(m.username),
+                unionOpenid: str(m.union_openid),
+                expireAt: str(m.mute_expire_at),
+            })),
+        };
+    });
+    /**
+     * 全员禁言开关（探针式）。
+     *
+     * `setGroupMuteRule` 是官方文档没声明可写的灰区接口，所以这里**不假设能生效**：
+     * 先读基线 → 写 → 回读，只有状态真的变了才回 `verified: true`。
+     * 没变就回 `unsupported` 并把基线一起带出去，让调用方能说清
+     * 「官方没开放，请去 QQ 群设置里操作」，而不是给一个假的成功。
+     *
+     * 定时/周期规则本版只读不写：结构里同时有 schedule / recurring / task_id，
+     * 写入未经验证，硬做会把群置成一个谁也说不清的状态。
+     */
+    def('group.ban_all', 'manage', '全员禁言开关（mode=always/none）。写完回读复核；官方未开放写入时返回 unsupported', async (p) => {
+        if (!R.api)
+            throw notReady('官方接口未就绪');
+        const groupOpenid = str(p.groupOpenid).trim();
+        const mode = p.mode === 'always' ? 'always' : p.mode === 'none' ? 'none' : '';
+        if (!groupOpenid)
+            throw bad('要给 groupOpenid');
+        if (!mode)
+            throw bad('mode 只能是 always 或 none（定时规则本版不支持写入）');
+        let before = 'none';
+        try {
+            before = str((await R.api.getMuteStatus(groupOpenid))?.global_rule?.mode) || 'none';
+        }
+        catch (e) {
+            return groupFail(e);
+        }
+        let sent = true;
+        let message = '';
+        try {
+            await R.api.setGroupMuteRule(groupOpenid, { mode });
+        }
+        catch (e) {
+            sent = false;
+            message = String(e?.message ?? e);
+        }
+        // 读不回来时 after 保持 before：宁可判失败，也不假装成功
+        let after = before;
+        try {
+            after = str((await R.api.getMuteStatus(groupOpenid))?.global_rule?.mode) || 'none';
+        }
+        catch {
+            /* 保持 before */
+        }
+        // 写请求本身失败时不看状态：可能本来就等于目标值，那种「碰巧对上」不能算成功
+        if (!sent) {
+            return { ok: false, reason: 'write_failed', mode, before, after, msg: `写入失败：${message || '未知原因'}` };
+        }
+        if (after === mode) {
+            log(`group.ban_all ${groupOpenid} ${before} → ${mode}`);
+            return { ok: true, reason: '', mode, before, after, verified: true };
+        }
+        return {
+            ok: false,
+            reason: 'unsupported',
+            mode,
+            before,
+            after,
+            msg: '请求被接受但状态没变：官方未开放全员禁言写入，请到 QQ 群设置里操作',
+        };
+    });
+    /**
+     * 群成员列表（内邀）。
+     *
+     * 请求参数是 `startIndex`（官方 `start_index`），响应里的 `nextIndex` 才是
+     * 下一页的起点——这两个名字很容易搞反，反了的表现是「翻页翻不动」。
+     */
+    def('group.members', 'read', '群成员列表（内邀；每页最多 30，请求传 startIndex，下一页起点取响应里的 nextIndex）', async (p) => {
+        if (!R.api)
+            throw notReady('官方接口未就绪');
+        const groupOpenid = str(p.groupOpenid).trim();
+        if (!groupOpenid)
+            throw bad('要给 groupOpenid');
+        const limit = Math.min(30, Math.max(1, Number(p.limit) || 30));
+        const startIndex = Math.max(0, Math.floor(Number(p.startIndex) || 0));
+        try {
+            const raw = await R.api.getGroupMembers(groupOpenid, { limit, startIndex });
+            const list = Array.isArray(raw?.members) ? raw.members : Array.isArray(raw?.data) ? raw.data : [];
+            return {
+                ok: true,
+                reason: '',
+                members: list.map((m) => ({
+                    memberOpenid: str(m.member_openid),
+                    username: str(m.username),
+                    unionOpenid: str(m.union_openid),
+                    unionUserAccount: str(m.union_user_account),
+                })),
+                nextIndex: Number(raw?.next_index ?? 0) || 0,
+            };
+        }
+        catch (e) {
+            return groupFail(e);
+        }
+    });
+    def('group.member', 'read', '单个群成员信息（内邀）', async (p) => {
+        if (!R.api)
+            throw notReady('官方接口未就绪');
+        const groupOpenid = str(p.groupOpenid).trim();
+        const memberOpenid = str(p.memberOpenid).trim();
+        if (!groupOpenid)
+            throw bad('要给 groupOpenid');
+        if (!memberOpenid)
+            throw bad('要给 memberOpenid');
+        try {
+            const raw = await R.api.getGroupMember(groupOpenid, memberOpenid);
+            return {
+                ok: true,
+                reason: '',
+                member: {
+                    memberOpenid: str(raw?.member_openid) || memberOpenid,
+                    username: str(raw?.username),
+                    unionOpenid: str(raw?.union_openid),
+                    unionUserAccount: str(raw?.union_user_account),
+                },
+            };
+        }
+        catch (e) {
+            return groupFail(e);
+        }
+    });
+    /**
+     * 群黑名单（内邀）。加入黑名单要求对方**已经不在群里**——所以典型顺序是
+     * 先踢（`group.kick` 带 `addToBlacklist`），黑名单这条主要用于补拉和撤销。
+     */
+    def('group.blacklist', 'message', '群黑名单：action=list 查 / add 加入 / del 移出（目标须已不在群）；参数名 memberOpenids', async (p) => {
+        if (!R.api)
+            throw notReady('官方接口未就绪');
+        const groupOpenid = str(p.groupOpenid).trim();
+        if (!groupOpenid)
+            throw bad('要给 groupOpenid');
+        const action = p.action === 'add' || p.action === 'del' ? p.action : 'list';
+        try {
+            if (action === 'list') {
+                const raw = await R.api.getGroupBlacklist(groupOpenid);
+                const list = Array.isArray(raw?.members) ? raw.members : Array.isArray(raw?.data) ? raw.data : [];
+                return {
+                    ok: true,
+                    reason: '',
+                    action,
+                    members: list.map((m) => ({
+                        memberOpenid: str(m.member_openid),
+                        username: str(m.username),
+                        unionOpenid: str(m.union_openid),
+                    })),
+                };
+            }
+            const targets = openidList(p.memberOpenids);
+            if (!targets.length)
+                throw bad('要给 memberOpenids');
+            if (targets.length > MAX_BATCH)
+                return { ok: false, reason: 'too_many', msg: `一次最多 ${MAX_BATCH} 人` };
+            await R.api.operateGroupBlacklist(groupOpenid, { op: action, memberOpenids: targets });
+            log(`group.blacklist ${action} ${groupOpenid} ${targets.length} 人`);
+            return { ok: true, reason: '', action, targets };
+        }
+        catch (e) {
+            if (e instanceof HostError)
+                throw e;
+            return groupFail(e);
+        }
+    });
+    /**
+     * 入群自动审批策略（公开接口）。只读，按 `groupOpenid` 过滤出与本群相关的。
+     *
+     * 官方接口是全机器人维度的列表，没有「按群查」的参数，只能拉回来自己筛——
+     * 所以这里带 `groupIds`（QQ 群号）一起匹配，因为策略里可以只填群号不填 openid。
+     */
+    def('group.strategy', 'read', '入群自动审批策略列表（可只看关联本群的；官方接口无按群查询参数，本地筛）', async (p) => {
+        if (!R.api)
+            throw notReady('官方接口未就绪');
+        const groupOpenid = str(p.groupOpenid).trim();
+        const groupId = str(p.groupId).trim();
+        try {
+            const raw = await R.api.listJoinStrategies({
+                cursor: str(p.cursor),
+                limit: Math.min(100, Math.max(1, Number(p.limit) || 20)),
+            });
+            const list = Array.isArray(raw?.strategies) ? raw.strategies : Array.isArray(raw?.data) ? raw.data : [];
+            const normalized = list.map((s) => ({
+                strategyId: str(s.strategy_id),
+                isEnable: str(s.is_enable),
+                expireAt: str(s.expire_at),
+                remark: str(s.remark),
+                groupOpenids: Array.isArray(s.group_openids) ? s.group_openids.map((x) => str(x)) : [],
+                groupIds: Array.isArray(s.group_ids) ? s.group_ids.map((x) => str(x)) : [],
+                whitelistCount: Number(s.whitelist_count ?? s.whitelist_users_count ?? 0) || 0,
+                createdAt: str(s.create_time ?? s.created_at),
+            }));
+            const want = groupOpenid || groupId;
+            const hit = want
+                ? normalized.filter((s) => (groupOpenid && s.groupOpenids.includes(groupOpenid)) || (groupId && s.groupIds.includes(groupId)))
+                : normalized;
+            return { ok: true, reason: '', strategies: hit, next: str(raw?.next_cursor ?? raw?.next), total: normalized.length };
+        }
+        catch (e) {
+            return groupFail(e);
+        }
+    });
+    /**
+     * 入群自动审批策略的写操作，统一一条方法按 action 分发。
+     *
+     * 为什么归 `manage`：一条策略会作用于**此后所有入群申请**，写坏了就是持续漏人或
+     * 持续拦人，比一次禁言影响更久；`group.mute` / `group.kick` 那种「立即生效、
+     * 立即能改回来」的才留在 `message` 档。
+     *
+     * `execute` 是**异步**的（官方约 10 分钟），这里只负责发起，不回执行结果。
+     */
+    def('group.strategy_admin', 'manage', '入群自动审批策略：create/update/delete/execute/whitelist（execute 异步约 10 分钟；白名单填 QQ 号不是 openid）', async (p) => {
+        if (!R.api)
+            throw notReady('官方接口未就绪');
+        const action = ['create', 'update', 'delete', 'execute', 'whitelist'].includes(p.action) ? p.action : '';
+        if (!action)
+            throw bad('action 只能是 create / update / delete / execute / whitelist');
+        const strategyId = str(p.strategyId).trim();
+        if (action !== 'create' && !strategyId)
+            throw bad(`${action} 要给 strategyId`);
+        try {
+            if (action === 'create') {
+                const groupOpenids = openidList(p.groupOpenids);
+                const groupIds = openidList(p.groupIds);
+                if (!groupOpenids.length && !groupIds.length)
+                    throw bad('create 要给 groupOpenids 或 groupIds（后者是 QQ 群号）');
+                if (groupOpenids.length > 100 || groupIds.length > 100)
+                    return { ok: false, reason: 'too_many', msg: '一条策略最多 100 个群' };
+                const r = await R.api.createJoinStrategy({
+                    groupOpenids: groupOpenids.length ? groupOpenids : undefined,
+                    groupIds: groupIds.length ? groupIds : undefined,
+                    isEnable: str(p.isEnable) || undefined,
+                    expireAt: str(p.expireAt) || undefined,
+                    remark: str(p.remark) || undefined,
+                });
+                log(`group.strategy create ${str(r?.strategy_id) || '?'}`);
+                return { ok: true, reason: '', action, strategyId: str(r?.strategy_id) };
+            }
+            if (action === 'update') {
+                const patch = {};
+                if (str(p.isEnable))
+                    patch.isEnable = str(p.isEnable);
+                if (str(p.expireAt))
+                    patch.expireAt = str(p.expireAt);
+                if (str(p.remark))
+                    patch.remark = str(p.remark);
+                if (p.groupAction && p.groupAction.op) {
+                    patch.groupAction = {
+                        op: p.groupAction.op,
+                        groupOpenids: openidList(p.groupAction.groupOpenids),
+                        groupIds: openidList(p.groupAction.groupIds),
+                    };
+                }
+                if (!Object.keys(patch).length)
+                    throw bad('update 至少要给 isEnable / expireAt / remark / groupAction 之一');
+                await R.api.updateJoinStrategy(strategyId, patch);
+                log(`group.strategy update ${strategyId}`);
+                return { ok: true, reason: '', action, strategyId };
+            }
+            if (action === 'delete') {
+                await R.api.deleteJoinStrategy(strategyId);
+                log(`group.strategy delete ${strategyId}`);
+                return { ok: true, reason: '', action, strategyId };
+            }
+            if (action === 'execute') {
+                await R.api.executeJoinStrategy(strategyId);
+                log(`group.strategy execute ${strategyId}`);
+                return { ok: true, reason: '', action, strategyId, async: true, msg: '已发起，官方约 10 分钟完成' };
+            }
+            const op = p.op === 'del' ? 'del' : 'add';
+            const users = openidList(p.whitelistUsers);
+            if (!users.length)
+                throw bad('要给 whitelistUsers（QQ 号，不是 openid）');
+            if (users.length > 10000)
+                return { ok: false, reason: 'too_many', msg: '单次最多 10000 个' };
+            await R.api.updateStrategyWhitelist(strategyId, { op, whitelistUsers: users });
+            log(`group.strategy whitelist ${op} ${strategyId} ${users.length} 个`);
+            return { ok: true, reason: '', action, strategyId, op, count: users.length };
+        }
+        catch (e) {
+            if (e instanceof HostError)
+                throw e;
             return groupFail(e);
         }
     });
@@ -1114,6 +1486,40 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                             .filter((x) => ['group', 'c2c', 'guild', 'dm'].includes(x)),
                     };
                     break;
+                case 'ledger': {
+                    if (!v || typeof v !== 'object' || Array.isArray(v))
+                        throw bad('ledger 要是对象');
+                    /**
+                     * **按字段合并，不是整体替换。**
+                     *
+                     * 只传 `imageMaxKb` 的客户端（比如以后的面板只调上限）如果被当成
+                     * 「没传 saveImages ⇒ false」，会把用户的留档开关悄悄关掉。
+                     */
+                    const saveImages = v.saveImages === undefined
+                        ? cfg.ledger?.saveImages === true
+                        : v.saveImages === true;
+                    const kb = Math.round(Number(v.imageMaxKb ?? cfg.ledger?.imageMaxKb ?? 2048));
+                    if (!Number.isFinite(kb) || kb < 64 || kb > 51200)
+                        throw bad('ledger.imageMaxKb 要在 64–51200 之间');
+                    cfg.ledger = {
+                        ...(cfg.ledger ?? {}),
+                        enabled: v.enabled === undefined ? cfg.ledger?.enabled !== false : v.enabled !== false,
+                        saveImages,
+                        imageMaxKb: kb,
+                    };
+                    /**
+                     * store 立刻换掉，和网页面板的 `PUT /api/ledger/images` 同语义：
+                     * 改完下一轮消息就按新值走，不用重启。
+                     * 根目录不动（构造时已传 `mediaDir`），这里只决定「下不下载」。
+                     */
+                    if (R.ledger) {
+                        const dir = String(R.ledger.mediaDir || '');
+                        R.ledger.mediaStore = saveImages && dir
+                            ? createMediaStore({ dir, maxBytes: kb * 1024 })
+                            : null;
+                    }
+                    break;
+                }
                 case 'groupManage':
                     if (!v || typeof v !== 'object' || typeof v.invited !== 'boolean') {
                         throw bad('groupManage.invited 必须是布尔值');

@@ -355,6 +355,15 @@ export class BotRuntime {
             enabled: cfg.ledger?.enabled !== false,
             retentionDays: cfg.ledger?.retentionDays ?? 0,
             mediaStore: createBotMediaStore(cfg, this.paths.data),
+            /**
+             * 图片根目录**即使开关关着也要传**。
+             *
+             * `mediaStore` 为 null 时 `ledger.mediaDir` 以前是空串，宿主于是拿不到
+             * 「图片存在哪儿」：面板没法告诉用户，模型也没法把旧图再发一次。
+             * 目录在 `media-store` 的布局里是固定的，传了不产生写盘副作用
+             * （写不写仍只由 `mediaStore` 决定）。
+             */
+            mediaDir: path.join(this.paths.data, 'ledger-media'),
         });
         /**
          * 后置注入：`outbound` 在 193 行就构造好了（它不依赖账本），

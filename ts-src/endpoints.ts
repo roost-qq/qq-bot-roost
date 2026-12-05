@@ -182,6 +182,10 @@ export const OFFICIAL_ENDPOINTS = [
   /* ---------------- 群禁言 ---------------- */
   { method: 'GET', path: '/v2/groups/{group_openid}/restrict_chat_setting', api: 'getMuteStatus', group: '群·禁言' },
   { method: 'POST', path: '/v2/groups/{group_openid}/restrict_chat_setting', api: 'muteMembers', group: '群·禁言', note: '需管理员，最长 30 天' },
+  // 同路径第二条 POST：`members[]` 与 `global_rule`（全员禁言）是两个 body 形态。
+  // 标 internal 因为它属于**灰区写接口**（官方文档未声明可写），只许协议层的
+  // `group.ban_all`（manage 档 + 写完回读复核）调用，不给 `/api/qq/call` 再开一个口子。
+  { method: 'POST', path: '/v2/groups/{group_openid}/restrict_chat_setting', api: 'setGroupMuteRule', group: '群·禁言', note: '全员禁言规则；官方未声明可写，写完须回读复核', internal: true },
 ];
 
 /** 官方接口总数（测试里当基准，改了这里等于改了"官方有多少接口"的认知） */
