@@ -158,6 +158,7 @@ export function createOneBotServer({ host, port, token, ws: wsMod, onAction, onC
             log.warn(`连接回调出错：${e.message}`);
         }
     });
+    // lifecycle-safe: pinger 由本闭包持有，返回对象的 stop() 里 clearInterval（BotRuntime.stop 调 onebot.stop）
     const pinger = setInterval(() => {
         for (const ws of wss.clients) {
             if (ws.isAlive === false) {

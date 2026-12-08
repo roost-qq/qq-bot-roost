@@ -295,6 +295,7 @@ export function createHostServer({ host, port, token, ws: wsMod, maxConnections 
             ws.on('close', () => sinks.delete(id));
         });
     }
+    // lifecycle-safe: pinger 由本闭包持有，返回对象的 stop() 里 clearInterval；重启前宿主先 stop 旧 server
     const pinger = setInterval(() => {
         if (!wss)
             return;

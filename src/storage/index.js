@@ -70,6 +70,7 @@ export class StatsStore {
     #scheduleFlush() {
         if (this.flushTimer)
             return;
+        // timer-ok: 句柄存于 flushTimer，close() 里 clearInterval，BotRuntime.stop() 调 stats.close()
         this.flushTimer = setInterval(() => {
             try {
                 this.flush();

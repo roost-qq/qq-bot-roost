@@ -27,6 +27,7 @@ export class BaseService {
         this.state = 'running';
         // 先跑一次（不阻塞启动），再按间隔跑
         setTimeout(() => this.#run().catch(() => { }), 3000).unref?.();
+        // lifecycle-safe: 句柄存于 this.timer，stop() 里 clearInterval，关机时 services.stop() 逐个调用
         this.timer = setInterval(() => this.#run().catch(() => { }), this.intervalMs);
         this.timer.unref?.();
     }
