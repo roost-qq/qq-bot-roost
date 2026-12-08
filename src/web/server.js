@@ -882,6 +882,7 @@ mail = null, mock = false, }) {
             catch { }
         }
     });
+    // lifecycle-safe: 句柄进 clearWebTimers()，面板 close() 与端口失败退路都调它
     const statusTimer = setInterval(() => {
         if (!sseClients.size)
             return;
@@ -912,6 +913,7 @@ mail = null, mock = false, }) {
      */
     const sessions = new Map();
     const SESSION_TTL_MS = 7 * 864e5;
+    // lifecycle-safe: 会话清扫，句柄同进 clearWebTimers()，面板 close() 时 clearInterval
     const sessionTimer = setInterval(() => {
         const now = Date.now();
         for (const [k, exp] of sessions)
@@ -1236,6 +1238,7 @@ mail = null, mock = false, }) {
     // 启动后过一会儿查一次，别拖慢启动；之后每小时一次。
     // 60 秒是有意的：启动瞬间面板、插件、市场可能都在拉数据，
     // 再叠一个 GitHub 请求容易一起超时。fetchIndex 内部也有并发去重兜底。
+    // lifecycle-safe: 更新巡检（连同 initialUpdateTimer）由 clearWebTimers() 统一清
     const updateTimer = setInterval(() => {
         for (const r of runtimes)
             checkUpdates(r).catch(() => { });
@@ -5771,6 +5774,7 @@ mail = null, mock = false, }) {
                     });
                     res.write(`event: status\ndata: ${JSON.stringify(statusPayload(rt))}\n\n`);
                     sseClients.set(res, rt.id);
+                    // lifecycle-safe: 每条 SSE 连接一个保活心跳，req close 与写失败时都 clearInterval
                     const ping = setInterval(() => {
                         try {
                             res.write(': ping\n\n');

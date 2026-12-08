@@ -257,6 +257,7 @@ export class OneBotBridge {
     }
 
     this.state = 'running';
+    // lifecycle-safe: 句柄存于 this.heartbeat，stop() → #stopNow() 清掉；#startNow 开头也先 #stopNow
     this.heartbeat = setInterval(() => {
       if (!this.server) return;
       this.server.broadcast(heartbeatEvent(this.selfUin, HEARTBEAT_MS));

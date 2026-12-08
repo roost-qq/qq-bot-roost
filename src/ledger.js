@@ -216,6 +216,7 @@ export class EventLedger {
         }
         // 启动先清一次：进程可能停了很久，攒下的一堆过期数据要立刻走
         this.prune().catch((e) => log.warn('账本清理失败:', e.message));
+        // timer-ok: 句柄存于 pruneTimer，close() 里 clearInterval，BotRuntime.stop() 调 ledger.close()
         this.pruneTimer = setInterval(() => {
             this.prune().catch((e) => log.warn('账本清理失败:', e.message));
         }, PRUNE_INTERVAL_MS);

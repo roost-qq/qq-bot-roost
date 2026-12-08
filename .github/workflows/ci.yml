@@ -52,6 +52,12 @@ jobs:
       - name: TS 源码与产物同步
         run: npm run check:ts-sync
 
+      # 裸 setInterval / 裸 process.on 不会随模块卸载回收，扩展禁用后仍在跑。
+      # 只扫服务端源码 ts-src/；浏览器端定时器配了 clearInterval，行级检查会误报。
+      # 命中即退出码 1，确实与进程同生命周期的注册要加 `// lifecycle-safe: 原因`。
+      - name: 生命周期门禁
+        run: node scripts/check-lifecycle.mjs
+
       - name: 单元自检
         run: npm test
 

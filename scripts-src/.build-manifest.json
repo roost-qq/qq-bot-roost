@@ -4,6 +4,7 @@
     "build-market-index.mts": "db8edcaec3918c3e83b551b95f20b5ca29b16e870310b9e67b207cd3e4d681de",
     "build-sums.mts": "4133547a329166cbe3b281be7d594197df1273e1972bf7c726d9c884c9d5685d",
     "build-ts.mts": "d8853ab4d213b06cb90cdd4c39bd7c8857d284f44c38d9b8fb6221af935009d5",
+    "check-lifecycle.mts": "a570a36bdc3e512cc9925fbaf19cf481b74f68621b704470a666b5468bd9928f",
     "check-secrets.mts": "4754036930a86c8a53b11790e71c75600a304a9e5091c394181add7d515eb38c",
     "check-types.mts": "4b14a6c26bda1310cb1c12a2529af4c8324af686c725ccc76fe6b84a6f2965b1",
     "create-plugin.mts": "0a33df7c3f2fc9c8dd6b5f6fff78b9a42ebda47de082aa126fc77aa4bfac9b20",
