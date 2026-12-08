@@ -1,0 +1,19 @@
+{
+  "sources": {
+    "apply-ext-bridge-patch.mts": "306339dd6fabc5c7d51b23a24ce0d1dfeeace8467ce90281064a63383f2655e9",
+    "build-market-index.mts": "db8edcaec3918c3e83b551b95f20b5ca29b16e870310b9e67b207cd3e4d681de",
+    "build-sums.mts": "4133547a329166cbe3b281be7d594197df1273e1972bf7c726d9c884c9d5685d",
+    "build-ts.mts": "d8853ab4d213b06cb90cdd4c39bd7c8857d284f44c38d9b8fb6221af935009d5",
+    "check-secrets.mts": "4754036930a86c8a53b11790e71c75600a304a9e5091c394181add7d515eb38c",
+    "check-types.mts": "4b14a6c26bda1310cb1c12a2529af4c8324af686c725ccc76fe6b84a6f2965b1",
+    "create-plugin.mts": "0a33df7c3f2fc9c8dd6b5f6fff78b9a42ebda47de082aa126fc77aa4bfac9b20",
+    "keygen.mts": "b748a97afa51676760d70cf11e04ee7558ebff75cfdb6ed91ad07eef9ec7bfeb",
+    "live-test.mts": "0fdbe98e77d59b75108911120745423449ba0b2427e04e9ab1017d2eb8b9f037",
+    "onebot-play.mts": "bab8f5ba210a18107117d6de9b3e1bf7aa646e02da607846b68a5f0709bb25da",
+    "release-prepare.mts": "3260f198c5147cfaedb20e7661392100e8197559721d1dc820c7018efb15c4af",
+    "sign.mts": "29368aa6b92e358e608678fd49baa0b04ca8a993ee8b40b27088be8dcafe5e22",
+    "sync-beta-tag.mts": "ca3022c59ab9589585812ad46142e0195a9e46e7c3e1b05bb7946e057496810d",
+    "sync-github.mts": "12ba8b5f7f0240eef23b0e9cba8aca9ab6fe177656be3b5cdd598383869e2b88",
+    "test-plugin.mts": "5d29fc528ab8118dd1d5aa0b5f995ebfd47ea68854cc9500c4574f84c146ef95"
+  }
+}

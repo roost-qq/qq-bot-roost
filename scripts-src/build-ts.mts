@@ -1,12 +1,15 @@
 /**
- * TS 构建：把 ts-src/**\/*.ts 编译成 src/**\/*.js，把 web-src/**\/*.ts 编译成 web/**\/*.js。
+ * TS 构建：把 ts-src/**\/*.ts 编译成 src/**\/*.js，把 web-src/**\/*.ts 编译成 web/**\/*.js，
+ * 把 scripts-src/**\/*.mts 编译成 scripts/**\/*.mjs。
  *
  * 源码与产物分离：
- *   - ts-src/   仅源码 .ts，入库但不发布（不在 npm files、不在 CODE_ENTRIES）
- *   - src/      仅产物 .js，用户实际拿到并运行的
- *   - web-src/  前端源码 .ts，入库但不发布（npm files 里只有 web）
- *   - web/      前端产物 .js，浏览器实际加载的
- * 这样用户侧完全看不到 .ts，但仓库里保留源码。
+ *   - ts-src/      仅源码 .ts，入库但不发布（不在 npm files、不在 CODE_ENTRIES）
+ *   - src/         仅产物 .js，用户实际拿到并运行的
+ *   - web-src/     前端源码 .ts，入库但不发布（npm files 里只有 web）
+ *   - web/         前端产物 .js，浏览器实际加载的
+ *   - scripts-src/ 脚本源码 .mts，入库但不发布（npm files 里没有它）
+ *   - scripts/     脚本产物 .mjs，扩展名与路径都不变（package.json / CI 按原路径调用）
+ * 这样用户侧完全看不到 .ts/.mts，但仓库里保留源码。
  *
  * 为什么可以把 import './x.js' 正确解析到 ./x.ts：
  *   NodeNext 下 .js 扩展名会映射到同目录的 .ts 源。ts-src 里没有 .js，
@@ -23,9 +26,14 @@
  *   - 在仓库根目录直接跑 tsc：rootDir=web-src、outDir=web，两者不同目录，
  *     不会出现「.ts 与 .js 同目录导致类型退化成 {}」的假错。
  *
+ * 脚本（scripts）额外一点：
+ *   - 用 tsconfig.scripts.json（module NodeNext / types: node）。.mts 在 NodeNext 下
+ *     编译出的扩展名就是 .mjs，产物落回 scripts/ 原路径，package.json 与 CI 一行都不用改。
+ *   - 三个根各自的 .build-manifest.json 互相独立，互不影响。
+ *
  * --check  只检查产物是否与源码同步（CI 门禁，不需要 tsc/devDependencies）：
- *   比对 ts-src / web-src 下所有 .ts 的内容哈希与构建时生成的 .build-manifest.json。
- *   改了源码忘了跑 build:ts → 哈希不一致 → 退出 1。
+ *   比对 ts-src / web-src / scripts-src 下所有源码的内容哈希与构建时生成的
+ *   .build-manifest.json。改了源码忘了跑 build:ts → 哈希不一致 → 退出 1。
  *
  * 用法：node scripts/build-ts.mjs [--check]
  */
@@ -46,6 +54,11 @@ const WEB_SRC = path.join(ROOT, 'web-src');
 const WEB_OUT = path.join(ROOT, 'web');
 const WEB_MANIFEST = path.join(WEB_SRC, '.build-manifest.json');
 const WEB_TSCONFIG = path.join(ROOT, 'tsconfig.web.json');
+// 脚本根：源码 scripts-src/*.mts → 产物 scripts/*.mjs（扩展名不变，package.json/CI 按原路径调用）
+const SCR_SRC = path.join(ROOT, 'scripts-src');
+const SCR_OUT = path.join(ROOT, 'scripts');
+const SCR_MANIFEST = path.join(SCR_SRC, '.build-manifest.json');
+const SCR_TSCONFIG = path.join(ROOT, 'tsconfig.scripts.json');
 const checkOnly = process.argv.includes('--check');
 
 function walk(dir, ext, out = [], base = TS_SRC) {
@@ -62,12 +75,17 @@ const sources = walk(TS_SRC, '.ts').filter(f => !f.endsWith('.d.ts')).sort();
 const webSources = existsSync(WEB_SRC)
   ? walk(WEB_SRC, '.ts', [], WEB_SRC).filter(f => !f.endsWith('.d.ts')).sort()
   : [];
+// 脚本源码是 .mts：产物是 .mjs（不是 .js——Node 会把 .js 当 CJS 解析）
+const scrSources = existsSync(SCR_SRC)
+  ? walk(SCR_SRC, '.mts', [], SCR_SRC).filter(f => !f.endsWith('.d.mts')).sort()
+  : [];
+const scrOutRel = (rel) => rel.replace(/\.mts$/, '.mjs');
 
 /** 纯 JS 哈希，和 manifest 一致 */
 const sha = (f) => crypto.createHash('sha256').update(readFileSync(f)).digest('hex');
 
 /** 通用清单校验：源码哈希与构建时清单一致，且产物存在 */
-function checkManifest(srcDir, outDir, manifestPath, list, label) {
+function checkManifest(srcDir, outDir, manifestPath, list, label, outRelOf = (rel) => rel.replace(/\.ts$/, '.js')) {
   let fail = 0;
   if (!existsSync(manifestPath)) {
     console.error(`[build-ts] --check 失败：缺少 ${label}/.build-manifest.json，请先跑 npm run build:ts`);
@@ -81,7 +99,7 @@ function checkManifest(srcDir, outDir, manifestPath, list, label) {
       console.error(`[build-ts] 源码已改但产物未重编译：${rel}`);
       fail++;
     }
-    const outRel = rel.replace(/\.ts$/, '.js');
+    const outRel = outRelOf(rel);
     if (!existsSync(path.join(outDir, outRel))) {
       console.error(`[build-ts] 缺少产物：${path.relative(ROOT, path.join(outDir, outRel)).split(path.sep).join('/')}`);
       fail++;
@@ -100,11 +118,12 @@ function checkManifest(srcDir, outDir, manifestPath, list, label) {
 if (checkOnly) {
   let fail = checkManifest(TS_SRC, OUT, MANIFEST, sources, 'ts-src');
   if (webSources.length) fail += checkManifest(WEB_SRC, WEB_OUT, WEB_MANIFEST, webSources, 'web-src');
+  if (scrSources.length) fail += checkManifest(SCR_SRC, SCR_OUT, SCR_MANIFEST, scrSources, 'scripts-src', scrOutRel);
   if (fail) {
     console.error(`[build-ts] --check 失败：${fail} 处不同步，请跑 npm run build:ts`);
     process.exit(1);
   }
-  console.log(`[build-ts] --check OK：${sources.length} 个服务端源码、${webSources.length} 个前端源码与产物同步`);
+  console.log(`[build-ts] --check OK：${sources.length} 服务端、${webSources.length} 前端、${scrSources.length} 脚本源码与产物同步`);
   process.exit(0);
 }
 
@@ -190,4 +209,31 @@ if (webSources.length) {
   for (const rel of webSources) recorded[rel] = sha(path.join(WEB_SRC, rel));
   writeFileSync(WEB_MANIFEST, JSON.stringify({ sources: recorded }, null, 2) + '\n');
   console.log(`[build-ts] 已生成 ${n} 个前端 .js 产物到 web/，清单 ${webSources.length} 条`);
+}
+
+// 脚本：rootDir=scripts-src、outDir=scripts，产物仍是 .mjs（package.json/CI 按原路径调用）
+if (scrSources.length) {
+  try {
+    execFileSync(process.execPath, [TSC, '-p', SCR_TSCONFIG, '--pretty', 'false'], {
+      cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    // 同前两段：类型错误不阻断产物（CI 另有 check:ts-sync 与 tsc --noEmit 门禁）
+    if (e.status !== undefined && e.stdout) {
+      const errs = (e.stdout + (e.stderr || '')).split('\n').filter(l => l.includes('error TS'));
+      console.log(`[build-ts] scripts tsc 报告 ${errs.length} 个类型诊断（不阻断产物生成）`);
+      if (errs.length) console.log('  ' + errs.slice(0, 3).join('\n  '));
+    } else throw e;
+  }
+
+  let n = 0;
+  for (const rel of scrSources) {
+    const outRel = scrOutRel(rel);
+    if (!existsSync(path.join(SCR_OUT, outRel))) throw new Error(`脚本产物缺失：scripts/${outRel}`);
+    n++;
+  }
+  const recorded = {};
+  for (const rel of scrSources) recorded[rel] = sha(path.join(SCR_SRC, rel));
+  writeFileSync(SCR_MANIFEST, JSON.stringify({ sources: recorded }, null, 2) + '\n');
+  console.log(`[build-ts] 已生成 ${n} 个脚本 .mjs 产物到 scripts/，清单 ${scrSources.length} 条`);
 }
