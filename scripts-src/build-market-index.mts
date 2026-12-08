@@ -222,8 +222,8 @@ function diffIndex(prev, next) {
   }
   for (const id of byId.keys()) problems.push(`${id}: 索引里有，但仓库里已经没有这个插件`);
 
-  const oldDeps = new Map((prev.deps ?? []).map((d) => [d.name, d]));
-  for (const d of next.deps ?? []) {
+  const oldDeps: Map<string, any> = new Map((prev.deps ?? []).map((d) => [d.name, d]));
+  for (const d of (next.deps ?? []) as any[]) {
     const old = oldDeps.get(d.name);
     if (!old) { problems.push(`依赖 ${d.name}: 索引里没有这一条`); continue; }
     oldDeps.delete(d.name);
@@ -338,7 +338,7 @@ async function main() {
    * 规则：脚本认识的字段以磁盘为准（版本号、路径、哈希必须最新），
    * 脚本不认识的原样保留。
    */
-  let prev = { plugins: [] };
+  let prev: any = { plugins: [] };
   let prevEol = '\n';
   try {
     const raw = await fs.readFile(target, 'utf8');
@@ -380,7 +380,7 @@ async function main() {
   ];
 
   const merged = plugins.map((p) => {
-    const old = prevById.get(p.id);
+    const old: any = prevById.get(p.id);
     const out = old ? { ...old } : { ...p }; // 新条目：全量写入
     if (old) {
       for (const k of STRUCT_FIELDS) {
@@ -400,7 +400,7 @@ async function main() {
     return out;
   });
 
-  const out = {
+  const out: any = {
     // schema 是索引格式版本，不是脚本能推出来的东西
     ...(prev.schema ? { schema: prev.schema } : {}),
     ...(repo ? { repo } : prev.repo ? { repo: prev.repo } : {}),

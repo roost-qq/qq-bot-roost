@@ -56,7 +56,7 @@ async function call(action, body = {}) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20000),
   });
-  const j = await r.json().catch(() => ({}));
+  const j: any = await r.json().catch(() => ({}));
   if (j.retcode !== 0 && j.status !== 'ok') {
     throw new Error(`${action} 失败: ${j.message || j.wording || JSON.stringify(j).slice(0, 120)}`);
   }

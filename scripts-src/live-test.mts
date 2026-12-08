@@ -46,7 +46,7 @@ const opt = (name, fallback = null) => {
  * 已经写进 .gitignore，不会入库。
  */
 async function loadConfig() {
-  let file = {};
+  let file: any = {};
   try {
     file = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8'));
   } catch (e) {
@@ -73,7 +73,9 @@ async function loadConfig() {
 /* ---------------- OneBot 客户端 ---------------- */
 
 class OneBotError extends Error {
-  constructor(message, retcode) {
+  /** 只声明不发射：retcode 仍由构造函数赋值，运行时形状不变 */
+  declare retcode: any;
+  constructor(message, retcode = null) {
     super(message);
     this.retcode = retcode;
   }
@@ -89,7 +91,7 @@ async function call(cfg, action, params = {}) {
   const url = new URL(`/${action}`, `${cfg.baseUrl}/`);
   if (cfg.token) url.searchParams.set('access_token', cfg.token);
 
-  const headers = { 'Content-Type': 'application/json' };
+  const headers: any = { 'Content-Type': 'application/json' };
   if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
 
   let res;

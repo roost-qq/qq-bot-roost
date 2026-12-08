@@ -187,12 +187,12 @@ if (SKIP_TEST) {
   ok(`PASS ${passTotal} 行，node:test ${nodeTests} 项`);
 
   step('单独统计四个小脚本（几秒）');
-  const small = {};
+  const small: any = {};
   for (const name of ['qrlogin', 'deps', 'npm-registry', 'deps-external']) {
     small[name] = countPass(run([process.execPath, `test/${name}.mjs`], name));
     ok(`${name}: ${small[name]}`);
   }
-  const smallSum = Object.values(small).reduce((a, b) => a + b, 0);
+  const smallSum = (Object.values(small) as number[]).reduce((a, b) => a + b, 0);
   const selftest = passTotal - smallSum;
   if (selftest <= 0) {
     die(`自检项数算出来是 ${selftest}，明显不对`, 'PASS 行的构成变了？检查 npm test 的输出格式');

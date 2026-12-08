@@ -52,7 +52,7 @@ export function compareVersions(a, b) {
 }
 
 /** 拉 dist-tags：走公共 registry，不需要认证 */
-async function distTags(pkg) {
+async function distTags(pkg): Promise<any> {
   const r = await fetch(`https://registry.npmjs.org/-/package/${encodeURIComponent(pkg)}/dist-tags`, {
     signal: AbortSignal.timeout(15000),
   });

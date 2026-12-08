@@ -41,7 +41,7 @@ const H = {
 
 const git = (args, opts = {}) => execFileSync('git', args, { maxBuffer: 256 * 1024 * 1024, ...opts });
 
-async function gh(path, init = {}) {
+async function gh(path, init: any = {}) {
   const r = await fetch(`${API}${path}`, { ...init, headers: { ...H, ...(init.headers || {}) } });
   const text = await r.text();
   let j = null;
