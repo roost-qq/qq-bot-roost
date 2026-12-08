@@ -21,13 +21,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { readWebApp } from './_web-app.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
 
 const html = read('web/index.html');
 const css = read('web/style.css');
-const js = read('web/app.js');
+const js = readWebApp();
 
 const navStart = html.indexOf('<nav class="app-nav"');
 const navEnd = html.indexOf('</nav>', navStart);

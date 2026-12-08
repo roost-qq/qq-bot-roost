@@ -1,0 +1,20 @@
+{
+  "//": "Phase 0-A：web-src/*.ts 编译到 web/*.js。源码入库不发布，产物入库且发布。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "rootDir": "web-src",
+    "outDir": "web",
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "skipLibCheck": true,
+    "noEmitOnError": false,
+    "types": [],
+    "removeComments": false
+  },
+  "include": ["web-src/**/*.ts"],
+  "exclude": []
+}

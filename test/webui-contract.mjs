@@ -18,6 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { readWebApp } from './_web-app.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -50,7 +51,7 @@ function snapshot() {
    * 这样既覆盖变量定义，又能抓住把变量搬错文件导致的悬空 var()。
    */
   const css = read('web/theme-vars.css') + '\n' + read('web/style.css');
-  const js = read('web/app.js');
+  const js = readWebApp();
   const server = read('src/web/server.js');
 
   const tabs = [...html.matchAll(/\bdata-tab="([^"]+)"/g)].map((m) => m[1]).sort();

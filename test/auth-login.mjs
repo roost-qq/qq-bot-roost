@@ -16,6 +16,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readWebApp } from './_web-app.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
@@ -54,7 +55,7 @@ test('配置页有登录密码输入框，保存时两把钥匙分开提交', ()
   const html = read('web/index.html');
   assert.match(html, /name="webuiLoginPassword"/, '配置页要能改登录密码，不只靠首次向导');
   assert.match(html, /name="webuiAccessKey"/, '机器密钥仍在配置页');
-  const app = read('web/app.js');
+  const app = readWebApp();
   assert.match(app, /f\.webuiLoginPassword\.placeholder/, '占位要显示 已设置/未设置');
   const submits = [...app.matchAll(/webuiLoginPassword\?\.value\.trim\(\)/g)].length;
   assert.ok(submits >= 2, '两处保存路径都要带上 loginPassword');

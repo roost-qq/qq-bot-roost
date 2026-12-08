@@ -37,21 +37,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-
 const ROOT = path.resolve(import.meta.dirname, '..');
-
 /** 没有 git 时退化成扫这些目录（代码所在处） */
 const CODE_DIRS = ['src', 'web', 'test', 'scripts', 'sdk'];
 const DOC_DIRS = ['docs'];
-
 const EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.json', '.html', '.yml', '.yaml']);
-
 /**
  * 可能装私钥的文件后缀。加进来是为了**读内容**，不是为了见到就报——
  * 公钥也是 `.pem`，公开是应该的。
  */
 const KEY_EXTS = new Set(['.pem', '.key', '.txt', '.md']);
-
 /**
  * PEM 私钥块。**只认私钥，不认公钥**：`BEGIN PUBLIC KEY` 是要公开的，
  * 报了反而会让人把整个检查关掉。
@@ -62,13 +57,10 @@ const KEY_EXTS = new Set(['.pem', '.key', '.txt', '.md']);
  * （这里故意不写完整的五个连字符，否则这个脚本会把自己扫出来。）
  */
 const PEM_PRIVATE = /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/;
-
 /** 这些是「打包好的密钥容器」，二进制看不出内容，见到就不许入库 */
 const KEY_CONTAINERS = new Set(['.p12', '.pfx', '.jks', '.keystore']);
-
 /** 只在这个模式下用；git 模式下一个目录都不跳 */
 const SKIP_DIRS = new Set(['node_modules', '.git', 'data', 'logs', 'dist', 'coverage']);
-
 /**
  * 「键名像凭据 + 值是一段够长的无空格字符串」。
  *
@@ -80,16 +72,13 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'data', 'logs', 'dist', 'cove
  * 键名和冒号之间隔着一个引号。少了它，**所有 .json 配置文件都不会被扫到**
  * ——而密钥恰恰最常躺在 JSON 里。2026-10-28 那次泄露就同时踩了这一个坑。
  */
-const PATTERN =
-  /(?:app_?secret|secret|access_?token|refresh_?token|api_?key|access_?key|client_?secret|password|passwd|private_?key)["']?\s*[:=]\s*['"`]([A-Za-z0-9_\-+/=.]{16,})['"`]/gi;
-
+const PATTERN = /(?:app_?secret|secret|access_?token|refresh_?token|api_?key|access_?key|client_?secret|password|passwd|private_?key)["']?\s*[:=]\s*['"`]([A-Za-z0-9_\-+/=.]{16,})['"`]/gi;
 /**
  * 值里含这些词就是占位符 / 假值，放行。
  *
  * `test-` 单独列出来是因为测试里常用 `test-secret-...` 这种命名。
  */
 const SAFE = /fake|dummy|example|placeholder|sample|mock|test[-_]|not[-_]a[-_]real|change[-_]?me|your[-_]|xxxx|\*\*\*|\.\.\.|<|>|\$\{/i;
-
 /**
  * 永远不该入库的目录（相对仓库根）。
  *
@@ -97,152 +86,144 @@ const SAFE = /fake|dummy|example|placeholder|sample|mock|test[-_]|not[-_]a[-_]re
  * 运行时生成的备份、日志、数据目录。命中就报，不商量。
  */
 const NEVER_TRACK = ['config/backups/', 'keys/'];
-
 /** 递归收集文件（没有 git 时的退路） */
 function collect(dir, out = []) {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const e of entries) {
-    if (e.isDirectory()) {
-      if (SKIP_DIRS.has(e.name)) continue;
-      collect(path.join(dir, e.name), out);
-    } else if (EXTS.has(path.extname(e.name))) {
-      out.push(path.join(dir, e.name));
+    let entries;
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
     }
-  }
-  return out;
+    catch {
+        return out;
+    }
+    for (const e of entries) {
+        if (e.isDirectory()) {
+            if (SKIP_DIRS.has(e.name))
+                continue;
+            collect(path.join(dir, e.name), out);
+        }
+        else if (EXTS.has(path.extname(e.name))) {
+            out.push(path.join(dir, e.name));
+        }
+    }
+    return out;
 }
-
 /** 仓库里被跟踪的文件（相对路径，斜杠分隔）。不是 git 仓库就返回 null */
 function trackedFiles() {
-  try {
-    const raw = execFileSync('git', ['ls-files', '-z'], {
-      cwd: ROOT,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    return raw.split('\0').filter(Boolean);
-  } catch {
-    return null;
-  }
+    try {
+        const raw = execFileSync('git', ['ls-files', '-z'], {
+            cwd: ROOT,
+            encoding: 'utf8',
+            maxBuffer: 64 * 1024 * 1024,
+        });
+        return raw.split('\0').filter(Boolean);
+    }
+    catch {
+        return null;
+    }
 }
-
 const args = process.argv.slice(2);
 const scanAll = args.includes('--all');
-
 const tracked = trackedFiles();
 let files;
 let scope;
-
 if (tracked) {
-  // git 模式：跟踪了什么就扫什么。只按扩展名过滤，不按目录跳
-  files = tracked.filter((f) => {
-    const ext = path.extname(f).toLowerCase();
-    return EXTS.has(ext) || KEY_EXTS.has(ext);
-  });
-  scope = `git 跟踪的 ${files.length} 个文件`;
-} else {
-  const dirs = scanAll ? [...CODE_DIRS, ...DOC_DIRS] : CODE_DIRS;
-  files = dirs.flatMap((d) => collect(path.join(ROOT, d)));
-  scope = `扫描 ${files.length} 个文件（${dirs.join(', ')}；没有 git，退化为扫目录）`;
+    // git 模式：跟踪了什么就扫什么。只按扩展名过滤，不按目录跳
+    files = tracked.filter((f) => {
+        const ext = path.extname(f).toLowerCase();
+        return EXTS.has(ext) || KEY_EXTS.has(ext);
+    });
+    scope = `git 跟踪的 ${files.length} 个文件`;
 }
-
+else {
+    const dirs = scanAll ? [...CODE_DIRS, ...DOC_DIRS] : CODE_DIRS;
+    files = dirs.flatMap((d) => collect(path.join(ROOT, d)));
+    scope = `扫描 ${files.length} 个文件（${dirs.join(', ')}；没有 git，退化为扫目录）`;
+}
 const hits = [];
-
 /* ---------- 规则一：必然带密钥的目录，不许入库 ---------- */
-
 if (tracked) {
-  for (const prefix of NEVER_TRACK) {
-    const bad = tracked.filter((f) => f.startsWith(prefix));
-    if (!bad.length) continue;
-    hits.push({
-      file: prefix,
-      line: 0,
-      key: '不该入库',
-      preview: `${bad.length} 个文件（如 ${bad[0]}）`,
-      hard: true,
-    });
-  }
-
-  /** 密钥容器：二进制，扫不出内容，只能按后缀拦 */
-  for (const f of tracked) {
-    if (!KEY_CONTAINERS.has(path.extname(f).toLowerCase())) continue;
-    hits.push({ file: f, line: 0, key: '密钥容器', preview: '不该入库', hard: true });
-  }
-}
-
-/* ---------- 规则二：值像真密钥 ---------- */
-
-for (const rel of files) {
-  let text;
-  try {
-    text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-  } catch {
-    continue;
-  }
-  const lines = text.split('\n');
-
-  /**
-   * 私钥整块。放在逐行扫描之前，命中就不用再往下找了。
-   *
-   * 这一条是给「签名私钥」准备的：它没有键名，逐行的凭据判据抓不到。
-   * 一旦有人把 `trust-private.pem` 传进仓库，这是最后一道能拦住它的检查。
-   */
-  if (PEM_PRIVATE.test(text)) {
-    const at = lines.findIndex((l) => PEM_PRIVATE.test(l));
-    hits.push({
-      file: rel.split(path.sep).join('/'),
-      line: at + 1,
-      key: '私钥内容',
-      preview: 'PEM PRIVATE KEY（内容已隐藏）',
-      hard: true,
-    });
-    continue;
-  }
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    // 注释掉的代码也可能是从别处粘过来的真密钥，照样扫
-    PATTERN.lastIndex = 0;
-    let m;
-    while ((m = PATTERN.exec(line)) !== null) {
-      const value = m[1];
-      if (SAFE.test(value)) continue;
-      // 全数字的不算（AppID、时间戳、端口）
-      if (/^\d+$/.test(value)) continue;
-      hits.push({
-        file: rel.split(path.sep).join('/'),
-        line: i + 1,
-        // 只露头尾，别把完整值打到 CI 日志里——那等于二次泄露
-        preview: value.length > 12 ? `${value.slice(0, 4)}…${value.slice(-4)}` : '…',
-        key: m[0].split(/[:=]/)[0].trim(),
-      });
+    for (const prefix of NEVER_TRACK) {
+        const bad = tracked.filter((f) => f.startsWith(prefix));
+        if (!bad.length)
+            continue;
+        hits.push({
+            file: prefix,
+            line: 0,
+            key: '不该入库',
+            preview: `${bad.length} 个文件（如 ${bad[0]}）`,
+            hard: true,
+        });
     }
-  }
+    /** 密钥容器：二进制，扫不出内容，只能按后缀拦 */
+    for (const f of tracked) {
+        if (!KEY_CONTAINERS.has(path.extname(f).toLowerCase()))
+            continue;
+        hits.push({ file: f, line: 0, key: '密钥容器', preview: '不该入库', hard: true });
+    }
 }
-
+/* ---------- 规则二：值像真密钥 ---------- */
+for (const rel of files) {
+    let text;
+    try {
+        text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    }
+    catch {
+        continue;
+    }
+    const lines = text.split('\n');
+    /**
+     * 私钥整块。放在逐行扫描之前，命中就不用再往下找了。
+     *
+     * 这一条是给「签名私钥」准备的：它没有键名，逐行的凭据判据抓不到。
+     * 一旦有人把 `trust-private.pem` 传进仓库，这是最后一道能拦住它的检查。
+     */
+    if (PEM_PRIVATE.test(text)) {
+        const at = lines.findIndex((l) => PEM_PRIVATE.test(l));
+        hits.push({
+            file: rel.split(path.sep).join('/'),
+            line: at + 1,
+            key: '私钥内容',
+            preview: 'PEM PRIVATE KEY（内容已隐藏）',
+            hard: true,
+        });
+        continue;
+    }
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        // 注释掉的代码也可能是从别处粘过来的真密钥，照样扫
+        PATTERN.lastIndex = 0;
+        let m;
+        while ((m = PATTERN.exec(line)) !== null) {
+            const value = m[1];
+            if (SAFE.test(value))
+                continue;
+            // 全数字的不算（AppID、时间戳、端口）
+            if (/^\d+$/.test(value))
+                continue;
+            hits.push({
+                file: rel.split(path.sep).join('/'),
+                line: i + 1,
+                // 只露头尾，别把完整值打到 CI 日志里——那等于二次泄露
+                preview: value.length > 12 ? `${value.slice(0, 4)}…${value.slice(-4)}` : '…',
+                key: m[0].split(/[:=]/)[0].trim(),
+            });
+        }
+    }
+}
 console.log(scope);
-
 if (!hits.length) {
-  console.log('OK：没有发现硬编码的凭据');
-  process.exit(0);
+    console.log('OK：没有发现硬编码的凭据');
+    process.exit(0);
 }
-
 console.error(`\n发现 ${hits.length} 处问题：\n`);
 for (const h of hits) {
-  const where = h.line ? `${h.file}:${h.line}` : h.file;
-  console.error(`  ${where}  ${h.key} = ${h.preview}`);
+    const where = h.line ? `${h.file}:${h.line}` : h.file;
+    console.error(`  ${where}  ${h.key} = ${h.preview}`);
 }
-console.error(
-  '\n怎么改：\n' +
+console.error('\n怎么改：\n' +
     '  · 测试/示例里用明显的假值，比如 test-secret-not-a-real-key\n' +
     '  · 真凭据放 config/bot.json（已在 .gitignore 里），或用环境变量\n' +
     '  · config/backups/ 是运行时备份，里面必然是明文密钥——加进 .gitignore，\n' +
     '    再从索引里摘掉：git rm -r --cached config/backups\n' +
-    '  · 已经推上去过的，光改代码不够——**必须去平台重置**（历史删不干净）\n',
-);
+    '  · 已经推上去过的，光改代码不够——**必须去平台重置**（历史删不干净）\n');
 process.exit(1);

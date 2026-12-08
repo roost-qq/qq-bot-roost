@@ -1,3 +1,74 @@
+## v1.2.7-beta.2：脚本源码迁 TypeScript（Phase 0-B）
+
+> 本节记录与 v1.2.7-beta.1 的差异，只有一件事：把 `scripts/` 下 15 个 `.mjs` 脚本的源码迁到
+> `scripts-src/*.mts`，由 `tsc` 编译回 `scripts/*.mjs`。属纯结构迁移，**零功能变更**：
+> 产物的路径与扩展名都不变，`package.json` 的 scripts 与 CI workflows 的调用路径一行未改。
+
+### 一、源码与产物分离
+
+- 新增 `scripts-src/`（15 个 `.mts`，入库但不进发布包）与 `scripts/`（产物，路径不变），
+  与 `ts-src/` → `src/`、`web-src/` → `web/` 同一套口径。
+- 新增 `tsconfig.scripts.json`：`target ES2022`、`module NodeNext`、`types: ["node"]`；
+  `strict` 等沿用框架既有口径保持关闭，`removeComments: false` 保留技术注释。
+- `scripts/build-ts.mjs` 扩展为三段构建：前两段（服务端 `ts-src` → `src`、前端 `web-src` → `web`）
+  行为不变，新增 `scripts-src` → `scripts`；`--check` 同时校验三份同步清单。
+- 15 个脚本类型清零（`tsc` 0 错误），未使用 `@ts-nocheck` / `@ts-ignore`。
+
+### 二、为什么产物路径不能变
+
+- `package.json` 的 `build:ts`、`check:ts-sync`、`sums`、`sums:check`、`check:secrets`、`create`、
+  `test:plugin`、`live`、`market:index`、`release:prepare` 以及 CI 的多个步骤，都按
+  `scripts/<name>.mjs` 直接调用。改成 `.js` 会被 Node 按 CommonJS 解析，改路径会直接中断 CI。
+
+### 三、验证
+
+- `npx tsc -p tsconfig.scripts.json --noEmit` 为 0 错误；`node --check` 15/15 通过。
+- 只读脚本实跑通过：`check:ts-sync`（三段同步）、`sums:check`、`check:secrets`、`check-types`。
+- `test/live-driver.mjs` 用假 OneBot 服务端实跑 `scripts/live-test.mjs` 产物：18/18 通过。
+- `npm test` 全绿；契约测试无需改动——唯一读脚本源码文本的断言在编译产物里仍原样命中。
+
+- 版本号由 1.2.7-beta.1 升为 1.2.7-beta.2，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
+## v1.2.7-beta.1：前端源码拆分 TypeScript 模块（Phase 0-A）
+
+> 本节记录与 v1.2.6-beta.4 的差异，只有一件事：把 `web/app.js`（15,760 行单文件）拆成
+> `web-src/` 下的 TypeScript 模块，由 `tsc` 编译回 `web/*.js`，浏览器以原生 ESM 多文件加载。
+> 属纯结构迁移，**零功能变更**：页面结构、文案、接口路径、存储键名与交互行为均与上一版一致。
+
+### 一、源码与产物分离
+
+- 新增 `web-src/`（源码入库、不进发布包）与 `web/`（产物入库并发布），与既有 `ts-src/` → `src/`
+  同一套口径；`package.json` 的 `files` 只含 `web`，`npm pack` 不含 `web-src`。
+- 新增 `tsconfig.web.json`：`target ES2022`、`module ESNext`、`moduleResolution Bundler`、
+  `lib DOM`；`strict` / `noImplicitAny` / `strictNullChecks` 沿用框架既有口径保持关闭；
+  `removeComments: false`，源码中的技术注释全部保留。
+- `scripts/build-ts.mjs` 扩展为双根构建：`ts-src` → `src` 的既有行为不变，新增 `web-src` → `web`；
+  `--check` 同时校验两份同步清单（`ts-src/.build-manifest.json`、`web-src/.build-manifest.json`），
+  CI 既有的「TS 源码与产物同步」步骤因此自动覆盖前端。
+
+### 二、模块划分
+
+- 按原文件 68 个分节注释聚合为 16 个模块：`state` / `dom` / `api` / `bots` / `appearance` / `fmt` /
+  `nav` / `pages-overview` / `pages-config` / `pages-plugins` / `pages-people` / `p1` / `pages-dev` /
+  `chat` / `boot`，外加只负责加载与启动的入口 `app`。
+- 54 个顶层可变状态收敛到 `state` 对象的属性，跨模块以 `state.x` 读写——ESM 的 `export let`
+  在导入方只读，无法承载跨模块赋值。
+- 6 个立即执行函数改为具名导出，由 `boot()` 按原文出现顺序调用，启动次序与原文一致。
+
+### 三、页面、测试与验证
+
+- `web/index.html` 仅改一处：`<script src="/app.js">` → `<script type="module" src="/app.js">`。
+  `theme-boot.js` 与 `vendor/qrcode.js` 保持普通脚本——`type="module"` 会延迟执行，
+  导致首屏白闪回归；CSP 未改动。
+- `web/login.js`、`web/theme-boot.js`、`web/vendor/qrcode.js` 字节级未改动。
+- 契约测试改读 `web-src/*.ts`：产物已拆成多模块，且 `tsc` 会重排格式；断言判据不变，
+  产物与源码的一致性由 `npm run check:ts-sync` 保证。
+- `npx tsc -p tsconfig.web.json --noEmit` 为 0 错误，无 `@ts-nocheck`。
+- 浏览器实测（Chromium 156，非 mock 模式）：21 个页签逐一点开均有内容、控制台 0 个脚本错误，
+  首屏无白闪，主题切换后刷新仍保持；与上一版同一环境逐页对照，文本一致（差异仅来自数据目录与日志历史）。
+
+- 版本号由 1.2.6-beta.4 升为 1.2.7-beta.1，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
 ## v1.2.6-beta.4：配置参考补账本一节
 
 > 本节只补文档，代码与协议无变化：`docs/配置参考.md` 增加「账本 `ledger`」小节，说明

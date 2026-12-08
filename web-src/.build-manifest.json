@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "api.ts": "66a3228aa19ca73d885d522a6263fb17b5e153e2156b9ffca737cef6aa3e3142",
+    "app.ts": "a9606f30ab9a6133e76d83c65407faabcde3dc05b4481872ac841145429947bd",
+    "appearance.ts": "08b92b1d8a1b6498f112514e2f15dc55b24ab965f3ebf0fac7f026c0c0cf0f67",
+    "boot.ts": "a1f182c2ff21856d21de6f227b4e458fb1b8b6ed6d750b9552a0c4d05a2f767d",
+    "bots.ts": "6e1e3141a785bbbae5f90162eae450806316af23f5305dcf094f00b7364ffc48",
+    "chat.ts": "4fe873c7c8191bb7489e4eeca60089600654a49d281ee2e28b299b9397efd140",
+    "dom.ts": "52af9cb62329fca7f17e268b589dd013b7e1e8657f938b2f9f819640b3791927",
+    "fmt.ts": "94562758fea085d9895c2a188c52593d5c4cfefff7b524c6bdf9b7b6ea10eb9c",
+    "nav.ts": "835472db51c53d9220feb29f0d2ebdd28ab78ec8efa7b4f8242d3c558d645805",
+    "p1.ts": "8ddf0e9e5ce1fcbb685c86c3e6ecd1f3292d667ff67605402bdd1d2304d8c975",
+    "pages-config.ts": "77e3a10a88b1cd2da63ba48a915c35b1463feccde037c84b3e90db489a25dc70",
+    "pages-dev.ts": "1414911ffc9c760ee4290a0d31dcdaddf0480ae34ee8cabf68990ca63b0ee93e",
+    "pages-overview.ts": "3e40c97c519983968960c831a0d51960025e20b4e8005c8a771ad663eaaeaf66",
+    "pages-people.ts": "b3fe693feea0ed0f99c425f2656c161f2c132962a8b20a1c8e391f856ac7e975",
+    "pages-plugins.ts": "5e3fcfc79538dab5de6d292261debd8c988506abefdd3d52af10cbe3ee4eb78c",
+    "state.ts": "68d1ecf0ccfa1d64e3f980ae89dcba81ffd0182f0539e122220e2777c59e8716"
+  }
+}

@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { PluginConfig, schemaOf, validateConfig } from '../src/plugin/config.js';
+import { readWebApp } from './_web-app.mjs';
 
 const mk = (defaults) => new PluginConfig({
   id: 'demo',
@@ -100,7 +101,7 @@ test('面板：多选容器没有复选框时不提交（别把原值清成空�
    * 后端已把「multiselect 但没 options」退回 json，这里再守一道：
    * 万一面板拿到的是手写的 schema，保存时也不能提交 `[]` 把用户原有的值抹掉。
    */
-  const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const app = readWebApp();
   const i = app.indexOf("$$('[data-multi]')");
   assert.ok(i > 0, '保存逻辑里找不到多选收集那段');
   const seg = app.slice(i, i + 700);

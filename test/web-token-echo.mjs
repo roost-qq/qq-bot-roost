@@ -30,6 +30,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readWebApp } from './_web-app.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
@@ -83,7 +84,7 @@ function methodBody(src, name) {
 
 const server = read('src/web/server.js');
 const html = read('web/index.html');
-const app = read('web/app.js');
+const app = readWebApp();
 const css = read('web/style.css');
 
 for (const [name, marker] of [
@@ -191,5 +192,6 @@ test('「生成」仍是唯一的明文出口，并让复制按钮出现', () =>
 
 test('面板输入不回填旧 token，保存时空值不会被误当成清除', () => {
   assert.doesNotMatch(app, /\.value = cfg\.token/, '输入框不能指望 GET 回填明文');
-  assert.match(app, /if \(token\) body\.token = token/, '空值 = 不传，不能变成清空');
+  // tsc 产物会把 `if (token) body.token = token;` 展开成两行，判据不变
+  assert.match(app, /if \(token\)\s*body\.token = token/, '空值 = 不传，不能变成清空');
 });
