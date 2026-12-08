@@ -1,3 +1,34 @@
+## v1.2.7-beta.2：脚本源码迁 TypeScript（Phase 0-B）
+
+> 本节记录与 v1.2.7-beta.1 的差异，只有一件事：把 `scripts/` 下 15 个 `.mjs` 脚本的源码迁到
+> `scripts-src/*.mts`，由 `tsc` 编译回 `scripts/*.mjs`。属纯结构迁移，**零功能变更**：
+> 产物的路径与扩展名都不变，`package.json` 的 scripts 与 CI workflows 的调用路径一行未改。
+
+### 一、源码与产物分离
+
+- 新增 `scripts-src/`（15 个 `.mts`，入库但不进发布包）与 `scripts/`（产物，路径不变），
+  与 `ts-src/` → `src/`、`web-src/` → `web/` 同一套口径。
+- 新增 `tsconfig.scripts.json`：`target ES2022`、`module NodeNext`、`types: ["node"]`；
+  `strict` 等沿用框架既有口径保持关闭，`removeComments: false` 保留技术注释。
+- `scripts/build-ts.mjs` 扩展为三段构建：前两段（服务端 `ts-src` → `src`、前端 `web-src` → `web`）
+  行为不变，新增 `scripts-src` → `scripts`；`--check` 同时校验三份同步清单。
+- 15 个脚本类型清零（`tsc` 0 错误），未使用 `@ts-nocheck` / `@ts-ignore`。
+
+### 二、为什么产物路径不能变
+
+- `package.json` 的 `build:ts`、`check:ts-sync`、`sums`、`sums:check`、`check:secrets`、`create`、
+  `test:plugin`、`live`、`market:index`、`release:prepare` 以及 CI 的多个步骤，都按
+  `scripts/<name>.mjs` 直接调用。改成 `.js` 会被 Node 按 CommonJS 解析，改路径会直接中断 CI。
+
+### 三、验证
+
+- `npx tsc -p tsconfig.scripts.json --noEmit` 为 0 错误；`node --check` 15/15 通过。
+- 只读脚本实跑通过：`check:ts-sync`（三段同步）、`sums:check`、`check:secrets`、`check-types`。
+- `test/live-driver.mjs` 用假 OneBot 服务端实跑 `scripts/live-test.mjs` 产物：18/18 通过。
+- `npm test` 全绿；契约测试无需改动——唯一读脚本源码文本的断言在编译产物里仍原样命中。
+
+- 版本号由 1.2.7-beta.1 升为 1.2.7-beta.2，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
 ## v1.2.7-beta.1：前端源码拆分 TypeScript 模块（Phase 0-A）
 
 > 本节记录与 v1.2.6-beta.4 的差异，只有一件事：把 `web/app.js`（15,760 行单文件）拆成
