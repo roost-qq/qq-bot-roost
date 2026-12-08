@@ -29,7 +29,13 @@ function check(name, fn) {
 }
 
 const vars = read('web/theme-vars.css');
-const appJs = read('web/app.js');
+// 前端产物自 Phase 0-A 起由 web-src/*.ts 拆成多个模块（web/*.js），
+// 契约断言改成读整份产物：仍校验用户实际拿到的那份代码，不依赖单文件。
+const appJs = fs.readdirSync(path.join(ROOT, 'web'))
+  .filter((f) => f.endsWith('.js') && f !== 'login.js' && f !== 'theme-boot.js')
+  .sort()
+  .map((f) => read(`web/${f}`))
+  .join('\n');
 const q = (s) => new URLSearchParams(s);
 
 check('theme-vars.css 只有一个 @layer 且包住全部变量', () => {
@@ -140,7 +146,7 @@ check('玻璃模式下底色只铺一层：iframe 留蒙层，内部 body 透明
 });
 
 check('外观变化时重载 iframe，且背景图异步加载后补重载', () => {
-  const js = read('web/app.js');
+  const js = appJs;
   const apply = js.indexOf('function applyAppearance');
   const afterApply = js.slice(apply, apply + 1800);
   assert.ok(afterApply.includes('reloadPluginFrames()'), 'applyAppearance 未重载插件页');
