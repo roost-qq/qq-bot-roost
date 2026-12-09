@@ -593,6 +593,32 @@ npm run live -- --cmd help  # 单发一条命令（不带斜杠，脚本补前�
 mock 模式下：直接输入文本 = 模拟一条群 @ 消息；`!as <openid>` 切换发送者；
 `!addbot <群openid> <邀请人openid>` 模拟入群。
 
+### 源码结构与 TypeScript
+
+`src/`、`web/`、`scripts/` 里的 `.js` / `.mjs` **是编译产物，不要直接改**。源码在 `*-src/` 里：
+
+| 源码（改这里） | 产物（构建生成） | 覆盖范围 |
+|---|---|---|
+| `ts-src/*.ts` | `src/*.js` | 服务端：网关、出站、插件宿主、面板服务端 |
+| `web-src/*.ts` | `web/*.js` | 面板前端 |
+| `scripts-src/*.mts` | `scripts/*.mjs` | 构建、发布、校验类脚本 |
+
+```bash
+npm run build:ts       # 源码 → 产物
+npm run check:ts-sync  # 只校验「产物与源码是否同步」，不写文件（CI 跑这个）
+```
+
+三条要知道的：
+
+1. **产物由 `npm run build:ts` 生成**，`npm run check:ts-sync` 用内容哈希清单校验同步。
+   改了源码忘了构建，CI 的「TS 源码与产物同步」那步会红。
+2. **发布物只有产物**：`package.json` 的 `files` 白名单不含 `ts-src` / `web-src` / `scripts-src`，
+   用户装到的全是编译好的 JS——**安装和运行都不需要 TypeScript**（`typescript` 只在
+   `devDependencies` 里，供构建与 CI 类型检查用）。
+3. **改代码请改 `*-src/*.ts`**，改完必须 `npm run build:ts`。直接改 `src/*.js` 会被下一次
+   构建整份覆盖；更麻烦的是 `check:ts-sync` 只比源码哈希，**产物被手改过它不会报错**，
+   看上去一切正常，实际改动已经丢了。
+
 ---
 
 ## 已知限制
