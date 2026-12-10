@@ -52,6 +52,44 @@ jobs:
       - name: TS 源码与产物同步
         run: npm run check:ts-sync
 
+      # 类型门禁：ts-src / web-src / scripts-src 三域各自过一次 tsc --noEmit。
+      #
+      # 001/002 把源码迁到 TypeScript、把类型错误清到 0，但此前 CI 里**一个类型检查都没有**
+      # （`typecheck` 脚本存在却没进 CI）。谁改错一处类型，CI 照样绿，问题留到运行时。
+      # 这里把「0 错」从一次性的清理结果变成一条可执行的约束。
+      #
+      # 为什么不用 npx，要先装进仓库的 node_modules：
+      #   ① 本 job 零依赖、不跑 npm ci，裸 `npx tsc` 会取到 npm 上同名的 tsc 存根包
+      #      （tsc@2.0.4，"This is not the tsc command you are looking for"），直接 EXIT=1；
+      #   ② `npx --yes -p typescript -p @types/node` 把包装在 npx 自己的缓存目录，
+      #      tsc 的 typeRoots 从 cwd 往上找，找不到 @types/node → TS2688
+      #      （tsconfig.scripts.json 里写了 "types": ["node"]）。
+      # --no-save 不改 package.json、--no-package-lock 不生成 lock（仓库没有 lock，也不该有）。
+      #
+      # 为什么还要加 --no-bin-links、用 node 跑 tsc 的 JS 入口而不是 ./node_modules/.bin/tsc：
+      #   ① Windows runner 默认 shell 是 pwsh，认不了 .bin 里那种 sh 脚本；走 node 就与 shell 无关；
+      #   ② 更要紧的是 test/ts-shadow-equivalence.mjs 靠「node_modules/.bin/tsc 是否存在」
+      #      判断该不该 SKIP（它按「CI 里没有 node_modules」写的）。一旦建了 .bin 链接，
+      #      它就会在 CI 里真跑，而它用 spawnSync 直接执行无扩展名的 tsc，在 Windows 上必失败
+      #      （实测 status=null）。不建链接 = 保持「CI 里没有 devDependencies」这个前提不变。
+      - name: 装类型检查所需（仅 CI，不写回 package.json）
+        run: npm install --no-save --no-package-lock --no-bin-links typescript@5.9.3 @types/node@22
+
+      - name: 服务端类型检查
+        run: node node_modules/typescript/bin/tsc -p tsconfig.build.json --noEmit
+
+      - name: 前端类型检查
+        run: node node_modules/typescript/bin/tsc -p tsconfig.web.json --noEmit
+
+      - name: 脚本类型检查
+        run: node node_modules/typescript/bin/tsc -p tsconfig.scripts.json --noEmit
+
+      # 裸 setInterval / 裸 process.on 不会随模块卸载回收，扩展禁用后仍在跑。
+      # 只扫服务端源码 ts-src/；浏览器端定时器配了 clearInterval，行级检查会误报。
+      # 命中即退出码 1，确实与进程同生命周期的注册要加 `// lifecycle-safe: 原因`。
+      - name: 生命周期门禁
+        run: node scripts/check-lifecycle.mjs
+
       - name: 单元自检
         run: npm test
 

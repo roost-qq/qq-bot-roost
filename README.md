@@ -8,9 +8,9 @@
 
 <img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?logo=node.js&logoColor=white" alt="Node.js 22.13+">
 <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="零依赖">
-<img src="https://img.shields.io/badge/tests-1836%20passed-brightgreen" alt="测试 1836 项">
+<img src="https://img.shields.io/badge/tests-1837%20passed-brightgreen" alt="测试 1837 项">
 <img src="https://img.shields.io/badge/plugins-JS%20%7C%20Python%20%7C%20Go%20%7C%20any-blue" alt="多语言插件">
-<img src="https://img.shields.io/badge/version-1.2.6-blueviolet" alt="版本 1.2.6">
+<img src="https://img.shields.io/badge/version-1.2.7-blueviolet" alt="版本 1.2.7">
 <img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="AGPL-3.0-only">
 <a href="https://github.com/roost-qq/qq-bot-roost/actions"><img src="https://img.shields.io/github/actions/workflow/status/roost-qq/qq-bot-roost/ci.yml?branch=master" alt="CI"></a>
 
@@ -509,7 +509,7 @@ bot/
 │   └── plugin/                 插件加载、配置、依赖、子进程宿主、面板页面注册
 ├── test/
 │   ├── selftest.mjs            框架自检（719 项）
-│   ├── e2e.mjs                 端到端测试（260 项，起真实服务打接口）
+│   ├── e2e.mjs                 端到端测试（228 项，起真实服务打接口）
 │   ├── qrlogin.mjs             扫码建机器人（8 项）
 │   └── deps.mjs                插件依赖安装（14 项）
 ├── web/                        面板前端（原生 JS/CSS，无构建）
@@ -592,6 +592,32 @@ npm run live -- --cmd help  # 单发一条命令（不带斜杠，脚本补前�
 
 mock 模式下：直接输入文本 = 模拟一条群 @ 消息；`!as <openid>` 切换发送者；
 `!addbot <群openid> <邀请人openid>` 模拟入群。
+
+### 源码结构与 TypeScript
+
+`src/`、`web/`、`scripts/` 里的 `.js` / `.mjs` **是编译产物，不要直接改**。源码在 `*-src/` 里：
+
+| 源码（改这里） | 产物（构建生成） | 覆盖范围 |
+|---|---|---|
+| `ts-src/*.ts` | `src/*.js` | 服务端：网关、出站、插件宿主、面板服务端 |
+| `web-src/*.ts` | `web/*.js` | 面板前端 |
+| `scripts-src/*.mts` | `scripts/*.mjs` | 构建、发布、校验类脚本 |
+
+```bash
+npm run build:ts       # 源码 → 产物
+npm run check:ts-sync  # 只校验「产物与源码是否同步」，不写文件（CI 跑这个）
+```
+
+三条要知道的：
+
+1. **产物由 `npm run build:ts` 生成**，`npm run check:ts-sync` 用内容哈希清单校验同步。
+   改了源码忘了构建，CI 的「TS 源码与产物同步」那步会红。
+2. **发布物只有产物**：`package.json` 的 `files` 白名单不含 `ts-src` / `web-src` / `scripts-src`，
+   用户装到的全是编译好的 JS——**安装和运行都不需要 TypeScript**（`typescript` 只在
+   `devDependencies` 里，供构建与 CI 类型检查用）。
+3. **改代码请改 `*-src/*.ts`**，改完必须 `npm run build:ts`。直接改 `src/*.js` 会被下一次
+   构建整份覆盖；更麻烦的是 `check:ts-sync` 只比源码哈希，**产物被手改过它不会报错**，
+   看上去一切正常，实际改动已经丢了。
 
 ---
 

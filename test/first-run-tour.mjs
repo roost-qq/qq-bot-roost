@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { readWebApp } from './_web-app.mjs';
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 
@@ -20,7 +21,7 @@ test('导览锚点在页面上真的存在', () => {
 });
 
 test('导览定义完整，且用 localStorage 记住「看过就不弹」', () => {
-  const js = read('web/app.js');
+  const js = readWebApp();
   assert.match(js, /const TOUR_STEPS = \[/, '步骤表被删了');
   assert.match(js, /function maybeStartTour\(\)/);
   assert.match(js, /roost_tour_done/, '没有记忆标记，每次打开面板都会弹');
@@ -29,7 +30,7 @@ test('导览定义完整，且用 localStorage 记住「看过就不弹」', () 
 });
 
 test('配好凭证之后会调起导览（调一次就够）', () => {
-  const js = read('web/app.js');
+  const js = readWebApp();
   const hits = js.match(/maybeStartTour\(\)/g) || [];
   assert.ok(hits.length >= 2, '至少要有一处定义 + 一处调用');
   assert.match(js, /if \(ok\) maybeStartTour\(\)/, '凭证上线成功后才该导览，失败时别打扰');

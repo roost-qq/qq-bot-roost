@@ -1,3 +1,147 @@
+## v1.2.7：前端与脚本源码迁 TypeScript，两道静态门禁进 CI
+
+> 从 **1.2.6** 升到 **1.2.7**，minor。**兼容性**：产物的路径与扩展名（`web/*.js`、`scripts/*.mjs`）、`package.json` 的 `exports` 与 `files` 白名单、配置项与协议出口均与 1.2.6 一致；运行时仍为零依赖，`engines` 仍为 `>=22`。**升级不需要任何迁移动作**。
+>
+> 一句话：本次更新把面板前端与构建脚本的源码迁到 TypeScript（产物仍是浏览器与 Node 直接可用的 `.js` / `.mjs`），并把「生命周期」与「三域类型检查」两道静态门禁接进 CI；运行期行为不变。
+
+### 一、前端源码模块化（Phase 0-A）
+
+- `web/app.js`（单文件约 15.8k 行）拆分为 **16 个 `web-src/*.ts` 模块**，编译产物仍落在 `web/`，文件路径不变。
+- 页面入口的加载方式改为 `type="module"`（ESM），模块间依赖显式化；`index.html` 同步调整。
+- 这是**纯结构拆分**：拆分前后逐项对照，界面行为、事件绑定与网络请求序列不变；既有契约测试改为读取 `web-src/*.ts` 源码，断言未放宽。
+
+### 二、脚本源码迁 TypeScript（Phase 0-B）
+
+- `scripts/` 下 15 个既有 `.mjs` 的源码迁到 `scripts-src/*.mts`，加上本版新增的生命周期门禁脚本，共 16 个；由 `tsc` 编译回 `scripts/*.mjs`，产物路径、扩展名与 ESM 形态不变，`package.json` 的 scripts 与 CI workflow 的调用路径一行未改。
+- 新增 `tsconfig.scripts.json`（`target ES2022`、`module NodeNext`、`types: ["node"]`），与既有的服务端 / 前端两套编译口径保持一致。
+- 类型清零后无 `@ts-nocheck`、无 `@ts-ignore`。
+
+### 三、生命周期静态门禁进 CI
+
+- 新增 `scripts-src/check-lifecycle.mts`（产物 `scripts/check-lifecycle.mjs`）：扫描 `ts-src/**/*.ts`，拦截**裸注册、不随模块卸载回收**的 `setInterval` 与 `process.on`；命中即退出码 1。
+- 豁免方式：命中行或上一行写 `// lifecycle-safe: 原因` 或 `// timer-ok: 原因`，**冒号后必须有实质说明**，空说明仍然报错。
+- 故意不扫描 `web-src/`（浏览器端定时器为跨函数配对，行级正则会把成对清理误报为泄漏）、`src/` 与 `scripts/`（编译产物）、`scripts-src/` 与 `test/`（不在插件生命周期内）。
+- 存量定性：132 个文件命中 20 处（14 处 `setInterval`、6 处 `process.on`），逐处核实句柄与清理路径后**全部为与进程或对象同生命周期**，未发现需要补清理的泄漏点，因此未改任何运行期代码。
+
+### 四、三域类型门禁进 CI
+
+- 在原有「源码与产物同步」之外，新增 **`tsc --noEmit` 三个域**：服务端 `tsconfig.build.json`、前端 `tsconfig.web.json`、脚本 `tsconfig.scripts.json`；此前这三域从未在 CI 中做过类型检查。
+- CI 中以 `npm install --no-save --no-package-lock --no-bin-links` 临时安装类型工具、以 `node node_modules/typescript/bin/tsc` 执行：不建 `.bin` 链接（保持「CI 里没有 devDependencies」这一前提，避免依赖该前提的测试从跳过变为真跑）、且与 shell 无关（runner 默认 shell 不一定是 bash）。
+- README 补充「源码结构与 TypeScript」一节：说明 `*-src/` 与产物目录的对应关系、`build:ts` 与 `check:ts-sync` 的用途、发布包只含产物，以及「直接改产物会被下次构建覆盖、且同步校验不会报错」这一容易踩的坑。
+
+### 五、验证
+
+- `npm test`：**1,837 项通过**（框架自检 758 条 `PASS` + `node:test` 1,079 项）、0 失败；`node test/selftest.mjs` 719/719；`node test/e2e.mjs` 228 项。
+- `npm run check:ts-sync` 三段同步通过（服务端 132、前端 16、脚本 16）；`node scripts/check-lifecycle.mjs` 退出码 0；三域 `tsc --noEmit` 均 0 错误。
+- 生命周期门禁经隔离目录黑盒验证：裸注册命中、有效豁免放行、空说明豁免仍报错、子目录递归生效。
+- 三域类型门禁经「故意写错一行 → 三域各自变红 → 还原 → 回绿」验证，确认门禁确实能拦住。
+
+### 六、行为不变性
+
+- 前端：拆分后的 16 个模块编译产物与拆分前的 `web/app.js` 行为一致，界面与请求序列未变；入口仅从普通脚本改为 ESM。
+- 脚本：`scripts/*.mjs` 的导出与命令行行为不变，仅源码位置迁移。
+- 服务端：本版**未改动**任何 `ts-src/` 业务逻辑，唯一的源码变化是存量 20 处定时器/事件注册补了定性注释。
+- 发布物：`files` 白名单仍为 `src` / `web` / `sdk` / `types` / `docs` / `config/*.example.json` 等，`*-src` 一律不进包；`scripts/` 本就不随包发布（仅开发与 CI 使用）；安装与运行都不需要 TypeScript。
+
+
+
+> 本节记录与 v1.2.7-beta.2 的差异，只有一件事：新增一道静态检查，拦截**裸注册、不随模块卸载回收**的
+> `setInterval` 与 `process.on`。**零运行期行为变更**——未改动任何业务逻辑分支，存量 20 处仅补定性注释。
+
+### 一、新增门禁
+
+- 新增源码 `scripts-src/check-lifecycle.mts` 与编译产物 `scripts/check-lifecycle.mjs`，按既有口径分离源码与产物。
+- 检查范围仅服务端源码 `ts-src/**/*.ts`（递归含子目录）。**故意不扫描** `web-src/`（浏览器端定时器为跨函数配对，
+  行级正则会把成对清理误报为泄漏）、`src/`、`scripts/`（编译产物，重复计数且行号对不上源码）、
+  `scripts-src/` 与 `test/`（构建脚本与测试不在插件生命周期内）。
+- 豁免方式：在命中行同行或上一行写 `// lifecycle-safe: 原因` 或 `// timer-ok: 原因`；冒号后必须有实质说明，
+  空说明仍然报错，避免豁免退化为橡皮图章。
+- 命中即退出码 1。CI 在「TS 源码与产物同步」之后新增「生命周期门禁」一步。
+
+### 二、存量定性
+
+- 扫描 `ts-src/` 共 132 个文件，命中 20 处（14 处 `setInterval`、6 处 `process.on`）。
+- 逐处核实句柄是否被保存、清理路径是否真的可达：**20 处均为与进程或对象同生命周期的注册，全部标注豁免**，
+  未发现需要补 `clearInterval` / `off` 的泄漏点。
+- 由于句柄与清理路径均成立，本次**未新增或修改任何清理代码**；`src/` 侧的差异仅为与 `ts-src/` 对应的注释行。
+
+### 三、验证
+
+- `node scripts/check-lifecycle.mjs` 退出码 0；`check:ts-sync` 三段同步（服务端 132、前端 16、脚本 16）通过。
+- 门禁行为经隔离目录黑盒验证：裸注册命中、有效豁免放行、空说明豁免仍报错、子目录递归生效。
+- `npm test` 全绿（1,092 项通过、0 失败）；`node test/selftest.mjs` 719/719 通过（1 项跳过）。
+- 版本号由 1.2.7-beta.2 升为 1.2.7-beta.3，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
+## v1.2.7-beta.2：脚本源码迁 TypeScript（Phase 0-B）
+
+> 本节记录与 v1.2.7-beta.1 的差异，只有一件事：把 `scripts/` 下 15 个 `.mjs` 脚本的源码迁到
+> `scripts-src/*.mts`，由 `tsc` 编译回 `scripts/*.mjs`。属纯结构迁移，**零功能变更**：
+> 产物的路径与扩展名都不变，`package.json` 的 scripts 与 CI workflows 的调用路径一行未改。
+
+### 一、源码与产物分离
+
+- 新增 `scripts-src/`（15 个 `.mts`，入库但不进发布包）与 `scripts/`（产物，路径不变），
+  与 `ts-src/` → `src/`、`web-src/` → `web/` 同一套口径。
+- 新增 `tsconfig.scripts.json`：`target ES2022`、`module NodeNext`、`types: ["node"]`；
+  `strict` 等沿用框架既有口径保持关闭，`removeComments: false` 保留技术注释。
+- `scripts/build-ts.mjs` 扩展为三段构建：前两段（服务端 `ts-src` → `src`、前端 `web-src` → `web`）
+  行为不变，新增 `scripts-src` → `scripts`；`--check` 同时校验三份同步清单。
+- 15 个脚本类型清零（`tsc` 0 错误），未使用 `@ts-nocheck` / `@ts-ignore`。
+
+### 二、为什么产物路径不能变
+
+- `package.json` 的 `build:ts`、`check:ts-sync`、`sums`、`sums:check`、`check:secrets`、`create`、
+  `test:plugin`、`live`、`market:index`、`release:prepare` 以及 CI 的多个步骤，都按
+  `scripts/<name>.mjs` 直接调用。改成 `.js` 会被 Node 按 CommonJS 解析，改路径会直接中断 CI。
+
+### 三、验证
+
+- `npx tsc -p tsconfig.scripts.json --noEmit` 为 0 错误；`node --check` 15/15 通过。
+- 只读脚本实跑通过：`check:ts-sync`（三段同步）、`sums:check`、`check:secrets`、`check-types`。
+- `test/live-driver.mjs` 用假 OneBot 服务端实跑 `scripts/live-test.mjs` 产物：18/18 通过。
+- `npm test` 全绿；契约测试无需改动——唯一读脚本源码文本的断言在编译产物里仍原样命中。
+
+- 版本号由 1.2.7-beta.1 升为 1.2.7-beta.2，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
+## v1.2.7-beta.1：前端源码拆分 TypeScript 模块（Phase 0-A）
+
+> 本节记录与 v1.2.6-beta.4 的差异，只有一件事：把 `web/app.js`（15,760 行单文件）拆成
+> `web-src/` 下的 TypeScript 模块，由 `tsc` 编译回 `web/*.js`，浏览器以原生 ESM 多文件加载。
+> 属纯结构迁移，**零功能变更**：页面结构、文案、接口路径、存储键名与交互行为均与上一版一致。
+
+### 一、源码与产物分离
+
+- 新增 `web-src/`（源码入库、不进发布包）与 `web/`（产物入库并发布），与既有 `ts-src/` → `src/`
+  同一套口径；`package.json` 的 `files` 只含 `web`，`npm pack` 不含 `web-src`。
+- 新增 `tsconfig.web.json`：`target ES2022`、`module ESNext`、`moduleResolution Bundler`、
+  `lib DOM`；`strict` / `noImplicitAny` / `strictNullChecks` 沿用框架既有口径保持关闭；
+  `removeComments: false`，源码中的技术注释全部保留。
+- `scripts/build-ts.mjs` 扩展为双根构建：`ts-src` → `src` 的既有行为不变，新增 `web-src` → `web`；
+  `--check` 同时校验两份同步清单（`ts-src/.build-manifest.json`、`web-src/.build-manifest.json`），
+  CI 既有的「TS 源码与产物同步」步骤因此自动覆盖前端。
+
+### 二、模块划分
+
+- 按原文件 68 个分节注释聚合为 16 个模块：`state` / `dom` / `api` / `bots` / `appearance` / `fmt` /
+  `nav` / `pages-overview` / `pages-config` / `pages-plugins` / `pages-people` / `p1` / `pages-dev` /
+  `chat` / `boot`，外加只负责加载与启动的入口 `app`。
+- 54 个顶层可变状态收敛到 `state` 对象的属性，跨模块以 `state.x` 读写——ESM 的 `export let`
+  在导入方只读，无法承载跨模块赋值。
+- 6 个立即执行函数改为具名导出，由 `boot()` 按原文出现顺序调用，启动次序与原文一致。
+
+### 三、页面、测试与验证
+
+- `web/index.html` 仅改一处：`<script src="/app.js">` → `<script type="module" src="/app.js">`。
+  `theme-boot.js` 与 `vendor/qrcode.js` 保持普通脚本——`type="module"` 会延迟执行，
+  导致首屏白闪回归；CSP 未改动。
+- `web/login.js`、`web/theme-boot.js`、`web/vendor/qrcode.js` 字节级未改动。
+- 契约测试改读 `web-src/*.ts`：产物已拆成多模块，且 `tsc` 会重排格式；断言判据不变，
+  产物与源码的一致性由 `npm run check:ts-sync` 保证。
+- `npx tsc -p tsconfig.web.json --noEmit` 为 0 错误，无 `@ts-nocheck`。
+- 浏览器实测（Chromium 156，非 mock 模式）：21 个页签逐一点开均有内容、控制台 0 个脚本错误，
+  首屏无白闪，主题切换后刷新仍保持；与上一版同一环境逐页对照，文本一致（差异仅来自数据目录与日志历史）。
+
+- 版本号由 1.2.6-beta.4 升为 1.2.7-beta.1，按预发布分支发布：不建 tag、不建 Release、不发 npm。
 ## v1.2.6：群管协议出口补齐、账本图片可再发
 
 > 本节汇总与 v1.2.5 的全部差异，覆盖 v1.2.6-beta.1 至 v1.2.6-beta.4 四个预发布版本。协议层新增七条群管方法与账本图片的绝对路径字段，账本邻文开始带图，配置参考补入账本一节。消息收发的报文形态不变，既有插件与宿主无需改动即可升级；宿主若要使用新能力，需按方法表申请对应 scope。

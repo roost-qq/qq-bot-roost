@@ -18,57 +18,60 @@ import { readdirSync, statSync, writeFileSync, existsSync, symlinkSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TS_SRC = path.join(ROOT, 'ts-src');
 const TSC = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
 const verbose = process.argv.includes('--verbose');
 const strictExit = process.argv.includes('--strict-exit');
-
 function walk(dir, ext, out = []) {
-  for (const name of readdirSync(dir)) {
-    const p = path.join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, ext, out);
-    else if (p.endsWith(ext)) out.push(p);
-  }
-  return out;
+    for (const name of readdirSync(dir)) {
+        const p = path.join(dir, name);
+        if (statSync(p).isDirectory())
+            walk(p, ext, out);
+        else if (p.endsWith(ext))
+            out.push(p);
+    }
+    return out;
 }
 if (!existsSync(TSC)) {
-  console.error('[check-types] 找不到 tsc，请先 npm install --no-package-lock');
-  process.exit(1);
+    console.error('[check-types] 找不到 tsc，请先 npm install --no-package-lock');
+    process.exit(1);
 }
-
 const tmp = mkdtempSync(path.join(tmpdir(), 'roost-check-types-'));
 let code = 0;
 try {
-  cpSync(TS_SRC, path.join(tmp, 'ts-src'), { recursive: true, filter: (s) => !s.endsWith('.build-manifest.json') });
-  cpSync(path.join(ROOT, 'package.json'), path.join(tmp, 'package.json'));
-  writeFileSync(path.join(tmp, 'tsconfig.json'), JSON.stringify({
-    compilerOptions: {
-      target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext',
-      rootDir: 'ts-src', outDir: 'src',
-      allowJs: false, strict: false, noImplicitAny: false, strictNullChecks: false,
-      skipLibCheck: true, lib: ['ES2022'], noEmit: true,
-    },
-    include: ['ts-src/**/*.ts'], exclude: [],
-  }, null, 2));
-  symlinkSync(path.join(ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'junction');
-
-  try {
-    const out = execFileSync(process.execPath, [TSC, '-p', path.join(tmp, 'tsconfig.json'), '--pretty', 'false'], {
-      cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    if (out.trim()) console.log(out.trim());
-    console.log('[check-types] 类型检查通过，0 错误');
-  } catch (e) {
-    const text = (e.stdout || '') + (e.stderr || '');
-    const lines = text.split('\n').filter(l => l.includes('error TS'));
-    console.log(`[check-types] ${lines.length} 个类型错误`);
-    if (verbose || lines.length <= 80) console.log(text.trim());
-    else console.log(lines.slice(0, 20).join('\n') + '\n  ...（用 --verbose 看全部）');
-    code = strictExit ? 1 : 0;
-  }
-} finally {
-  rmSync(tmp, { recursive: true, force: true });
+    cpSync(TS_SRC, path.join(tmp, 'ts-src'), { recursive: true, filter: (s) => !s.endsWith('.build-manifest.json') });
+    cpSync(path.join(ROOT, 'package.json'), path.join(tmp, 'package.json'));
+    writeFileSync(path.join(tmp, 'tsconfig.json'), JSON.stringify({
+        compilerOptions: {
+            target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext',
+            rootDir: 'ts-src', outDir: 'src',
+            allowJs: false, strict: false, noImplicitAny: false, strictNullChecks: false,
+            skipLibCheck: true, lib: ['ES2022'], noEmit: true,
+        },
+        include: ['ts-src/**/*.ts'], exclude: [],
+    }, null, 2));
+    symlinkSync(path.join(ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'junction');
+    try {
+        const out = execFileSync(process.execPath, [TSC, '-p', path.join(tmp, 'tsconfig.json'), '--pretty', 'false'], {
+            cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        if (out.trim())
+            console.log(out.trim());
+        console.log('[check-types] 类型检查通过，0 错误');
+    }
+    catch (e) {
+        const text = (e.stdout || '') + (e.stderr || '');
+        const lines = text.split('\n').filter(l => l.includes('error TS'));
+        console.log(`[check-types] ${lines.length} 个类型错误`);
+        if (verbose || lines.length <= 80)
+            console.log(text.trim());
+        else
+            console.log(lines.slice(0, 20).join('\n') + '\n  ...（用 --verbose 看全部）');
+        code = strictExit ? 1 : 0;
+    }
+}
+finally {
+    rmSync(tmp, { recursive: true, force: true });
 }
 process.exit(code);

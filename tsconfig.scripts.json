@@ -1,0 +1,21 @@
+{
+  "//": "Phase 0-B：scripts-src/*.mts 编译到 scripts/*.mjs。产物路径不变，package.json/CI 调用无需改。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "rootDir": "scripts-src",
+    "outDir": "scripts",
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "skipLibCheck": true,
+    "noEmitOnError": false,
+    "removeComments": false,
+    "typeRoots": ["node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["scripts-src/**/*.mts"],
+  "exclude": []
+}

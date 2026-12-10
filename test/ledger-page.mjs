@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createLedger } from '../src/ledger.js';
+import { readWebApp } from './_web-app.mjs';
 
 function rig(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roost-page-'));
@@ -87,8 +88,8 @@ test('offset 负数 / 非数字一律当 0（不能拼进 SQL 变成全表）', 
 });
 
 test('分页条 UI 接的是 page，不是旧的追加式 more（源码级，挡住回退）', () => {
-  const src = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
-  assert.match(src, /page: String\(ledgerView\.page\)/, '请求必须带 page');
+  const src = readWebApp();
+  assert.match(src, /page: String\((?:state\.)?ledgerView\.page\)/, '请求必须带 page');
   assert.doesNotMatch(src, /ledgerMore/, '旧「下一页」按钮已删，别留着两套翻页');
   assert.doesNotMatch(src, /ledgerView\.cursor/, '旧的 seq 游标已不用');
 });

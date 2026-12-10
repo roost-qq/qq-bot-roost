@@ -1018,6 +1018,7 @@ export function createContext({ meta, paths, registry, api, cfg, config, configS
                 everyMs = 60_000;
                 name = 'task';
             }
+            // lifecycle-safe: 句柄进 disposers 且由返回的停止函数 clearInterval，插件 dispose() 统一执行
             const timer = setInterval(() => {
                 Promise.resolve()
                     .then(fn)

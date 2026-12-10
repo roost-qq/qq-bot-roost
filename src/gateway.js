@@ -485,6 +485,7 @@ export class Gateway {
             clearInterval(this.heartbeatTimer);
         this.heartbeatInterval = interval;
         this.lastAckAt = Date.now();
+        // lifecycle-safe: 句柄存于 heartbeatTimer，stop() → #clearTimers() 清掉，重连前 #startHeartbeat 也先清
         this.heartbeatTimer = setInterval(() => {
             // 连续两个多周期没有 ACK，说明连接已经假死，主动断开触发重连
             if (this.lastAckAt && Date.now() - this.lastAckAt > interval * 2.5) {

@@ -434,6 +434,7 @@ export class HostBridge {
     if (this.wsMissing) {
       this.error = `WS 通道未启用（仅 HTTP + SSE）：${this.wsLoadError || '缺 ws 依赖，请到面板「外接 → 依赖」一键安装'}`;
     }
+    // lifecycle-safe: 句柄存于 this.heartbeat，stop() → #stopNow() 里 clearInterval；#startNow 开头也先 #stopNow
     this.heartbeat = setInterval(() => {
       /** 不进缓冲、不增 seq：它只是保活，重连补拉不该把它算成事件 */
       this.server?.broadcast({ type: 'heartbeat', at: Date.now(), seq: this.seq });

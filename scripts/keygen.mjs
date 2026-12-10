@@ -16,33 +16,26 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-
 const args = process.argv.slice(2);
 const outIdx = args.indexOf('--out');
 const outDir = outIdx >= 0 ? args[outIdx + 1] : 'keys';
-
 const privPath = path.join(outDir, 'trust-private.pem');
 const pubPath = path.join(outDir, 'trust-public.pem');
-
 for (const p of [privPath, pubPath]) {
-  if (fs.existsSync(p)) {
-    console.error(`拒绝覆盖已存在的密钥：${p}`);
-    console.error('轮换密钥请另建目录，不要复用旧路径——旧公钥可能还在别人的框架里。');
-    process.exit(1);
-  }
+    if (fs.existsSync(p)) {
+        console.error(`拒绝覆盖已存在的密钥：${p}`);
+        console.error('轮换密钥请另建目录，不要复用旧路径——旧公钥可能还在别人的框架里。');
+        process.exit(1);
+    }
 }
-
 const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
 const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
 const pubPem = publicKey.export({ type: 'spki', format: 'pem' });
-
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(privPath, privPem, { mode: 0o600 });
 fs.writeFileSync(pubPath, pubPem, 'utf8');
-
 /** 32 字节裸公钥，方便塞进 EMBEDDED_PUBKEY（比 PEM 短，不会把源码撑开） */
 const raw = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
-
 console.log(`私钥  ${privPath}（权限 600，务必离线备份）`);
 console.log(`公钥  ${pubPath}`);
 console.log('');

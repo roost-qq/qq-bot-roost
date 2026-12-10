@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readWebApp } from './_web-app.mjs';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'roost-mention-'));
 process.env.ROOST_HOME = HOME;
@@ -236,7 +237,7 @@ test('面板与配置：两个开关接线齐全', () => {
   const html = fs.readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   assert.match(html, /name="groupOnlyMentioned"/);
   assert.match(html, /name="commandRequiresMention"/);
-  const app = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const app = readWebApp();
   assert.equal((app.match(/groupOnlyMentioned: f\.groupOnlyMentioned\.checked/g) ?? []).length, 2,
     '自动保存与完整保存两处都要提交');
   assert.match(app, /f\.groupOnlyMentioned\.checked = c\.plugins\?\.groupOnlyMentioned === true/);
@@ -254,7 +255,7 @@ test('ignoreOtherBotMention：配置 / 面板 / 保存 / merge 四处接线齐�
   assert.match(cfgSrc, /ignoreOtherBotMention: true/);
   const html = fs.readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   assert.match(html, /name="ignoreOtherBotMention" checked/);
-  const app = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const app = readWebApp();
   assert.equal((app.match(/ignoreOtherBotMention: f\.ignoreOtherBotMention\.checked/g) ?? []).length, 2,
     '自动保存与完整保存两处都要提交');
   assert.match(app, /f\.ignoreOtherBotMention\.checked = c\.plugins\?\.ignoreOtherBotMention !== false/);
@@ -286,7 +287,7 @@ test('协议层转发：静默消息默认全交，关掉开关后不交（onebo
   assert.match(cfgSrc, /forwardSilentToProtocol: true/);
   const html = fs.readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   assert.match(html, /name="forwardSilentToProtocol" checked/);
-  const app = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const app = readWebApp();
   assert.equal((app.match(/forwardSilentToProtocol: f\.forwardSilentToProtocol\.checked/g) ?? []).length, 2,
     '自动保存与完整保存两处都要提交');
   assert.match(app, /f\.forwardSilentToProtocol\.checked = c\.plugins\?\.forwardSilentToProtocol !== false/);

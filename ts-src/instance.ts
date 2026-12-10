@@ -96,6 +96,7 @@ async function startBeat(appId) {
       } catch {}
     });
   };
+  // lifecycle-safe: 句柄进 beats 表，releaseInstance() → stopBeat() 里 clearInterval，重新登记前也先 stopBeat
   const timer = setInterval(touch, UPDATE_MS);
   timer.unref?.();
   beats.set(key, { timer, file });

@@ -1140,6 +1140,7 @@ async function main() {
    * 消息，就会把面板和**所有**机器人一起带走。这里记日志后继续跑；
    * 真正的清理交给 SIGINT/SIGTERM 那条路。
    */
+  // lifecycle-safe: 进程级兜底，CLI 入口只注册一次，随进程退出；没有任何卸载路径期待它 off
   process.on('unhandledRejection', (e: any) => {
     log.error(`未捕获的异步异常（已忽略，进程继续）：${e?.stack || e?.message || e}`);
   });
@@ -1153,6 +1154,7 @@ async function main() {
    */
   let crashCount = 0;
   let crashWindowStart = Date.now();
+  // lifecycle-safe: 崩溃计数与「带病空转就退出」的判断需要整进程生命周期，注册一次
   process.on('uncaughtException', (e) => {
     log.error(`未捕获的异常：${e?.stack || e?.message || e}`);
     if (Date.now() - crashWindowStart > 60000) {
@@ -1566,7 +1568,9 @@ async function main() {
       log.info('mock + serve：只跑面板，Ctrl+C 退出');
       // mock 下也把服务拉起来，方便测服务本身（清理、健康巡检等）
       await services.start();
+      // lifecycle-safe: mock+serve 模式下的 Ctrl+C 退出信号，进程级只注册一次
       process.on('SIGINT', shutdown);
+      // lifecycle-safe: 同上，mock+serve 模式的终止信号，随该进程结束
       process.on('SIGTERM', shutdown);
       return new Promise(() => {});
     }
@@ -1635,7 +1639,9 @@ async function main() {
   // 后台服务放在最后启动，不干扰启动流程的日志
   await services.start();
 
+  // lifecycle-safe: 真实启动后的退出信号，进程级；运行期没有谁期待把它 off
   process.on('SIGINT', shutdown);
+  // lifecycle-safe: 真实启动后的终止信号（systemd / 容器），与进程同生命周期
   process.on('SIGTERM', shutdown);
 }
 
