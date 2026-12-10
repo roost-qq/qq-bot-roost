@@ -1,4 +1,49 @@
-## v1.2.7-beta.3：生命周期静态门禁进 CI
+## v1.2.7：前端与脚本源码迁 TypeScript，两道静态门禁进 CI
+
+> 从 **1.2.6** 升到 **1.2.7**，minor。**兼容性**：产物的路径与扩展名（`web/*.js`、`scripts/*.mjs`）、`package.json` 的 `exports` 与 `files` 白名单、配置项与协议出口均与 1.2.6 一致；运行时仍为零依赖，`engines` 仍为 `>=22`。**升级不需要任何迁移动作**。
+>
+> 一句话：本次更新把面板前端与构建脚本的源码迁到 TypeScript（产物仍是浏览器与 Node 直接可用的 `.js` / `.mjs`），并把「生命周期」与「三域类型检查」两道静态门禁接进 CI；运行期行为不变。
+
+### 一、前端源码模块化（Phase 0-A）
+
+- `web/app.js`（单文件约 15.8k 行）拆分为 **16 个 `web-src/*.ts` 模块**，编译产物仍落在 `web/`，文件路径不变。
+- 页面入口的加载方式改为 `type="module"`（ESM），模块间依赖显式化；`index.html` 同步调整。
+- 这是**纯结构拆分**：拆分前后逐项对照，界面行为、事件绑定与网络请求序列不变；既有契约测试改为读取 `web-src/*.ts` 源码，断言未放宽。
+
+### 二、脚本源码迁 TypeScript（Phase 0-B）
+
+- `scripts/` 下 15 个既有 `.mjs` 的源码迁到 `scripts-src/*.mts`，加上本版新增的生命周期门禁脚本，共 16 个；由 `tsc` 编译回 `scripts/*.mjs`，产物路径、扩展名与 ESM 形态不变，`package.json` 的 scripts 与 CI workflow 的调用路径一行未改。
+- 新增 `tsconfig.scripts.json`（`target ES2022`、`module NodeNext`、`types: ["node"]`），与既有的服务端 / 前端两套编译口径保持一致。
+- 类型清零后无 `@ts-nocheck`、无 `@ts-ignore`。
+
+### 三、生命周期静态门禁进 CI
+
+- 新增 `scripts-src/check-lifecycle.mts`（产物 `scripts/check-lifecycle.mjs`）：扫描 `ts-src/**/*.ts`，拦截**裸注册、不随模块卸载回收**的 `setInterval` 与 `process.on`；命中即退出码 1。
+- 豁免方式：命中行或上一行写 `// lifecycle-safe: 原因` 或 `// timer-ok: 原因`，**冒号后必须有实质说明**，空说明仍然报错。
+- 故意不扫描 `web-src/`（浏览器端定时器为跨函数配对，行级正则会把成对清理误报为泄漏）、`src/` 与 `scripts/`（编译产物）、`scripts-src/` 与 `test/`（不在插件生命周期内）。
+- 存量定性：132 个文件命中 20 处（14 处 `setInterval`、6 处 `process.on`），逐处核实句柄与清理路径后**全部为与进程或对象同生命周期**，未发现需要补清理的泄漏点，因此未改任何运行期代码。
+
+### 四、三域类型门禁进 CI
+
+- 在原有「源码与产物同步」之外，新增 **`tsc --noEmit` 三个域**：服务端 `tsconfig.build.json`、前端 `tsconfig.web.json`、脚本 `tsconfig.scripts.json`；此前这三域从未在 CI 中做过类型检查。
+- CI 中以 `npm install --no-save --no-package-lock --no-bin-links` 临时安装类型工具、以 `node node_modules/typescript/bin/tsc` 执行：不建 `.bin` 链接（保持「CI 里没有 devDependencies」这一前提，避免依赖该前提的测试从跳过变为真跑）、且与 shell 无关（runner 默认 shell 不一定是 bash）。
+- README 补充「源码结构与 TypeScript」一节：说明 `*-src/` 与产物目录的对应关系、`build:ts` 与 `check:ts-sync` 的用途、发布包只含产物，以及「直接改产物会被下次构建覆盖、且同步校验不会报错」这一容易踩的坑。
+
+### 五、验证
+
+- `npm test`：**1,837 项通过**（框架自检 758 条 `PASS` + `node:test` 1,079 项）、0 失败；`node test/selftest.mjs` 719/719；`node test/e2e.mjs` 228 项。
+- `npm run check:ts-sync` 三段同步通过（服务端 132、前端 16、脚本 16）；`node scripts/check-lifecycle.mjs` 退出码 0；三域 `tsc --noEmit` 均 0 错误。
+- 生命周期门禁经隔离目录黑盒验证：裸注册命中、有效豁免放行、空说明豁免仍报错、子目录递归生效。
+- 三域类型门禁经「故意写错一行 → 三域各自变红 → 还原 → 回绿」验证，确认门禁确实能拦住。
+
+### 六、行为不变性
+
+- 前端：拆分后的 16 个模块编译产物与拆分前的 `web/app.js` 行为一致，界面与请求序列未变；入口仅从普通脚本改为 ESM。
+- 脚本：`scripts/*.mjs` 的导出与命令行行为不变，仅源码位置迁移。
+- 服务端：本版**未改动**任何 `ts-src/` 业务逻辑，唯一的源码变化是存量 20 处定时器/事件注册补了定性注释。
+- 发布物：`files` 白名单仍为 `src` / `web` / `sdk` / `types` / `docs` / `config/*.example.json` 等，`*-src` 一律不进包；`scripts/` 本就不随包发布（仅开发与 CI 使用）；安装与运行都不需要 TypeScript。
+
+
 
 > 本节记录与 v1.2.7-beta.2 的差异，只有一件事：新增一道静态检查，拦截**裸注册、不随模块卸载回收**的
 > `setInterval` 与 `process.on`。**零运行期行为变更**——未改动任何业务逻辑分支，存量 20 处仅补定性注释。
