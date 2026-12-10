@@ -244,7 +244,7 @@ let r = rd.text;
 /** 版本徽章（含 alt 文案）——`ci.yml` 的硬门禁就查这一处 */
 r = mustReplace(
   r,
-  /badge\/version-[\d.]+-blueviolet" alt="版本 [\d.]+"/,
+  /badge\/version-[\d.]+(?:-[a-z]+\.\d+)?-blueviolet" alt="版本 [\d.]+(?:-[a-z]+\.\d+)?"/,
   `badge/version-${target}-blueviolet" alt="版本 ${target}"`,
   '版本徽章',
 );
