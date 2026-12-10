@@ -30,6 +30,9 @@ import { GH_OWNER, GITEE_OWNER } from './repo.js';
 
 const log = createLogger('mirror');
 
+/** `Promise.race` 的哨兵：主源在 race 窗口内没给答复 */
+const RACE_TIMEOUT = Symbol('mirror-race-timeout');
+
 /** 各源的定义。`kind` 决定怎么改写地址 */
 export const PRESETS = [
   {
@@ -280,19 +283,41 @@ export function mirrorCandidates(url) {
  * 转去试镜像、镜像又超时，最后报「连不上 GitHub」——
  * 明明直连一秒就通了，用户看到的是永远检查不出来。
  *
+ * **`opts.race`：主源先发，`raceMs` 内没回就并发打后备。** 国内 GitHub raw
+ * 的典型症状是「能连上、就是很慢」而不是「连不上」，串行模式下用户要等主源
+ * 超时才换镜像（市场一直在转、检查更新卡住）。打开 race 后主源先发、1.5 秒
+ * 没回就把后备也发出去，谁先成功用谁，慢的那个 abort 掉。
+ *
+ * **只给小 JSON 打开**（插件市场 `index.json`、自更新的 `package.json` /
+ * tree sha256）。判断标准只有一条：**响应体是「小 JSON」才 race**。依赖包与
+ * 整包 tar.gz 不要打开——多份大流量没有意义，还可能出现半截文件。
+ * 不传 `race` 时走完全相同的串行路径（请求顺序、4xx 语义、`rememberPick`
+ * 行为逐次一致），`deps-mirror` / tarball 都在这条路上。
+ *
  * @param {string} url
  * @param {RequestInit} [init]
- * @param {{retry4xx?: boolean}} [opts]
+ * @param {{retry4xx?: boolean, race?: boolean, raceMs?: number}} [opts]
  * @returns {Promise<Response>}
  */
 export async function fetchViaMirror(url, init = {} as any, opts = {} as any) {
   const candidates = mirrorCandidates(url);
   const retry4xx = opts.retry4xx === true;
-  let lastErr = null;
-  /** 第一个 4xx 响应：候选全灭时原样交给调用方 */
-  let clientErr = null;
+  /** `raceMs` 从「发起主源请求」算起，不是「主源超时」：主源 3 秒才回也没关系，1.5 秒时后备已经出发 */
+  const raceMs = Number(opts.raceMs ?? 1500);
+  const race = opts.race === true && candidates.length > 1 && Number.isFinite(raceMs) && raceMs > 0;
 
-  for (let i = 0; i < candidates.length; i++) {
+  /**
+   * 每个候选一个 abort 控制器。后备胜出后要把还在飞的主源掐掉，
+   * 否则连接一直挂着、`rememberPick` 也可能记下慢源。
+   */
+  const ctrls = candidates.map(() => new AbortController());
+  /** 调用方自带的 signal（`AbortSignal.timeout` 之类）仍要生效：两个并起来 */
+  const signalOf = (i: number) => (init?.signal
+    ? AbortSignal.any([init.signal, ctrls[i].signal])
+    : ctrls[i].signal);
+
+  /** 一次尝试的结果。**永不 reject**——否则 `Promise.race` 里被丢掉的 promise 会变成 unhandled rejection */
+  const attempt = async (i: number) => {
     const target = candidates[i];
     try {
       /**
@@ -300,35 +325,100 @@ export async function fetchViaMirror(url, init = {} as any, opts = {} as any) {
        * 不接管这一层，就会出现「浏览器能打开 raw、框架说连不上」——
        * 见 src/proxy.js 开头那段实测记录。
        */
-      const res = await netFetch(target, init) as any;
+      const res = await netFetch(target, { ...init, signal: signalOf(i) }) as any;
       // 3xx：调用方多半在等 Location，不能当失败
       if (res.ok || (res.status >= 300 && res.status < 400)) {
         // 成功了，记一下是哪个源（只有 auto 且不是直连时才记）
         if (res.ok && i > 0) rememberPick(target, url);
+        return { kind: 'ok' as const, res, i };
+      }
+      const isClientErr = res.status >= 400 && res.status < 500 && res.status !== 403;
+      if (isClientErr && !retry4xx) return { kind: 'client' as const, res, i }; // 老行为：地址问题，不折腾
+      if (isClientErr) return { kind: 'clientRetry' as const, res, i };
+      return { kind: 'fail' as const, err: new Error(`HTTP ${res.status}`), i };
+    } catch (e: any) {
+      return { kind: 'fail' as const, err: e, i };
+    }
+  };
+
+  /** 串行驱动：与改前逐次一致（`race` 未传时走的就是它） */
+  async function runSerial(from = 0, first: any = null) {
+    let lastErr = null;
+    /** 第一个 4xx 响应：候选全灭时原样交给调用方 */
+    let clientErr = null;
+    for (let i = from; i < candidates.length; i++) {
+      const o = i === from && first ? first : await attempt(i);
+      if (o.kind === 'ok') {
         // 之前攒下的 4xx 不要了，放掉连接
         await discard(clientErr);
-        clientErr = null;
-        return res;
+        return o.res;
       }
-
-      lastErr = new Error(`HTTP ${res.status}`);
-      const isClientErr = res.status >= 400 && res.status < 500 && res.status !== 403;
-      if (isClientErr && !retry4xx) return res; // 老行为：地址问题，不折腾
-      if (isClientErr) {
+      if (o.kind === 'client') return o.res;
+      if (o.kind === 'clientRetry') {
         // 留着第一个，后面的放掉，别攒一堆连接
-        if (!clientErr) clientErr = res;
-        else await discard(res);
+        if (!clientErr) clientErr = o.res;
+        else await discard(o.res);
+      } else {
+        lastErr = o.err;
       }
-    } catch (e: any) {
-      lastErr = e;
+      if (i < candidates.length - 1) {
+        log.debug(`下载源 ${i + 1}/${candidates.length} 失败（${lastErr?.message}），换下一个`);
+      }
     }
-    if (i < candidates.length - 1) {
-      log.debug(`下载源 ${i + 1}/${candidates.length} 失败（${lastErr?.message}），换下一个`);
-    }
+    if (clientErr) return clientErr;
+    throw lastErr ?? new Error('所有下载源都失败了');
   }
 
-  if (clientErr) return clientErr;
-  throw lastErr ?? new Error('所有下载源都失败了');
+  if (!race) return runSerial();
+
+  /** 第一步：只发主源。窗口内给了答复就完全按串行语义处理（成功 / 4xx / 失败都一样） */
+  let timer: any;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(RACE_TIMEOUT), raceMs);
+  });
+  const primary = attempt(0);
+  let head: any;
+  try {
+    head = await Promise.race([primary, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (head !== RACE_TIMEOUT) return runSerial(0, head);
+
+  /** 第二步：主源还没回，后备全部并发出发，谁先成功用谁（不是等全部结束） */
+  const all = [primary, ...candidates.slice(1).map((_, k) => attempt(k + 1))];
+  const tagged = all.map((p, idx) => p.then((o) => ({ idx, o })));
+  const live = new Set(tagged);
+  const clientByIndex = new Map<number, any>();
+  const failByIndex = new Map<number, any>();
+  let winner: any = null;
+
+  while (live.size) {
+    const { idx, o } = await Promise.race(live) as any;
+    live.delete(tagged[idx]);
+    if (o.kind === 'ok' || o.kind === 'client') { winner = o; break; }
+    if (o.kind === 'clientRetry') clientByIndex.set(o.i, o.res);
+    else failByIndex.set(o.i, o.err);
+  }
+
+  if (winner) {
+    /** abort 要成对：胜出后把还在飞的都掐掉，别让慢源一直挂着连接 */
+    for (let i = 0; i < ctrls.length; i++) if (i !== winner.i) ctrls[i].abort();
+    for (const [i, res] of clientByIndex) if (i !== winner.i) await discard(res);
+    return winner.res;
+  }
+
+  /**
+   * 全灭。语义与串行一致：**有 4xx 就原样返回**（取序号最小的，等于串行的
+   * 「第一个 4xx」），否则抛序号最大的那个错误（等于串行的「最后一个错误」）。
+   */
+  const clientIdx = [...clientByIndex.keys()].sort((a, b) => a - b);
+  if (clientIdx.length) {
+    for (const i of clientIdx.slice(1)) await discard(clientByIndex.get(i));
+    return clientByIndex.get(clientIdx[0]);
+  }
+  const failIdx = [...failByIndex.keys()].sort((a, b) => a - b);
+  throw (failIdx.length ? failByIndex.get(failIdx[failIdx.length - 1]) : null) ?? new Error('所有下载源都失败了');
 }
 
 /** 把不要的响应体放掉，别占着连接 */
