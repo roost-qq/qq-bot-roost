@@ -243,8 +243,11 @@ async function fetchIndexOnce(url) {
        * `retry4xx`：官方索引的老地址在仓库迁移后是 404（raw 不 301），
        * 而 Gitee 镜像还在老 owner 下——4xx 也换源才救得回来。
        * 只有这里开，第三方仓库的 404 仍然不降级（见 fetchViaMirror 注释）。
+       *
+       * `race`：`index.json` 是小 JSON，主源 1.5 秒没回就并发打后备——
+       * 国内「GitHub 能连但很慢」时市场不用再等主源超时。大文件不要开。
        */
-      res = await fetchViaMirror(bust, { signal: AbortSignal.timeout(20000) }, { retry4xx: true });
+      res = await fetchViaMirror(bust, { signal: AbortSignal.timeout(20000) }, { retry4xx: true, race: true });
     } catch (e: any) {
       lastErr = new Error(`连不上插件市场：${e.message}`);
       continue;
