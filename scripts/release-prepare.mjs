@@ -227,7 +227,7 @@ step('对齐 README 的徽章与统计数字');
 const rd = readText(README);
 let r = rd.text;
 /** 版本徽章（含 alt 文案）——`ci.yml` 的硬门禁就查这一处 */
-r = mustReplace(r, /badge\/version-[\d.]+-blueviolet" alt="版本 [\d.]+"/, `badge/version-${target}-blueviolet" alt="版本 ${target}"`, '版本徽章');
+r = mustReplace(r, /badge\/version-[\d.]+(?:-[a-z]+\.\d+)?-blueviolet" alt="版本 [\d.]+(?:-[a-z]+\.\d+)?"/, `badge/version-${target}-blueviolet" alt="版本 ${target}"`, '版本徽章');
 if (stats) {
     /** 测试数徽章：badge 里是 URL 编码的空格（%20），alt 里是普通空格 */
     r = mustReplace(r, /badge\/tests-\d+%20passed-brightgreen" alt="测试 \d+ 项"/, `badge/tests-${stats.total}%20passed-brightgreen" alt="测试 ${stats.total} 项"`, '测试数徽章');
