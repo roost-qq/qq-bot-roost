@@ -1,3 +1,63 @@
+## v1.2.7-beta.4：插件过滤器配置与三处门禁接入
+
+> 本节记录与 v1.2.7-beta.3 的差异：完成 U55 插件过滤器在框架侧的全部能力——配置键 `pluginFilters`
+> 的默认值、保存白名单与加载归一化，中间件 / 命令 / 监听器三处 fail-closed 门禁，过滤器 HTTP 接口
+> 与 dry-run 校验，以及对应集成测试；同时包含随 beta 分支合入的表达式纯逻辑模块（批 1）。
+
+### 一、插件过滤器表达式模块（批 1）
+
+- 新增 `ts-src/plugin-filter-expr.ts` 及产物 `src/plugin-filter-expr.js`：提供受限布尔表达式的解析、求值、
+  中文解释与归一化（13 个会话字段、比较、逻辑运算、字面量数组 `.includes`、字符串 `includes/startsWith/endsWith`）。
+  设定表达式长度、AST 节点数、数组项数、嵌套深度、token 数与编译缓存 LRU ≤ 200 等上限；零运行时依赖；
+  不包含动态代码求值、动态正则构造与依赖 locale 的比较。
+- 新增 `test/plugin-filter-expr.test.mjs`（70 用例），覆盖合法/边界/拒绝语法、字段求值与边界、静态安全扫描、
+  固定种子 fuzz 1000 例与性能。
+
+### 二、配置键 pluginFilters（批 2）
+
+- `BOT_DEFAULTS` 新增 `pluginFilters: {}`，每个机器人配置独立深拷贝。
+- `saveBotConfig` 白名单显式写入归一化后的 `pluginFilters`：修复「白名单遗漏配置键导致面板保存一次即静默抹掉
+  过滤器」的风险；空对象同样落盘为 `{}`。
+- `loadBotConfig` 对 `pluginFilters` 执行归一化：内存仅使用合法项，非法项保留在 `_pluginFilterErrors`（仅内存，
+  不回写文件），供接口与面板提示。
+- 恢复默认设置（`resetBotKeeping`）后 `pluginFilters` 回到 `{}`。
+
+### 三、三处门禁接入
+
+- 新增导出 `pluginGateOf(cfg, { cache, roles })`：空配置或空表达式立即放行（零 IO、零求值）；空插件 id、`__core`、
+  `ext:*` 豁免；普通插件按表达式判定；表达式非法、类型错误或求值异常一律 fail-closed 返回 false 并写限流告警，
+  不采用异常时放行的语义；同一消息同一插件只求值一次，`level` 按需懒算并缓存。
+- 中间件管线：`Pipeline` 在调用插件中间件前判门；被过滤时跳过该中间件并继续后续插件与内置中间件，不标记
+  halted、不计入 errors；内置中间件 `pluginId` 为 null 永不检查。
+- 命令分支：`dispatch` 在分群插件开关通过之后、权限检查之前判门；被过滤时静默返回，不执行、不回复，也不提示
+  「没有权限」或「没有这个命令」。
+- 监听循环：在分群插件开关之后、`skipBecauseClaimed` 之前判门；`message` 与具体事件名两类监听均生效，
+  被过滤监听跳过且不污染 `claimedBy`。
+- 过滤器更新即时生效：接口写入内存并同步落盘后，下一条消息即按新规则判定；清空 `pluginFilters` 即恢复旧行为。
+
+### 四、HTTP 接口
+
+- `GET /api/plugins` 每行追加 `filter` 状态（`{ enabled, valid, expression?, prompt?, error? }`；无配置为
+  `{ enabled: false, valid: true }`）。
+- 新增 `GET /api/plugins/:id/filter`（当前无配置返回 `{ prompt:'', expression:'', valid:true }`）、
+  `PUT /api/plugins/:id/filter`（校验失败返回 400 且不写盘、不改内存；空或全空白表达式等价删除；成功同时更新
+  内存并落盘）、`DELETE /api/plugins/:id/filter`（返回 `removed`）。
+- 新增 `POST /api/plugin-filters/check`：不读机器人运行期状态、不落盘、不改内存；合法表达式返回归一化结果与
+  中文解释，可附带最多 50 条 `samples` 逐条求值；语法或字段非法按诊断结果返回 HTTP 200 与 `valid:false`；
+  请求结构错误或超限返回 400。
+- 插件 id 统一经 `isSafeId` 校验（拒绝 `..` 与路径分隔符）；写操作要求 JSON 请求体，并受统一鉴权与同源校验保护。
+- 按方案 D4 推荐，本批不修改 `web/app.js`，框架面板不新增过滤器卡片。
+
+### 五、测试与验证
+
+- 新增 `test/plugin-filter-gate.test.mjs`（20 用例），覆盖中间件/命令/监听器三入口、豁免、fail-closed 与告警、
+  每消息缓存与无配置零开销、跨消息隔离、热更新、`saveBotConfig` 白名单落盘、`loadBotConfig` 归一化、重置、
+  过滤器 API 与 `check` 无副作用、`GET /api/plugins` 状态。
+- `package.json` 的 `scripts.test` 与 `scripts.test:all` 追加该测试；`npm test` 全量通过（1,169 项，1,159 通过、
+  10 跳过、0 失败）；`npm run test:coverage` 通过。
+- 门禁：`build:ts`、`check:ts-sync`、`check-types`、`check-lifecycle`、`sums:check`、`sums:verify` 均通过。
+- 版本号由 1.2.7-beta.3 升为 1.2.7-beta.4，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
 ## v1.2.7-beta.3：生命周期静态门禁进 CI
 
 > 本节记录与 v1.2.7-beta.2 的差异，只有一件事：新增一道静态检查，拦截**裸注册、不随模块卸载回收**的
