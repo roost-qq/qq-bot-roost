@@ -1,3 +1,42 @@
+## v1.2.7-beta.5：框架命令表只读快照 RPC（commands.list）
+
+> 本节记录与 v1.2.7-beta.4 的差异：新增宿主协议只读方法 `commands.list`，供外接宿主面板枚举框架内核、插件与外接命令；
+> 外接命令别名与重名改名条目在注册表中记录 `aliasOf`，协议文档与测试同步补齐。
+
+### 一、新增 `commands.list` 只读 RPC
+
+- 新增协议方法 `commands.list`（scope `read`，与 `plugin.list` 同档）：参数 `{ includeHidden?: boolean }`，默认 `false`；
+  非对象参数按空对象处理，无必填参数；不新增审计与配额。
+- 数据源为 `R.registry.commands` 的只读快照，返回 `{ ok: true, total, commands: [...] }`；每条包含
+  `name` / `pluginId` / `plugin` / `source` / `desc` / `usage` / `pattern` / `section` / `admin` / `globalAdmin` /
+  `ownerOnly` / `hidden` / `aliasOf` 十三个字段，不暴露 `handler`。
+- `source` 由 `pluginId` 派生：`__core` 为 `core`，`ext:*` 为 `ext`，其余为 `plugin`。
+- 文本字段统一截断：`name` / `pattern` / `usage` / `aliasOf` 上限 120，`desc` 上限 160，
+  `plugin` / `pluginId` / `section` 上限 60；布尔字段严格取 `=== true`。
+- 过滤与排序：`includeHidden` 不为 `true` 时过滤 `hidden: true` 的别名与隐藏命令；结果按 `name` 码点序升序固定排序；
+  最多返回 500 条，超出时截断并附 `truncated: true`，`total` 保持过滤后的总数。
+- 注册表未就绪（缺 `R.registry` 或缺 `commands`）时抛出 `503 NOT_READY`，消息为「命令注册表未就绪」。
+- 核心逻辑抽为导出纯函数 `commandsSnapshot(R, { includeHidden })`，便于单测直接注入假注册表。
+
+### 二、别名 `aliasOf` 元数据
+
+- `ts-src/host/index.ts` 的 `metaOf` 为别名与重名改名条目记录 `aliasOf`：别名条目指向主名，重名改名条目指向原名；
+  主名条目与无别名历史条目在快照中输出 `null`。仅补充元数据，不改变命令执行与权限语义。
+
+### 三、文档与测试
+
+- `docs/宿主协议v1.md` §4 方法表「插件」组新增 `commands.list` 一行；§8 末尾补充字段口径、过滤与排序、上限与
+  错误码说明，并注明 dsh-roost 面板只读展示的对应关系。
+- 新增 `test/host-commands-list.mjs`（9 用例）：能力发现、基本快照与字段白名单、`includeHidden` 与 `aliasOf`、
+  `metaOf` 真实接线（含重名改名）、截断与布尔归一、排序与 500 上限、缺表 `503 NOT_READY` 与非对象参数、
+  权限与 `ext.register` 整组重建、只读稳定。
+- `package.json` 的 `scripts.test` 与 `scripts.test:all` 追加该测试；`npm test` 全量通过（node:test 1,178 项：
+  1,168 通过、10 跳过、0 失败；含脚本 PASS 共 1,935 项）；定向 `host-protocol` / `host-ext-bridge` /
+  `ext-commands` / `host-tool-methods` / `external-capabilities` 全绿。
+- 门禁：`build:ts`、`check:ts-sync`、`typecheck`、`check-types`、`check-lifecycle`、`check:secrets`、`sums:check`、
+  `sums:verify` 均通过。
+- 版本号由 1.2.7-beta.4 升为 1.2.7-beta.5，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
 ## v1.2.7-beta.4：插件过滤器配置与三处门禁接入
 
 > 本节记录与 v1.2.7-beta.3 的差异：完成 U55 插件过滤器在框架侧的全部能力——配置键 `pluginFilters`
