@@ -38,7 +38,7 @@ function makeMethods(registry) {
   const runtime = makeRuntime(registry);
   const methods = createMethods({
     runtime,
-    getState: () => ({ version: '1.2.7-beta.5', seq: 7 }),
+    getState: () => ({ version: '1.2.8-beta.1', seq: 7 }),
   });
   return { runtime, methods };
 }

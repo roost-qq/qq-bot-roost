@@ -1,6 +1,6 @@
-## v1.2.7-beta.5：框架命令表只读快照 RPC（commands.list）
+## v1.2.8-beta.1：插件过滤器（U55）与框架命令表只读快照 RPC（commands.list）
 
-> 本节记录与 v1.2.7-beta.4 的差异：新增宿主协议只读方法 `commands.list`，供外接宿主面板枚举框架内核、插件与外接命令；
+> 本节记录与正式版 v1.2.7 的全部差异：包含插件过滤器 U55（批 1 表达式纯逻辑与批 2 配置/三处门禁/HTTP 接口，完整条目见下节 v1.2.7-beta.4）与新增宿主协议只读方法 `commands.list`（供外接宿主面板枚举框架内核、插件与外接命令）；
 > 外接命令别名与重名改名条目在注册表中记录 `aliasOf`，协议文档与测试同步补齐。
 
 ### 一、新增 `commands.list` 只读 RPC
@@ -35,7 +35,7 @@
   `ext-commands` / `host-tool-methods` / `external-capabilities` 全绿。
 - 门禁：`build:ts`、`check:ts-sync`、`typecheck`、`check-types`、`check-lifecycle`、`check:secrets`、`sums:check`、
   `sums:verify` 均通过。
-- 版本号由 1.2.7-beta.4 升为 1.2.7-beta.5，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+- 版本号由 1.2.7-beta.5 更正为 1.2.8-beta.1（规则：beta 版本号 = 正式版版本号 + 0.0.1 且后缀 `-beta.1`，即 v1.2.7 → 1.2.8-beta.1），按预发布分支发布：不建 tag、不建 Release、不发 npm。
 
 ## v1.2.7-beta.4：插件过滤器配置与三处门禁接入
 
