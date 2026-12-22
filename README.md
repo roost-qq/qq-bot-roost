@@ -1,8 +1,8 @@
 <div align="center">
 
-# 栖 Roost
+<img src="web/roost-horizontal.svg" alt="栖 Roost" height="44">
 
-> `qq-bot-roost` · 倦飞之鸟，终有一栖
+# 栖 Roost
 
 **填 AppID + AppSecret 就能连上 QQ 官方机器人。零依赖，插件可写任意语言，自带可视化面板。**
 
