@@ -812,6 +812,12 @@ mail = null, mock = false, }) {
     const sandboxLog = [];
     const MAX_SANDBOX_MESSAGES = 300;
     /**
+     * 消息页「测试会话」注册表（仅 mock 模式）。
+     * 与 sandboxLog 分开：sandboxLog 是沙盒页的内存流水，这里是消息页会话列表
+     * 的会话元数据。真正收发仍走 rt.dispatch → 账本 → 宿主协议，和真实 QQ 一致。
+     */
+    const mockSessions = new Map();
+    /**
      * 按 ?bot=<id> 选机器人，没传就用第一个。
      * 下面每个 handler 开头都会用同名变量把外层的 cfg / plugins / groups … 遮住，
      * 这样 17 个接口的主体逻辑一行都不用改。
@@ -2132,8 +2138,10 @@ mail = null, mock = false, }) {
                     const text = String(b?.text ?? '').trim();
                     if (!text)
                         return json(res, 400, { error: '缺 text' });
-                    const msgId = `mock-inject-${Date.now()}`;
-                    const groupId = String(b?.groupId ?? 'mock-group');
+                    /** 消息页测试会话可指定 group / c2c；沙盒页老调用默认群聊，保持兼容 */
+                    const kind = String(b?.kind ?? b?.scene ?? 'group') === 'c2c' ? 'c2c' : 'group';
+                    const msgId = `mock-inject-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                    const groupId = kind === 'group' ? String(b?.groupId ?? 'mock-group') : '';
                     const userId = String(b?.userId ?? 'mock-user');
                     const userName = String(b?.userName ?? '测试用户');
                     /**
@@ -2156,31 +2164,75 @@ mail = null, mock = false, }) {
                                 sandboxLog.shift();
                         };
                     }
+                    if (kind === 'c2c') {
+                        mockSessions.set(`c2c:${userId}`, {
+                            kind: 'c2c', chatId: userId,
+                            name: String(b?.name ?? '').trim() || `测试私聊 ${userId}`, mock: true,
+                        });
+                    }
                     sandboxLog.push({
                         id: msgId,
                         at: Date.now(),
                         direction: 'in',
-                        groupId,
+                        kind,
+                        groupId: groupId || (kind === 'c2c' ? userId : ''),
                         userId,
                         userName,
                         content: text,
                     });
                     if (sandboxLog.length > MAX_SANDBOX_MESSAGES)
                         sandboxLog.shift();
-                    await rt.dispatch('GROUP_AT_MESSAGE_CREATE', {
-                        id: msgId,
-                        content: text,
-                        group_openid: groupId,
-                        author: { member_openid: userId, username: userName },
-                        timestamp: String(Date.now()),
-                    }, 'mock');
-                    return json(res, 200, { ok: true });
+                    const data = kind === 'c2c'
+                        ? {
+                            id: msgId,
+                            content: text,
+                            user_openid: userId,
+                            author: { user_openid: userId, id: userId, username: userName },
+                            timestamp: String(Date.now()),
+                        }
+                        : {
+                            id: msgId,
+                            content: text,
+                            group_openid: groupId,
+                            author: { member_openid: userId, user_openid: userId, username: userName },
+                            timestamp: String(Date.now()),
+                        };
+                    await rt.dispatch(kind === 'c2c' ? 'C2C_MESSAGE_CREATE' : 'GROUP_AT_MESSAGE_CREATE', data, 'mock');
+                    return json(res, 200, { ok: true, kind, msgId });
                 }
                 /** 沙盒消息流水：面板轮询用，只返回 mock 注入的消息，不含真实群消息 */
                 if (pathname === '/api/sandbox/messages' && req.method === 'GET') {
                     if (!rt?.mock)
                         return json(res, 404, { error: '只有 mock 模式能用' });
                     return json(res, 200, { messages: sandboxLog.slice(-200), max: MAX_SANDBOX_MESSAGES });
+                }
+                /**
+                 * 消息页「测试会话」：建一个模拟 QQ 会话（群聊 / 私聊）。
+                 * 会话元数据仅存内存、只在 mock 模式注册；收发仍走真实管线与账本。
+                 */
+                if (pathname === '/api/mock/session' && req.method === 'POST') {
+                    if (!rt?.mock)
+                        return json(res, 404, { error: '只有 mock 模式能用' });
+                    const b = await readBody(req);
+                    const kind = String(b?.kind ?? 'group') === 'c2c' ? 'c2c' : 'group';
+                    const prefix = kind === 'c2c' ? 'test-user-' : 'test-group-';
+                    let chatId = String(b?.chatId ?? '').trim();
+                    if (!chatId) {
+                        let n = 1;
+                        while (mockSessions.has(`${kind}:${prefix}${n}`))
+                            n += 1;
+                        chatId = `${prefix}${n}`;
+                    }
+                    const name = String(b?.name ?? '').trim()
+                        || (kind === 'c2c' ? `测试私聊 ${chatId}` : `测试群 ${chatId}`);
+                    const session = { kind, chatId, name, mock: true };
+                    mockSessions.set(`${kind}:${chatId}`, session);
+                    return json(res, 200, { ok: true, session });
+                }
+                if (pathname === '/api/mock/sessions' && req.method === 'GET') {
+                    if (!rt?.mock)
+                        return json(res, 404, { error: '只有 mock 模式能用' });
+                    return json(res, 200, { sessions: [...mockSessions.values()] });
                 }
                 /* ---------------- 机器人管理（不依赖当前选中项） ---------------- */
                 if (pathname === '/api/bots' && req.method === 'GET') {
