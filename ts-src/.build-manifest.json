@@ -6,7 +6,7 @@
     "check.ts": "8368e9c26394bc179eb06a7a448e72bb580bc8829ed743a6d53a7e7f299608de",
     "command-perm.ts": "977b98a3967f80fa871e23572fa32988594991d9b7e0066d90e2747b116ad00e",
     "config-reset.ts": "41cae3e0713aef7acf860aa5ee4c8295de3a97001ae7e336c235ee979d0f6d41",
-    "config.ts": "9212fc890a63c29f1afb7c1985c0237e5f36c41e6f7b34b1f21b6ad28b409f47",
+    "config.ts": "b79cd8f4912c1bcea51eb3877aae965a5e9b013796e5c26076b55178365a0617",
     "delivery.ts": "5ddd020a71153b6dfca821c6cf71210a9221aa7a7ba286b20bf804056d3c5923",
     "deps-mirror.ts": "236c93da9f86937da9c6cb7ac16437a14de670cdc1cf6140f8afe1dc85ef2b9b",
     "dev/browser.ts": "4520ee4ca265d9deafdc4c1efa8c065ea497be5347c2d7b140b279e4b1ee2e9d",

@@ -6,15 +6,18 @@
 
 ## 开发环境
 
-只需要 Node.js 22+，**不需要 `npm install`**——本项目零运行时依赖，只用内置能力。
+只需要 Node.js `>=22.13`（见 `package.json` 的 `engines`），运行时零依赖，**不需要 `npm install`**——只用内置能力。
+构建与类型检查用的 `devDependencies`（typescript / @types/node / esbuild）只在开发时按需安装。
 
 ```bash
-node -v          # 需要 >= 22
-npm test         # 框架自检，必须全绿（项数以 README 徽章为准）
+node -v          # 需要 >= 22.13
+npm run build:ts # 源码 → 产物（改了 ts-src/web-src/scripts-src 必须跑）
+npm test         # 多套件测试，必须全绿（项数以 README 徽章为准）
 npm run mock     # 不连 QQ，命令行发假消息调插件
 ```
 
-没有构建步骤，改完源码直接跑。
+仓库是**源码与产物分离**的：源码在 `ts-src/**/*.ts`、`web-src/**/*.ts`、`scripts-src/**/*.mts`，产物是 `src/*.js`、`web/*.js`、`scripts/*.mjs`。
+改代码请改源码；直接改产物会被下一次 `npm run build:ts` 覆盖，而改了源码忘了构建会被 `npm run check:ts-sync` 检出。
 
 ---
 
@@ -24,11 +27,13 @@ npm run mock     # 不连 QQ，命令行发假消息调插件
 
 | 目录 | 谁写 | 说明 |
 |------|------|------|
-| `config/` | 用户 | 配置。**不要**让程序往里写运行时数据 |
+| `config/` | 用户 | 配置。**不要**让程序往里写运行时数据；机器人凭证在 `config/bots/<机器人id>.json` |
 | `data/` | 程序 | 存档、权限、额度账本。**不要**手改，也不要提交 |
 | `logs/` | 程序 | 日志，自动轮转。不入库 |
+| `ts-src/`、`web-src/`、`scripts-src/` | 开发者 | **唯一源码**（`.ts` / `.mts`），改这里 |
+| `src/`、`web/`、`scripts/` | `build:ts` | 编译产物（`src/*.js`、`web/*.js`、`scripts/*.mjs`），不要手改 |
 
-`config/bot.json` 里有 AppSecret，已在 `.gitignore` 里。**提交前务必 `git status` 确认没带上**。
+`config/bots/<机器人id>.json` 里有 AppSecret，`config/` 已在 `.gitignore` 里。**提交前务必 `git status` 确认没带上**。
 
 ---
 
@@ -44,7 +49,7 @@ npm run mock     # 不连 QQ，命令行发假消息调插件
 
 ```js
 // 好
-throw new SendError('这条消息已过去 6 分钟，超过 QQ 的 5 分钟回复窗口，发不出去了', 'expired');
+throw new SendError('这条消息已过去 61 分钟，超过 QQ 群聊 60 分钟被动回复窗口（安全边界 59:45），发不出去了', 'expired');
 
 // 差
 throw new Error('send failed');
@@ -91,7 +96,20 @@ docs: 补充 intents 位表
 ## 提交 PR
 
 1. Fork → 新建分支（`feat/xxx`、`fix/xxx`）
-2. 改完跑 `npm test`，必须全绿
+2. 改完源码后，按 `.github/workflows/ci.yml` 的顺序自测（Node.js `>=22.13`）：
+
+   ```bash
+   npm run build:ts                       # 源码 → 产物（改了源码必须跑）
+   npm run check:ts-sync                  # 源码与产物同步校验
+   npm run typecheck                      # 三域类型检查（也可分跑 tsconfig.build/web/scripts）
+   node scripts/check-lifecycle.mjs       # 生命周期门禁（裸 setInterval / process.on）
+   npm test                               # 多套件测试（selftest + node --test + 自定义脚本）
+   node scripts/build-sums.mjs --check    # 当前版本内容指纹必须存在（即 npm run sums:check）
+   npm run test:coverage                  # 信任 / 清单 / 链路覆盖率门禁
+   npm run test:e2e                       # 端到端（起 mock 服务）
+   npm run check:secrets                  # 凭据扫描
+   ```
+
 3. 用 `npm run mock` 手工验证受影响的路径
 4. 填 PR 模板，说明动机和验证方式
 5. 涉及界面改动的，附截图
@@ -110,9 +128,9 @@ docs: 补充 intents 位表
 
 官方加了新事件时，**只改一处**：
 
-1. 在 `src/events.js` 的 `EVENTS` 里加一条（intent、分组、说明、是否消息类）
+1. 在 `ts-src/events.ts` 的 `EVENTS` 里加一条（intent、分组、说明、是否消息类）
 2. 如果是消息类，补上 `message` 字段（`group` / `c2c` / `guild` / `dm`）
-3. 跑 `npm test`
+3. 跑 `npm run build:ts` 重新生成 `src/events.js`，再跑 `npm test`
 
 `message.js`、分发器、面板都从这个表读，不需要改别处。
 
@@ -120,10 +138,10 @@ docs: 补充 intents 位表
 
 ## 贡献插件
 
-插件不必进主仓库。如果你写了好用的插件想让大家知道，可以：
+插件不必进主仓库（本仓 `plugins/` 已 gitignore，框架仓只留插件加载器）。如果你写了好用的插件想让大家知道，可以：
 
-- 在 Issue 里留仓库地址，我们会在 README 的生态区列出
-- 或者直接放进 `plugins/` 提 PR（需附带 README，说明命令、权限、数据结构）
+- 投稿到插件仓库 [qq-bot-roost-plugins](https://github.com/roost-qq/qq-bot-roost-plugins) 提 PR（需附带 README，说明命令、权限、数据结构）
+- 或在主仓 Issue 里留仓库地址推荐
 
 插件必须遵守 [插件开发规范](docs/插件开发规范.md)，特别是：
 - 文件夹名 == 插件 id
