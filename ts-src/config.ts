@@ -5,6 +5,7 @@ import { stdin, stdout } from 'node:process';
 import { ROOT, DIRS, PATHS, botPaths, ensureDirs, listBotIds, rel } from './paths.js';
 import { createLogger } from './logger.js';
 import { SMTP_DEFAULTS } from './mail/defaults.js';
+import { normalizePluginFilters } from './plugin-filter-expr.js';
 
 const log = createLogger('config');
 
@@ -533,6 +534,17 @@ export const BOT_DEFAULTS = {
   },
 
   /**
+   * 插件过滤器：按插件 id 配置受限表达式（U55）。
+   *
+   *   { "<pluginId>": { prompt?: string, expression: string } }
+   *
+   * 表达式为 false 时该插件的中间件 / 命令 / 监听器都会被静默跳过；
+   * 空对象表示不启用任何过滤。必须在 `saveBotConfig` 白名单里显式列出，
+   * 否则面板保存一次就会把过滤器静默抹掉。
+   */
+  pluginFilters: {},
+
+  /**
    * 群管能力。官方群管理接口分两档：
    *   公开  —— 禁言、撤回、群基本信息、机器人群内状态，随时可用
    *   内邀  —— 群成员列表/信息、批量移除（踢人）、群黑名单，
@@ -788,6 +800,14 @@ export async function loadBotConfig(id) {
   cfg.id = id;
   if (!cfg.name) cfg.name = id;
 
+  /**
+   * 插件过滤器：内存只使用归一化后的合法项；非法项保留在 `_pluginFilterErrors`
+   * （下划线前缀，`saveGlobalConfig` 的排除口径同源）供面板提示，不回写文件。
+   */
+  const filterNorm = normalizePluginFilters((cfg as any).pluginFilters);
+  (cfg as any).pluginFilters = filterNorm.filters;
+  (cfg as any)._pluginFilterErrors = filterNorm.errors;
+
   // 环境变量只在配置文件没写时才兜底，避免多机器人时互相串
   if (!cfg.appId && process.env.QQ_BOT_APPID) cfg.appId = process.env.QQ_BOT_APPID;
   if (!cfg.appSecret && process.env.QQ_BOT_SECRET) cfg.appSecret = process.env.QQ_BOT_SECRET;
@@ -888,6 +908,11 @@ export async function saveBotConfig(id, cfg) {
      * 旧版配置文件没有这一段时 `normalizeHostConfig` 会补成「默认关」。
      */
     host: normalizeHostConfig(cfg.host),
+    /**
+     * 插件过滤器（U55）。白名单式写盘，漏掉这个键 = 任意面板保存都会把
+     * 用户的过滤器静默抹掉；空对象也写 `{}`（D3 推荐 A），读写形态一致。
+     */
+    pluginFilters: normalizePluginFilters(cfg.pluginFilters).filters,
     // 脏值（字符串 / 数组 / 旧配置里混进来的东西）一律规范成默认关，别污染配置文件
     media: { placeholderSpace: cfg.media?.placeholderSpace === true },
     /**

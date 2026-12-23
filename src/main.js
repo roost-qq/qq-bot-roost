@@ -757,6 +757,8 @@ function createMockApi(botName, metrics = null) {
     // 素材页的本地桩：纯内存，重启即清空，不会碰官方 100 张配额
     const mockImages = new Map();
     let mockImageSeq = 0;
+    /** 出站消息 id 必须唯一：账本按 botId:msgId 去重，固定 'mock' 会让第二条起的回复全被吞 */
+    let mockMsgSeq = 0;
     const echo = (scene) => async (target, body) => {
         metrics?.bump('sent');
         // markdown 消息单独打印正文，否则一堆 JSON 没法看
@@ -764,7 +766,7 @@ function createMockApi(botName, metrics = null) {
             ? `[markdown]\n${body.markdown.content}`
             : body?.content ?? JSON.stringify(body);
         console.log(`\n→ [${botName}] [${scene} ${target}] ${text}`);
-        return { id: 'mock', timestamp: Date.now() };
+        return { id: `mock-${Date.now()}-${++mockMsgSeq}`, timestamp: Date.now() };
     };
     return {
         sendGroup: echo('群'),

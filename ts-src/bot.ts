@@ -29,6 +29,11 @@ import { OneBotBridge } from './onebot/index.js';
 import { onebotAllowsCore } from './onebot/keep.js';
 import { HostBridge } from './host/index.js';
 import { isOfficialDuplicate, shouldForwardInbound } from './host/inbound-forward.js';
+import {
+  validatePluginFilterExpression,
+  compilePluginFilter,
+  evalPluginFilter,
+} from './plugin-filter-expr.js';
 
 /**
  * 账本图片存储：**随 `cfg.ledger.saveImages` 一起开关**。
@@ -1369,7 +1374,13 @@ export class BotRuntime {
       if (coreOnly) msg.coreOnly = true;
 
       const commandEntry = msg.isCommand ? registry.commands.get(msg.command) ?? null : null;
-      const passed = await pipeline.run({ msg, cfg, commandEntry });
+      /**
+       * 每消息一份过滤器判定缓存：中间件 / 命令 / 监听器三个入口共用，
+       * 同一消息同一插件只求值一次；无 pluginFilters 时零开销短路。
+       */
+      const gateCache = new Map();
+      const pluginGate = pluginGateOf(cfg, { cache: gateCache, roles });
+      const passed = await pipeline.run({ msg, cfg, commandEntry, pluginGate });
       if (!passed) return;
 
       /**
@@ -1445,6 +1456,15 @@ export class BotRuntime {
           }
           return;
         }
+        /**
+         * 插件过滤器（U55）：被过滤的命令静默忽略——不执行、不回复，
+         * 也不能落到权限检查去回「无权限」（会泄露规则存在）。位置必须在
+         * pluginAllowedIn 之后、权限检查之前。
+         */
+        if (!(await pluginGate(msg, commandEntry.pluginId))) {
+          this.metrics.bump('ignored');
+          return;
+        }
         const scope = scopeOf(msg);
         if (needsPermissionCheck(commandEntry)) {
           const lv = await roles.effective(scope, msg.userId, { owners: cfg.owners });
@@ -1518,6 +1538,12 @@ export class BotRuntime {
         for (const l of ordered) {
           // 分群开关对被动触发同样生效，否则「禁用了还在回关键词」
           if (!pluginAllowedIn(cfg.plugins, msg.chatId, l.pluginId)) continue;
+
+          /**
+           * 插件过滤器（U55）：false 跳过该监听。位置不得晚于
+           * skipBecauseClaimed（否则被认领的消息仍会求值，且污染认领链）。
+           */
+          if (!(await pluginGate(msg, l.pluginId))) continue;
 
           /**
            * 这条已经被别的插件认领了。
@@ -1694,6 +1720,178 @@ export function hasMessageContent(msg) {
   if (String(msg?.quoted ?? '').trim()) return true;
 
   return false;
+}
+
+/**
+ * 插件过滤器门（U55 批 2）。
+ *
+ * 按插件 id 读取 `cfg.pluginFilters[id].expression`，把受限表达式翻译成
+ * 「这个插件对这条消息是否放行」：
+ *   - 空配置 / 该插件无表达式 → 立即放行（零 IO、零求值）；
+ *   - 空 pluginId / `__core` / `ext:*` → 放行（与 pluginAllowedIn 同口径，
+ *     内核命令与外接协议连接方永不纳入过滤）；
+ *   - 表达式非法 / 类型不对 / 求值异常 → **fail-closed** 返回 false + 告警日志
+ *     （绝不能照抄 v2 的 catch → true）；
+ *   - 每消息每插件只求值一次：`cache` 由调用方按消息新建，level 也只懒算一次。
+ *
+ * @param {object} cfg 运行期机器人配置
+ * @param {{cache?: Map, roles?: object, onEvaluate?: Function, log?: object}} [opts]
+ * @returns {(msg: object, pluginId: string) => Promise<boolean>}
+ */
+export function pluginGateOf(cfg, opts = {} as any) {
+  const cache: Map<string, any> = opts.cache instanceof Map ? opts.cache : new Map();
+  const roles = opts.roles ?? null;
+  const onEvaluate = typeof opts.onEvaluate === 'function' ? opts.onEvaluate : null;
+  const gateLog = opts.log ?? createLogger('plugin-gate');
+
+  return async function pluginGate(msg, pluginId) {
+    const filters = cfg?.pluginFilters;
+    if (!filters || typeof filters !== 'object' || Array.isArray(filters)) return true;
+    if (!Object.keys(filters).length) return true; // 空对象：零 IO、零求值短路
+
+    const pid = String(pluginId ?? '');
+    if (!pid || pid === '__core' || pid.startsWith('ext:')) return true;
+
+    const entry = Object.prototype.hasOwnProperty.call(filters, pid) ? (filters as any)[pid] : null;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true;
+    const rawExpression = entry.expression;
+    if (rawExpression === undefined || rawExpression === null) return true;
+    if (typeof rawExpression !== 'string') {
+      warnPluginGate(gateLog, `${pid}|type`, `插件 ${pid} 的过滤器表达式不是字符串，已拒绝该插件（fail-closed）`);
+      return false;
+    }
+    if (!rawExpression.trim()) return true;
+
+    const key = `p:${pid}`;
+    if (cache.has(key)) {
+      try {
+        return await cache.get(key);
+      } catch {
+        return false;
+      }
+    }
+
+    const job = (async () => {
+      if (onEvaluate) onEvaluate(pid);
+      const checked = validatePluginFilterExpression(rawExpression);
+      if (!checked.ok) {
+        warnPluginGate(
+          gateLog,
+          `${pid}|${checked.error}|${checked.pos}`,
+          `插件 ${pid} 的过滤器无效（${checked.error}: ${checked.message}），已拒绝该插件（fail-closed）`,
+        );
+        return false;
+      }
+      const expression = checked.expression || '';
+      if (!expression) return true;
+      let ast;
+      try {
+        ast = compilePluginFilter(expression);
+      } catch (e: any) {
+        warnPluginGate(
+          gateLog,
+          `${pid}|compile|${e?.message || e}`,
+          `插件 ${pid} 的过滤器编译失败（${e?.message || e}），已拒绝该插件（fail-closed）`,
+        );
+        return false;
+      }
+      const snapshot = snapshotOfMessage(msg, cfg);
+      if (astUsesLevel(ast)) {
+        const level = await levelOfMessage(msg, cfg, roles, cache);
+        snapshot.level = level;
+        if (level === LEVEL.owner) snapshot.isOwner = true;
+      }
+      try {
+        return evalPluginFilter(ast, snapshot) === true;
+      } catch (e: any) {
+        warnPluginGate(
+          gateLog,
+          `${pid}|eval`,
+          `插件 ${pid} 的过滤器求值异常，已拒绝该插件（fail-closed）`,
+        );
+        return false;
+      }
+    })();
+    cache.set(key, job);
+    try {
+      return await job;
+    } catch {
+      warnPluginGate(gateLog, `${pid}|gate`, `插件 ${pid} 的过滤器判定异常，已拒绝（fail-closed）`);
+      return false;
+    }
+  };
+}
+
+/** 插件过滤器告警限流：同一插件同一错误 60 秒最多一条，避免每条消息刷屏 */
+const gateWarnAt = new Map<string, number>();
+const GATE_WARN_INTERVAL_MS = 60_000;
+function warnPluginGate(gateLog, key: string, message: string) {
+  const now = Date.now();
+  const last = gateWarnAt.get(key) || 0;
+  if (now - last < GATE_WARN_INTERVAL_MS) return;
+  gateWarnAt.set(key, now);
+  gateLog.warn(message);
+}
+
+/** 组装过滤器求值用的 SessionSnapshot（字段口径见 §5.4） */
+function snapshotOfMessage(msg, cfg) {
+  const kind = String(msg?.kind ?? '');
+  const userId = String(msg?.userId ?? '');
+  const owners = Array.isArray(cfg?.owners) ? cfg.owners : [];
+  return {
+    kind,
+    isDirect: kind === 'c2c' || kind === 'dm',
+    chatId: String(msg?.chatId ?? ''),
+    groupId: String(msg?.groupId ?? ''),
+    guildId: String(msg?.guildId ?? ''),
+    channelId: String(msg?.channelId ?? ''),
+    userId,
+    botId: String(cfg?.id ?? ''),
+    isCommand: msg?.isCommand === true,
+    command: String(msg?.command ?? '').toLowerCase(),
+    level: NO_PERM,
+    isOwner: owners.includes(userId),
+    mentioned: msg?.mentioned === true,
+  };
+}
+
+/** 表达式 AST 是否引用 level（决定要不要懒查 roles.effective） */
+function astUsesLevel(node, depth = 0): boolean {
+  if (!node || typeof node !== 'object' || depth > 64) return false;
+  if (node.type === 'field') return node.field === 'level';
+  if (node.type === 'logical' || node.type === 'compare') {
+    return astUsesLevel(node.left, depth + 1) || astUsesLevel(node.right, depth + 1);
+  }
+  if (node.type === 'not') return astUsesLevel(node.arg, depth + 1);
+  if (node.type === 'method') {
+    return astUsesLevel(node.target, depth + 1) || astUsesLevel(node.arg, depth + 1);
+  }
+  if (node.type === 'array') {
+    return Array.isArray(node.items) && node.items.some((item) => astUsesLevel(item, depth + 1));
+  }
+  return false;
+}
+
+/** 每消息懒算一次 level（Promise 进 per-message cache，口径同命令权限检查） */
+function levelOfMessage(msg, cfg, roles, cache: Map<string, any>) {
+  if (cache.has('level')) return cache.get('level');
+  const owners = Array.isArray(cfg?.owners) ? cfg.owners : [];
+  if (msg?.userId && owners.includes(msg.userId)) {
+    const p = Promise.resolve(LEVEL.owner);
+    cache.set('level', p);
+    return p;
+  }
+  if (!roles || typeof roles.effective !== 'function' || !msg?.userId) {
+    const p = Promise.resolve(NO_PERM);
+    cache.set('level', p);
+    return p;
+  }
+  const p = Promise.resolve()
+    .then(() => roles.effective(scopeOf(msg), msg.userId, { owners }))
+    .then((v) => (typeof v === 'number' && Number.isFinite(v) ? v : NO_PERM))
+    .catch(() => NO_PERM);
+  cache.set('level', p);
+  return p;
 }
 
 /**

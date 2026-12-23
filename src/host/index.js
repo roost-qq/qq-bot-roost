@@ -241,6 +241,8 @@ export class HostBridge {
                 ownerOnly: c.ownerOnly,
                 /** 客户端可以要求「能直呼但不进菜单」，与插件命令的 hidden 同义 */
                 hidden: c.hidden,
+                /** 别名 / 重名改名条目标出主名，供 `commands.list` 只读快照展示（无则省略，RPC 输出为 null） */
+                ...(from ? { aliasOf: from } : {}),
                 plugin: c.pluginName,
                 pluginId: c.pluginId,
                 /** 宿主命令进「指令」组，扩展命令单独一组，免得把内核菜单挤乱 */
@@ -251,7 +253,7 @@ export class HostBridge {
             for (const [i, name] of [c.name, ...c.aliases].entries()) {
                 const isPrimary = i === 0;
                 try {
-                    registry.addCommand(c.pluginId, name, metaOf(name, isPrimary ? {} : { hidden: true }), handler);
+                    registry.addCommand(c.pluginId, name, metaOf(name, isPrimary ? {} : { hidden: true, aliasOf: c.name }), handler);
                     continue;
                 }
                 catch (e) {
