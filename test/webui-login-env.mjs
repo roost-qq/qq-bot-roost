@@ -47,17 +47,17 @@ function writeConfig(obj) {
 
 test('环境变量 ROOST_WEBUI_LOGIN_PASSWORD 覆盖 cfg.webui.loginPassword', async () => {
   clearEnv();
-  writeConfig({ webui: { loginPassword: 'file-login-pass-1' } });
-  process.env.ROOST_WEBUI_LOGIN_PASSWORD = 'env-login-pass-2';
+  writeConfig({ webui: { loginPassword: 'test-file-login-pass-1' } });
+  process.env.ROOST_WEBUI_LOGIN_PASSWORD = 'test-env-login-pass-2';
   const cfg = await loadGlobalConfig();
-  assert.equal(cfg.webui.loginPassword, 'env-login-pass-2');
+  assert.equal(cfg.webui.loginPassword, 'test-env-login-pass-2');
 });
 
 test('未设环境变量时配置文件里的 loginPassword 原样保留（缺省为空串）', async () => {
   clearEnv();
-  writeConfig({ webui: { loginPassword: 'file-login-pass-1' } });
+  writeConfig({ webui: { loginPassword: 'test-file-login-pass-1' } });
   const cfg = await loadGlobalConfig();
-  assert.equal(cfg.webui.loginPassword, 'file-login-pass-1');
+  assert.equal(cfg.webui.loginPassword, 'test-file-login-pass-1');
 
   writeConfig({});
   const cfg2 = await loadGlobalConfig();
@@ -68,20 +68,20 @@ test('ROOST_WEBUI_KEY / TRUST_PROXY / TRUST_PROXY_HOPS 既有覆盖行为保持'
   clearEnv();
   writeConfig({
     webui: {
-      accessKey: 'file-access-key-1234567890',
-      loginPassword: 'file-login-pass-1',
+      accessKey: 'test-file-access-key-1234567890',
+      loginPassword: 'test-file-login-pass-1',
       trustProxy: false,
       trustProxyHops: 1,
     },
   });
-  process.env.ROOST_WEBUI_KEY = 'env-access-key-1234567890';
+  process.env.ROOST_WEBUI_KEY = 'test-env-access-key-1234567890';
   process.env.ROOST_WEBUI_TRUST_PROXY = 'true';
   process.env.ROOST_WEBUI_TRUST_PROXY_HOPS = '2';
   const cfg = await loadGlobalConfig();
-  assert.equal(cfg.webui.accessKey, 'env-access-key-1234567890');
+  assert.equal(cfg.webui.accessKey, 'test-env-access-key-1234567890');
   assert.equal(cfg.webui.trustProxy, true);
   assert.equal(cfg.webui.trustProxyHops, 2);
-  assert.equal(cfg.webui.loginPassword, 'file-login-pass-1', '未设登录密码变量时不应被动过');
+  assert.equal(cfg.webui.loginPassword, 'test-file-login-pass-1', '未设登录密码变量时不应被动过');
 
   // 非法层数不覆盖（既有校验保持）
   process.env.ROOST_WEBUI_TRUST_PROXY_HOPS = '0';
