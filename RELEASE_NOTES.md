@@ -1,3 +1,42 @@
+## v1.2.8：插件过滤器、命令表只读快照 RPC 与面板测试会话
+
+> 从 **1.2.7** 升到 **1.2.8**，minor。**兼容性**：产物路径与扩展名（`web/*.js`、`scripts/*.mjs`）、`package.json` 的 `exports` 与 `files` 白名单、既有配置项与宿主协议均与 1.2.7 一致；新增 `pluginFilters` 配置项与 `commands.list` 只读方法，运行时仍为零依赖，`engines` 仍为 `>=22`。**升级不需要任何迁移动作**。
+>
+> 一句话：本次更新新增按会话条件限制插件执行的过滤器（U55）、宿主协议命令表只读快照 `commands.list`（U56b-1）与 mock 模式下的消息页测试会话，并改进镜像取回竞速、版本徽章正则、品牌资源、文档与深色模式面板截图。
+
+### 一、插件过滤器（U55，批 1 与批 2）
+
+- 新增 `ts-src/plugin-filter-expr.ts` 及产物 `src/plugin-filter-expr.js`：提供受限布尔表达式的解析、求值、中文解释与归一化，支持 13 个会话字段、比较与逻辑运算、字面量数组 `.includes`、字符串 `includes/startsWith/endsWith`；设定表达式长度、AST 节点数、数组项数、嵌套深度、token 数与编译缓存 LRU ≤ 200 等上限；零运行时依赖，不包含动态代码求值、动态正则构造与依赖 locale 的比较。
+- `BOT_DEFAULTS` 新增 `pluginFilters: {}`，按机器人独立深拷贝；`saveBotConfig` 白名单显式写入归一化后的 `pluginFilters`（空对象亦落盘为 `{}`），修复面板保存一次即静默抹掉过滤器的问题；`loadBotConfig` 仅将合法项置入内存，非法项保留在内存字段 `_pluginFilterErrors` 供提示、不回写文件；恢复默认设置后回到 `{}`。
+- 新增 `pluginGateOf(cfg, { cache, roles })` 并在中间件管线、命令分支与监听循环三处接入判门：空配置或空表达式零开销放行；空插件 id、`__core` 与 `ext:*` 豁免；表达式非法、类型错误或求值异常一律 fail-closed 返回 false 并写限流告警；同一消息同一插件只求值一次，`level` 按需懒算并缓存；过滤器热更新后下一条消息即生效。被过滤的中间件不标记 halted、不计入 errors，被过滤的命令与监听静默跳过且不污染 `claimedBy`。
+- 新增过滤器 HTTP 接口：`GET /api/plugins` 每行追加 `filter` 状态；`GET /api/plugins/:id/filter`、`PUT /api/plugins/:id/filter`、`DELETE /api/plugins/:id/filter` 分别读取、校验后原子更新并落盘、删除单个插件的过滤规则；`POST /api/plugin-filters/check` 不读运行期状态、不落盘，返回归一化结果与中文解释，并支持最多 50 条 `samples` 逐条求值。插件 id 统一经 `isSafeId` 校验，写操作受统一鉴权与同源校验保护。按既定方案，框架面板不新增过滤器卡片。
+
+### 二、宿主协议命令表只读快照（U56b-1）
+
+- 新增协议方法 `commands.list`（scope `read`，与 `plugin.list` 同档）：参数 `{ includeHidden?: boolean }`，默认 `false`，非对象参数按空对象处理，无必填参数，不新增审计与配额。
+- 数据源为 `R.registry.commands` 的只读快照，返回 `{ ok: true, total, commands: [...] }`，每条含 `name` / `pluginId` / `plugin` / `source` / `desc` / `usage` / `pattern` / `section` / `admin` / `globalAdmin` / `ownerOnly` / `hidden` / `aliasOf` 十三个字段，不暴露 `handler`；`source` 由 `pluginId` 派生为 `core` / `ext` / `plugin`。
+- 文本字段按上限截断（`name` / `pattern` / `usage` / `aliasOf` ≤ 120，`desc` ≤ 160，`plugin` / `pluginId` / `section` ≤ 60），布尔字段严格取 `=== true`；`includeHidden` 不为 `true` 时过滤隐藏条目，结果按 `name` 码点序升序固定排序，最多 500 条并附 `truncated: true`；注册表未就绪时返回 `503 NOT_READY`（「命令注册表未就绪」）。
+- `metaOf` 为别名与重名改名条目记录 `aliasOf`（主名与历史条目输出 `null`），仅补充元数据，不改变命令执行与权限语义；`docs/宿主协议v1.md` §4 方法表与 §8 说明同步补齐，并注明 dsh-roost 面板「指令管理」只读展示的对应关系。
+
+### 三、消息页测试会话（仅 mock 模式）
+
+- 消息页在 mock 模式显示「＋ 测试会话」入口与新建弹窗，支持创建测试群聊（`roost-social`）与测试私聊（`roost-private`）；在测试会话内发言即模拟 QQ 用户入站发言，走 `rt.dispatch` 完整管线、插件与宿主链路，机器人回复计入账本，不触碰真实 QQ 会话。
+- 新增 `/api/mock/session`、`/api/mock/sessions`；`/api/mock/message` 支持 `kind: 'c2c'` 并生成唯一 `msgId`；mock 出站消息 id 改为唯一值，修复此前固定为 `mock` 导致账本去重吞掉第二条及之后回复的问题。
+
+### 四、竞速取回、构建、品牌与文档
+
+- `fetchViaMirror` 新增 `opts.race` / `opts.raceMs`（默认关、1500 ms）：主源先发，窗口内未返回时并发请求后备源，先成功者胜出并中止在途请求；仅对 `plugin/market.ts` 的 `index.json` 与 `updater.ts` 的 `package.json` / tree sha256 开启，依赖镜像与整包 tar.gz 保持串行；串行路径的请求顺序、4xx 语义与 `rememberPick` 行为不变，被丢弃的 Promise 不产生 unhandled rejection。
+- 版本徽章正则对 `-beta.N` 后缀的支持补进源码层 `scripts-src/release-prepare.mts`，避免重编译 `scripts/` 产物时静默回退。
+- 修正 Windows CRLF 工作区导致的产物清单哈希漂移（按 LF 重建并重算指纹）。
+- 面板图标换用 Roost-Nest 新巢资源，并去掉口号「倦飞之鸟，终有一栖」。
+- README 面板截图（概览、机器人切换器、事件、日志）按深色模式重新截取；补充 Docker 登录密码环境变量说明，修正 README 导航、截图与安全/贡献流程；修复 `docs/` 文档体检发现的 P1–P3 问题（两把钥匙、导航、章节、配置参考等）。
+- beta 版本号按既定规则更正为 `1.2.8-beta.1`（正式版版本号 +0.0.1 且后缀 `-beta.1`）；本版为正式发版，去除预发布后缀。
+
+### 五、测试与门禁
+
+- 新增 `test/plugin-filter-expr.test.mjs`（70 用例）、`test/plugin-filter-gate.test.mjs`（20 用例）、`test/host-commands-list.mjs`（9 用例）、`test/mirror-race.test.mjs`（7 用例），并入 `scripts.test` / `scripts.test:all`；`test/webui-login-env.mjs` 的登录 env 夹具改用扫描白名单假值（`test-` 前缀）。
+- `npm test` 共 **1,959 项通过**（脚本自检 758 条 `PASS` + `node:test` 1,201 项，其中 8 项跳过、0 失败）；`npm run check:ts-sync`（服务端 133、前端 16、脚本 16）、三域 `tsc --noEmit`、`check-lifecycle`、`check:secrets`、`sums:check` / `sums:verify` 与换行符检查均通过。
+
 ## v1.2.8-beta.1：插件过滤器（U55）与框架命令表只读快照 RPC（commands.list）
 
 > 本节记录与正式版 v1.2.7 的全部差异：包含插件过滤器 U55（批 1 表达式纯逻辑与批 2 配置/三处门禁/HTTP 接口，完整条目见下节 v1.2.7-beta.4）与新增宿主协议只读方法 `commands.list`（供外接宿主面板枚举框架内核、插件与外接命令）；
