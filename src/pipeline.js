@@ -92,6 +92,17 @@ export class Pipeline {
             const item = this.items[idx];
             if (!item)
                 return;
+            /**
+             * 插件过滤器门（U55 批 2）：该插件的中间件被过滤时跳过它，
+             * 直接继续下一个——不置 halted、不 bump('errors')。
+             * 内置中间件 `pluginId: null` 永不检查。
+             */
+            if (item.pluginId &&
+                typeof scope.pluginGate === 'function' &&
+                !(await scope.pluginGate(scope.msg, item.pluginId))) {
+                await dispatch(idx + 1);
+                return;
+            }
             let called = false;
             const next = async () => {
                 if (called)

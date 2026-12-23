@@ -89,6 +89,8 @@ export function renderStatus(s) {
   const isMock = Boolean(s?.mock);
   const sandboxBtn = $('.tab-item[data-tab="sandbox"]');
   if (sandboxBtn) sandboxBtn.hidden = !isMock;
+  const mockNew = $('#chatMockNew');
+  if (mockNew) mockNew.hidden = !isMock;
   if (!isMock && $('.panel.active')?.id === 'tab-sandbox') activateTab('overview');
   const pill = $('#connPill');
   // 以机器人实例状态为准：mock 模式下没有网关连接，但机器人是「在线」的

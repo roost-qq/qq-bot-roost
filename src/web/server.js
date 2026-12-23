@@ -15,6 +15,7 @@ import { fetchIndex, installPlugin, syncRepo, cleanupRepo, updatePlugins, mergeW
 import { checkUpdate as checkFrameworkUpdate, applyUpdate as applyFrameworkUpdate, } from '../updater.js';
 // 面板改插件启停时要同步机器人配置里的过滤器，两边不能各说各的
 import { pluginFilterOf, pluginAllowedIn } from '../bot.js';
+import { validatePluginFilterExpression, describePluginFilter, matchesPluginFilter, } from '../plugin-filter-expr.js';
 import { CONFLICT, INVALID } from '../identity.js';
 // 实例锁：面板要能看见「哪个 AppID 被谁占着」并清掉残留记录
 import { listInstancesAll, clearInstance, releaseInstance } from '../instance.js';
@@ -341,6 +342,125 @@ function isSafeId(s) {
     if (v.includes('..') || /[\\/]/.test(v))
         return false;
     return /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(v);
+}
+/** 找某插件在加载期归一化时留下的过滤器错误（只读，不落盘） */
+function pluginFilterErrorOf(rt, pluginId) {
+    const errs = rt?.cfg?._pluginFilterErrors;
+    if (!Array.isArray(errs))
+        return null;
+    for (const e of errs) {
+        if (e && String(e.pluginId) === String(pluginId))
+            return e;
+    }
+    return null;
+}
+/** `GET /api/plugins` 每行的过滤器状态：无配置 `{enabled:false,valid:true}` */
+function filterStatusOf(rt, pluginId) {
+    const entry = rt?.cfg?.pluginFilters?.[pluginId];
+    const prompt = typeof entry?.prompt === 'string' ? entry.prompt : undefined;
+    const rawExpression = typeof entry?.expression === 'string' ? entry.expression : '';
+    if (rawExpression.trim()) {
+        const checked = validatePluginFilterExpression(rawExpression);
+        if (checked.ok && checked.expression) {
+            return {
+                enabled: true,
+                valid: true,
+                expression: checked.expression,
+                ...(prompt !== undefined ? { prompt } : {}),
+            };
+        }
+        return {
+            enabled: true,
+            valid: false,
+            ...(prompt !== undefined ? { prompt } : {}),
+            expression: rawExpression,
+            error: checked.ok ? '表达式无效' : checked.message || checked.error || '表达式无效',
+        };
+    }
+    const err = pluginFilterErrorOf(rt, pluginId);
+    if (err) {
+        return {
+            enabled: true,
+            valid: false,
+            error: String(err.message || err.code || '过滤器无效'),
+        };
+    }
+    return { enabled: false, valid: true };
+}
+/** 单个插件的完整过滤器视图（GET /api/plugins/:id/filter） */
+function readPluginFilterOf(rt, pluginId) {
+    const entry = rt?.cfg?.pluginFilters?.[pluginId];
+    const prompt = typeof entry?.prompt === 'string' ? entry.prompt : '';
+    const rawExpression = typeof entry?.expression === 'string' ? entry.expression : '';
+    const out = { prompt, expression: rawExpression, valid: true };
+    if (rawExpression.trim()) {
+        const checked = validatePluginFilterExpression(rawExpression);
+        if (checked.ok && checked.expression) {
+            out.expression = checked.expression;
+            out.valid = true;
+            const desc = describePluginFilter(checked.expression);
+            if (desc.ok && desc.description)
+                out.description = desc.description;
+        }
+        else {
+            out.valid = false;
+            out.error = checked.ok ? '表达式无效' : checked.message || checked.error || '表达式无效';
+        }
+    }
+    else {
+        const err = pluginFilterErrorOf(rt, pluginId);
+        if (err) {
+            out.valid = false;
+            out.error = String(err.message || err.code || '过滤器无效');
+        }
+    }
+    return out;
+}
+/** 清掉某插件已修复/删除的加载期过滤器错误 */
+function clearPluginFilterErrors(rt, pluginId) {
+    if (!rt?.cfg || !Array.isArray(rt.cfg._pluginFilterErrors))
+        return;
+    rt.cfg._pluginFilterErrors = rt.cfg._pluginFilterErrors.filter((e) => !e || String(e.pluginId) !== String(pluginId));
+}
+/** dry-run 样例字段类型：未知键忽略、类型错误 400 */
+const FILTER_SAMPLE_FIELDS = {
+    kind: 'string',
+    isDirect: 'boolean',
+    chatId: 'string',
+    groupId: 'string',
+    guildId: 'string',
+    channelId: 'string',
+    userId: 'string',
+    botId: 'string',
+    isCommand: 'boolean',
+    command: 'string',
+    level: 'number',
+    isOwner: 'boolean',
+    mentioned: 'boolean',
+};
+function validateFilterSamples(samples) {
+    if (!Array.isArray(samples))
+        return 'samples 必须是数组';
+    if (samples.length > 50)
+        return 'samples 最多 50 条';
+    for (let i = 0; i < samples.length; i++) {
+        const s = samples[i];
+        if (!s || typeof s !== 'object' || Array.isArray(s))
+            return `samples[${i}] 必须是对象`;
+        for (const [k, t] of Object.entries(FILTER_SAMPLE_FIELDS)) {
+            if (!(k in s) || s[k] === undefined)
+                continue;
+            if (t === 'number') {
+                if (typeof s[k] !== 'number' || !Number.isFinite(s[k])) {
+                    return `samples[${i}].${k} 必须是有限数字`;
+                }
+            }
+            else if (typeof s[k] !== t) {
+                return `samples[${i}].${k} 必须是${t === 'boolean' ? '布尔值' : '字符串'}`;
+            }
+        }
+    }
+    return null;
 }
 /**
  * 账本正文的面板显示版。
@@ -691,6 +811,12 @@ mail = null, mock = false, }) {
      */
     const sandboxLog = [];
     const MAX_SANDBOX_MESSAGES = 300;
+    /**
+     * 消息页「测试会话」注册表（仅 mock 模式）。
+     * 与 sandboxLog 分开：sandboxLog 是沙盒页的内存流水，这里是消息页会话列表
+     * 的会话元数据。真正收发仍走 rt.dispatch → 账本 → 宿主协议，和真实 QQ 一致。
+     */
+    const mockSessions = new Map();
     /**
      * 按 ?bot=<id> 选机器人，没传就用第一个。
      * 下面每个 handler 开头都会用同名变量把外层的 cfg / plugins / groups … 遮住，
@@ -2012,8 +2138,10 @@ mail = null, mock = false, }) {
                     const text = String(b?.text ?? '').trim();
                     if (!text)
                         return json(res, 400, { error: '缺 text' });
-                    const msgId = `mock-inject-${Date.now()}`;
-                    const groupId = String(b?.groupId ?? 'mock-group');
+                    /** 消息页测试会话可指定 group / c2c；沙盒页老调用默认群聊，保持兼容 */
+                    const kind = String(b?.kind ?? b?.scene ?? 'group') === 'c2c' ? 'c2c' : 'group';
+                    const msgId = `mock-inject-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                    const groupId = kind === 'group' ? String(b?.groupId ?? 'mock-group') : '';
                     const userId = String(b?.userId ?? 'mock-user');
                     const userName = String(b?.userName ?? '测试用户');
                     /**
@@ -2036,31 +2164,75 @@ mail = null, mock = false, }) {
                                 sandboxLog.shift();
                         };
                     }
+                    if (kind === 'c2c') {
+                        mockSessions.set(`c2c:${userId}`, {
+                            kind: 'c2c', chatId: userId,
+                            name: String(b?.name ?? '').trim() || `测试私聊 ${userId}`, mock: true,
+                        });
+                    }
                     sandboxLog.push({
                         id: msgId,
                         at: Date.now(),
                         direction: 'in',
-                        groupId,
+                        kind,
+                        groupId: groupId || (kind === 'c2c' ? userId : ''),
                         userId,
                         userName,
                         content: text,
                     });
                     if (sandboxLog.length > MAX_SANDBOX_MESSAGES)
                         sandboxLog.shift();
-                    await rt.dispatch('GROUP_AT_MESSAGE_CREATE', {
-                        id: msgId,
-                        content: text,
-                        group_openid: groupId,
-                        author: { member_openid: userId, username: userName },
-                        timestamp: String(Date.now()),
-                    }, 'mock');
-                    return json(res, 200, { ok: true });
+                    const data = kind === 'c2c'
+                        ? {
+                            id: msgId,
+                            content: text,
+                            user_openid: userId,
+                            author: { user_openid: userId, id: userId, username: userName },
+                            timestamp: String(Date.now()),
+                        }
+                        : {
+                            id: msgId,
+                            content: text,
+                            group_openid: groupId,
+                            author: { member_openid: userId, user_openid: userId, username: userName },
+                            timestamp: String(Date.now()),
+                        };
+                    await rt.dispatch(kind === 'c2c' ? 'C2C_MESSAGE_CREATE' : 'GROUP_AT_MESSAGE_CREATE', data, 'mock');
+                    return json(res, 200, { ok: true, kind, msgId });
                 }
                 /** 沙盒消息流水：面板轮询用，只返回 mock 注入的消息，不含真实群消息 */
                 if (pathname === '/api/sandbox/messages' && req.method === 'GET') {
                     if (!rt?.mock)
                         return json(res, 404, { error: '只有 mock 模式能用' });
                     return json(res, 200, { messages: sandboxLog.slice(-200), max: MAX_SANDBOX_MESSAGES });
+                }
+                /**
+                 * 消息页「测试会话」：建一个模拟 QQ 会话（群聊 / 私聊）。
+                 * 会话元数据仅存内存、只在 mock 模式注册；收发仍走真实管线与账本。
+                 */
+                if (pathname === '/api/mock/session' && req.method === 'POST') {
+                    if (!rt?.mock)
+                        return json(res, 404, { error: '只有 mock 模式能用' });
+                    const b = await readBody(req);
+                    const kind = String(b?.kind ?? 'group') === 'c2c' ? 'c2c' : 'group';
+                    const prefix = kind === 'c2c' ? 'test-user-' : 'test-group-';
+                    let chatId = String(b?.chatId ?? '').trim();
+                    if (!chatId) {
+                        let n = 1;
+                        while (mockSessions.has(`${kind}:${prefix}${n}`))
+                            n += 1;
+                        chatId = `${prefix}${n}`;
+                    }
+                    const name = String(b?.name ?? '').trim()
+                        || (kind === 'c2c' ? `测试私聊 ${chatId}` : `测试群 ${chatId}`);
+                    const session = { kind, chatId, name, mock: true };
+                    mockSessions.set(`${kind}:${chatId}`, session);
+                    return json(res, 200, { ok: true, session });
+                }
+                if (pathname === '/api/mock/sessions' && req.method === 'GET') {
+                    if (!rt?.mock)
+                        return json(res, 404, { error: '只有 mock 模式能用' });
+                    return json(res, 200, { sessions: [...mockSessions.values()] });
                 }
                 /* ---------------- 机器人管理（不依赖当前选中项） ---------------- */
                 if (pathname === '/api/bots' && req.method === 'GET') {
@@ -2668,6 +2840,7 @@ mail = null, mock = false, }) {
                      */
                     const items = plugins.list().map((p) => ({
                         ...p,
+                        filter: filterStatusOf(rt, p.id),
                         error: p.error ? redactText(p.error) : p.error,
                         errorStack: p.errorStack ? redactText(p.errorStack) : p.errorStack,
                         runtimeErrors: (p.runtimeErrors || []).map((e) => ({
@@ -3080,6 +3253,151 @@ mail = null, mock = false, }) {
                         chatId,
                         enabled: pluginAllowedIn(rt.cfg.plugins, chatId, pid),
                     });
+                }
+                /**
+                 * 插件过滤器（U55 批 2）：配置 + 校验查询。
+                 *   GET/PUT/DELETE /api/plugins/:id/filter
+                 *   POST /api/plugin-filters/check
+                 * 写操作已在统一入口过鉴权 / Content-Type / 同源校验。
+                 */
+                const pf = pathname.match(/^\/api\/plugins\/([^/]+)\/filter$/);
+                if (pf) {
+                    const filterId = pf[1];
+                    if (!isSafeId(filterId)) {
+                        return json(res, 400, { ok: false, error: 'bad_request', message: '插件 id 不合法' });
+                    }
+                    if (!rt) {
+                        return json(res, 404, { ok: false, error: 'not_found', message: '没有可用的机器人' });
+                    }
+                    if (req.method === 'GET') {
+                        return json(res, 200, { ok: true, filter: readPluginFilterOf(rt, filterId) });
+                    }
+                    if (req.method === 'PUT') {
+                        let body;
+                        try {
+                            body = await readBody(req);
+                        }
+                        catch (e) {
+                            return json(res, e.status || 400, { ok: false, error: 'bad_request', message: e.message });
+                        }
+                        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                            return json(res, 400, { ok: false, error: 'bad_request', message: '请求体必须是对象' });
+                        }
+                        if (typeof body.expression !== 'string') {
+                            return json(res, 400, { ok: false, error: 'bad_request', message: 'expression 必须是字符串' });
+                        }
+                        if (body.prompt !== undefined && typeof body.prompt !== 'string') {
+                            return json(res, 400, { ok: false, error: 'bad_request', message: 'prompt 必须是字符串' });
+                        }
+                        const checked = validatePluginFilterExpression(body.expression);
+                        if (!checked.ok) {
+                            return json(res, 400, {
+                                ok: false,
+                                error: checked.error || 'syntax_error',
+                                message: checked.message || '表达式无效',
+                                ...(typeof checked.pos === 'number' ? { pos: checked.pos } : {}),
+                            });
+                        }
+                        const expression = checked.expression || '';
+                        if (!rt.cfg)
+                            rt.cfg = {};
+                        if (!rt.cfg.pluginFilters || typeof rt.cfg.pluginFilters !== 'object' || Array.isArray(rt.cfg.pluginFilters)) {
+                            rt.cfg.pluginFilters = {};
+                        }
+                        if (!expression) {
+                            // 空/全空白表达式等价删除
+                            if (Object.prototype.hasOwnProperty.call(rt.cfg.pluginFilters, filterId)) {
+                                delete rt.cfg.pluginFilters[filterId];
+                            }
+                            clearPluginFilterErrors(rt, filterId);
+                            await saveBotConfig(rt.id, rt.cfg);
+                            return json(res, 200, {
+                                ok: true,
+                                removed: true,
+                                filter: { prompt: '', expression: '', valid: true },
+                            });
+                        }
+                        const prompt = (typeof body.prompt === 'string' ? body.prompt : '').slice(0, 500);
+                        rt.cfg.pluginFilters[filterId] = { prompt, expression };
+                        clearPluginFilterErrors(rt, filterId);
+                        await saveBotConfig(rt.id, rt.cfg);
+                        const desc = describePluginFilter(expression);
+                        const filter = { prompt, expression, valid: true };
+                        if (desc.ok && desc.description)
+                            filter.description = desc.description;
+                        return json(res, 200, { ok: true, filter });
+                    }
+                    if (req.method === 'DELETE') {
+                        if (!rt.cfg)
+                            rt.cfg = {};
+                        if (!rt.cfg.pluginFilters || typeof rt.cfg.pluginFilters !== 'object' || Array.isArray(rt.cfg.pluginFilters)) {
+                            rt.cfg.pluginFilters = {};
+                        }
+                        const removed = Object.prototype.hasOwnProperty.call(rt.cfg.pluginFilters, filterId);
+                        if (removed)
+                            delete rt.cfg.pluginFilters[filterId];
+                        clearPluginFilterErrors(rt, filterId);
+                        await saveBotConfig(rt.id, rt.cfg);
+                        return json(res, 200, { ok: true, removed });
+                    }
+                    return json(res, 405, { ok: false, error: 'method_not_allowed' });
+                }
+                /**
+                 * 表达式诊断（dry-run）：不读 rt、不落盘、不改内存、不接受 pluginId 影响结果。
+                 * 语法非法按诊断结果回 200 valid:false（D6 推荐 A）；请求结构错/超限才 400。
+                 */
+                if (pathname === '/api/plugin-filters/check' && req.method === 'POST') {
+                    let body;
+                    try {
+                        body = await readBody(req);
+                    }
+                    catch (e) {
+                        return json(res, e.status || 400, { ok: false, error: 'bad_request', message: e.message });
+                    }
+                    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                        return json(res, 400, { ok: false, error: 'bad_request', message: '请求体必须是对象' });
+                    }
+                    if (typeof body.expression !== 'string') {
+                        return json(res, 400, { ok: false, error: 'bad_request', message: 'expression 必须是字符串' });
+                    }
+                    if (body.samples !== undefined) {
+                        const err = validateFilterSamples(body.samples);
+                        if (err)
+                            return json(res, 400, { ok: false, error: 'bad_request', message: err });
+                    }
+                    const checked = validatePluginFilterExpression(body.expression);
+                    if (!checked.ok) {
+                        return json(res, 200, {
+                            ok: true,
+                            valid: false,
+                            error: checked.error || 'syntax_error',
+                            message: checked.message || '表达式无效',
+                            ...(typeof checked.pos === 'number' ? { pos: checked.pos } : {}),
+                        });
+                    }
+                    const normalized = checked.expression || '';
+                    let description = '';
+                    if (normalized) {
+                        const desc = describePluginFilter(normalized);
+                        if (!desc.ok) {
+                            return json(res, 200, {
+                                ok: true,
+                                valid: false,
+                                error: desc.error || 'syntax_error',
+                                message: desc.message || '表达式无效',
+                                ...(typeof desc.pos === 'number' ? { pos: desc.pos } : {}),
+                            });
+                        }
+                        description = desc.description || '';
+                    }
+                    const out = { ok: true, valid: true, normalized, description };
+                    if (Array.isArray(body.samples)) {
+                        out.results = body.samples.map((sample, index) => ({
+                            index,
+                            pass: matchesPluginFilter({ expression: normalized }, sample),
+                        }));
+                    }
+                    return json(res, 200, out);
                 }
                 const m = pathname.match(/^\/api\/plugins\/([^/]+)\/(enable|disable|reload|remove|resetconfig)$/);
                 if (m && req.method === 'POST') {

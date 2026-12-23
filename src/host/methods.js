@@ -138,6 +138,63 @@ const scopeForQq = (name) => {
     const r = QQ_RISK.get(name) ?? 'write';
     return r === 'read' ? 'read' : r === 'danger' ? 'manage' : 'message';
 };
+/** 命令表快照的返回条数上限（正常命令表远小于此，防异常数据撑爆 RPC） */
+const COMMANDS_LIMIT = 500;
+/**
+ * `commands.list` 的只读快照（纯函数，便于单测直接喂假 registry）。
+ *
+ * 数据来自 `R.registry.commands`（`Map<lowerName, entry>`），**不暴露 handler**。
+ * 字段一律按上限截断，避免恶意插件用超长文本撑爆协议响应；布尔严格 `=== true`。
+ * `source` 由 `pluginId` 派生：`__core` → `core`，`ext:*` → `ext`，其余 → `plugin`。
+ * 排序固定按返回的 `name` 码点序（不依赖 locale，跨平台稳定）。
+ * `total` 始终是过滤后的总数；超过上限时截断并附 `truncated: true`。
+ *
+ * @param {object} R 运行时（只读 `R.registry.commands`）
+ * @param {object} [opts] `{ includeHidden?: boolean }`；非对象按空对象处理
+ */
+export function commandsSnapshot(R, opts = {}) {
+    const registry = R?.registry;
+    const table = registry?.commands;
+    if (!table || typeof table.values !== 'function')
+        throw notReady('命令注册表未就绪');
+    const o = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+    const includeHidden = o.includeHidden === true;
+    const clip = (v, max) => String(v ?? '').slice(0, max);
+    const sourceOf = (pid) => (pid === '__core' ? 'core' : pid.startsWith('ext:') ? 'ext' : 'plugin');
+    const rows = [];
+    for (const e of table.values()) {
+        if (!e || typeof e !== 'object')
+            continue;
+        if (e.hidden === true && !includeHidden)
+            continue;
+        const rawPid = String(e.pluginId ?? '');
+        const aliasOf = clip(e.aliasOf, 120);
+        rows.push({
+            name: clip(e.name, 120),
+            pluginId: clip(rawPid, 60),
+            plugin: clip(e.plugin, 60),
+            source: sourceOf(rawPid),
+            desc: clip(e.desc, 160),
+            usage: clip(e.usage, 120),
+            pattern: clip(e.pattern, 120),
+            section: clip(e.section, 60),
+            admin: e.admin === true,
+            globalAdmin: e.globalAdmin === true,
+            ownerOnly: e.ownerOnly === true,
+            hidden: e.hidden === true,
+            aliasOf: aliasOf || null,
+        });
+    }
+    const total = rows.length;
+    rows.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const commands = rows.slice(0, COMMANDS_LIMIT);
+    return {
+        ok: true,
+        total,
+        commands,
+        ...(total > commands.length ? { truncated: true } : {}),
+    };
+}
 /**
  * @param {object} p
  * @param {object} p.runtime     BotRuntime（传真的，别展开：方法在原型上）
@@ -1402,6 +1459,8 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
             throw notReady('插件管理器未就绪');
         return { dashboards: await plugins().dashboards() };
     });
+    /* ---------------- 命令 ---------------- */
+    def('commands.list', 'read', '命令表只读快照（内核/插件/外接命令）', async (p) => commandsSnapshot(R, p));
     /* ---------------- 配置 ---------------- */
     def('config.get', 'read', '读配置（密钥已脱敏）', async () => redact(R.cfg ?? {}));
     /**
@@ -1698,7 +1757,11 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 throw new HostError('NO_SCOPE', `方法 ${key} 需要 ${m.scope} 权限，当前 token 没有`, 403);
             }
             if (!params || typeof params !== 'object' || Array.isArray(params)) {
-                throw bad('params 必须是对象');
+                /** 无必填参数的只读快照按契约宽容：非对象参数一律按空对象处理 */
+                if (key === 'commands.list')
+                    params = {};
+                else
+                    throw bad('params 必须是对象');
             }
             try {
                 return await m.run(params, ctx);
