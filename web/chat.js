@@ -995,10 +995,31 @@ export async function chatLoadSessions() {
     try {
         /** fast=1 跳过群名补名的最多 2.5 秒等待，聊天页先显示、后台慢慢补名字 */
         const st = await api('/api/ledger/stats?fast=1');
+        /** 测试模式的测试会话（仅内存元数据，真机下接口 404 直接忽略） */
+        let mockList = [];
+        try {
+            const ms = await api('/api/mock/sessions');
+            mockList = Array.isArray(ms?.sessions) ? ms.sessions : [];
+        }
+        catch { /* 真机无此接口 */ }
         if (mySeq !== chat.sessionsSeq || wantedKind !== chat.kind)
             return;
         /** 后端 /api/ledger/stats 返回的是 byChat，字段是 rows / newestAt / name（后端补的群名） */
-        const raw = Array.isArray(st?.byChat) ? st.byChat : [];
+        const byKey = new Map();
+        for (const s of (Array.isArray(st?.byChat) ? st.byChat : []))
+            byKey.set(`${s?.kind || 'group'}:${s?.chatId}`, s);
+        for (const s of mockList) {
+            if (s?.kind !== chat.kind)
+                continue;
+            const k = `${s.kind}:${s.chatId}`;
+            const old = byKey.get(k);
+            byKey.set(k, {
+                ...(old || { chatId: s.chatId, kind: s.kind, rows: 0, newestAt: 0, lastContent: '' }),
+                /** 测试会话用注册时的自定义名，别被账本自动补名（「mock群」）盖掉 */
+                name: s.name || old?.name, mock: true,
+            });
+        }
+        const raw = [...byKey.values()];
         const kw = String($('#chatSearch')?.value || '').trim().toLowerCase();
         /** 关键词时补一次消息全文搜索（后端 /api/ledger/search 现成的） */
         let hitIds = null;
@@ -1028,6 +1049,7 @@ export async function chatLoadSessions() {
                 at: Number(s?.newestAt || 0),
                 pinned: Boolean(m.pinned ?? s?.pinned),
                 time: chatShortTime(s?.newestAt),
+                mock: Boolean(s?.mock),
             };
         })
             .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.at - a.at));
@@ -1125,6 +1147,7 @@ export function chatPaintSessions() {
       <span class="chat-session-texts">
         <span class="chat-session-title">
           ${s.pinned ? '<span class="chat-session-pin">置顶</span>' : ''}
+          ${s.mock ? '<span class="chat-session-pin">测试</span>' : ''}
           <span class="chat-session-name">${escapeHtml(s.name)}</span>
           <span class="chat-session-time">${escapeHtml(s.time || time)}</span>
         </span>
@@ -3017,6 +3040,10 @@ export async function chatSendText(text) {
         toast('先选一个会话', 'error');
         return;
     }
+    if (chat.current?.mock) {
+        toast('测试会话不支持复读，请用输入框发送文本', 'error');
+        return;
+    }
     const body = {
         scene: chat.kind,
         target: chat.current.chatId,
@@ -3043,6 +3070,10 @@ export async function chatSendText(text) {
 export async function chatSendOneMedia(file) {
     if (!chat.current) {
         toast('先选一个会话', 'error');
+        return false;
+    }
+    if (chat.current?.mock) {
+        toast('测试会话暂不支持图片直发，请用输入框发送文本', 'error');
         return false;
     }
     const dataUrl = await new Promise((resolve, reject) => {
@@ -3331,6 +3362,59 @@ export async function chatSend() {
     const btn = $('#chatSend');
     if (btn)
         btn.disabled = true;
+    /**
+     * 测试会话：输入框发送 = 模拟真实 QQ 用户发言。
+     * 注入入站事件走 rt.dispatch → 账本 / 插件 / dsh-roost 宿主完整链路，
+     * 不调 /api/send（那是机器人主动发 QQ，方向相反）。
+     */
+    if (chat.current?.mock) {
+        try {
+            if (chat.mode !== 'text') {
+                toast('测试会话仅支持文本消息', 'error');
+                return;
+            }
+            const plan = chatPlanSend();
+            if (plan.images?.length || !['plain', 'markdown'].includes(plan.mode)) {
+                toast('测试会话仅支持纯文本 / Markdown 文字，暂不支持图片与卡片', 'error');
+                return;
+            }
+            const text = String(plan.text || '').trim();
+            if (!text) {
+                toast('先输入内容', 'error');
+                return;
+            }
+            const r = await api('/api/mock/message', {
+                method: 'POST',
+                body: JSON.stringify({
+                    kind: chat.kind,
+                    groupId: chat.kind === 'group' ? chat.current.chatId : '',
+                    userId: chat.kind === 'group' ? 'test-user-1' : chat.current.chatId,
+                    name: chat.current.name,
+                    text,
+                }),
+            });
+            if (!r?.ok)
+                throw new Error(r?.error || '注入失败');
+            if ($('#chatText'))
+                $('#chatText').value = '';
+            chatRichClear();
+            chat.quote = null;
+            chat.atList = [];
+            if ($('#chatQuote'))
+                $('#chatQuote').hidden = true;
+            toast('已按测试用户发送，机器人回复将写入账本', 'ok');
+            await chatLoadSessions();
+            await chatLoadHistory({ reset: true });
+        }
+        catch (e) {
+            toast(`测试发送失败：${errText(e)}`, 'error');
+        }
+        finally {
+            if (btn)
+                btn.disabled = false;
+        }
+        return;
+    }
     /** 上传成功但发送失败的素材：失败时**不删**，重试还要用 */
     let uploaded = [];
     /** 「发送中」那条气泡用预览地址拼的正文（qqbot-media:// 浏览器加载不了） */
@@ -4496,6 +4580,50 @@ export function chatBind() {
         e.target.value = '';
     });
     $('#chatSend')?.addEventListener('click', chatSend);
+    /** 测试会话（仅 mock 模式显示入口）：建模拟 QQ 会话并自动打开 */
+    $('#chatMockNew')?.addEventListener('click', () => {
+        const dlg = $('#chatMockDlg');
+        if (!dlg)
+            return;
+        const sel = $('#chatMockKind');
+        if (sel)
+            sel.value = chat.kind;
+        dlg.showModal?.();
+    });
+    $('#chatMockClose')?.addEventListener('click', () => $('#chatMockDlg')?.close?.());
+    $('#chatMockCreate')?.addEventListener('click', async () => {
+        const kind = $('#chatMockKind')?.value === 'c2c' ? 'c2c' : 'group';
+        const name = String($('#chatMockName')?.value || '').trim();
+        const chatId = String($('#chatMockId')?.value || '').trim();
+        try {
+            const r = await api('/api/mock/session', {
+                method: 'POST',
+                body: JSON.stringify({ kind, ...(name ? { name } : {}), ...(chatId ? { chatId } : {}) }),
+            });
+            if (!r?.ok || !r?.session)
+                throw new Error(r?.error || '创建失败');
+            $('#chatMockDlg')?.close?.();
+            if ($('#chatMockName'))
+                $('#chatMockName').value = '';
+            if ($('#chatMockId'))
+                $('#chatMockId').value = '';
+            if (chat.kind !== kind) {
+                const btn = $(`.chat-kind[data-kind="${kind}"]`);
+                chat.kind = kind;
+                $$('.chat-kind').forEach((x) => x.classList.toggle('active', x === btn));
+                chat.current = null;
+                chat.msgs = [];
+            }
+            await chatLoadSessions();
+            const s = chat.sessions.find((x) => x.mock && x.kind === kind && x.chatId === r.session.chatId)
+                || { ...r.session, kind, count: 0, last: '', at: 0, mock: true };
+            await chatOpenSession(s);
+            toast(`已创建测试会话：${s.name}`, 'ok');
+        }
+        catch (e) {
+            toast(`创建测试会话失败：${errText(e)}`, 'error');
+        }
+    });
     $('#chatText')?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();

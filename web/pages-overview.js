@@ -80,6 +80,9 @@ export function renderStatus(s) {
     const sandboxBtn = $('.tab-item[data-tab="sandbox"]');
     if (sandboxBtn)
         sandboxBtn.hidden = !isMock;
+    const mockNew = $('#chatMockNew');
+    if (mockNew)
+        mockNew.hidden = !isMock;
     if (!isMock && $('.panel.active')?.id === 'tab-sandbox')
         activateTab('overview');
     const pill = $('#connPill');
