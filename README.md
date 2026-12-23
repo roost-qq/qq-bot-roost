@@ -8,7 +8,7 @@
 
 <img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?logo=node.js&logoColor=white" alt="Node.js 22.13+">
 <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="零依赖">
-<img src="https://img.shields.io/badge/tests-1837%20passed-brightgreen" alt="测试 1837 项">
+<img src="https://img.shields.io/badge/tests-CI-brightgreen" alt="测试见 CI">
 <img src="https://img.shields.io/badge/plugins-JS%20%7C%20Python%20%7C%20Go%20%7C%20any-blue" alt="多语言插件">
 <img src="https://img.shields.io/badge/version-1.2.7-blueviolet" alt="版本 1.2.7">
 <img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="AGPL-3.0-only">
@@ -34,7 +34,7 @@
 | 识别 | 目录下有 `index.js` | 目录下有 `plugin.json` |
 | 语言 | JavaScript | **任意语言** |
 | 运行 | 主进程内 | 独立子进程 |
-| 单条开销 | ~0.13 ms | ~0.09 ms（同机实测） |
+| 单条开销 | ~0.13 ms | ~0.09 ms（同机实测；不同机器与插件实现的测量口径不同，以实测为准） |
 | 启动开销 | 2 ms | 400 ms（Python） |
 | 崩溃影响 | 拖垮主进程 | 只影响自己，自动重启 |
 
@@ -115,7 +115,7 @@
 - **同会话串行、跨会话并行**：插件不用自己加锁
 - **独立配置、独立日志、独立存档**，卸载自动清理定时器和中间件
 - **依赖自动隔离**：第三方包装进插件目录的 `.venv`，不污染系统
-- **面板可改数据**：插件在「扩展 → 插件管理」里自动获得配置表单和存档编辑，**不需要写前端代码**
+- **面板可改数据**：插件在「插件 → 插件管理」里自动获得配置表单和存档编辑，**不需要写前端代码**
 - **有脚手架和测试命令**：`npm run create` 生成骨架，`npm run test:plugin` 直接跑命令看回复，
   不连 QQ 不开面板；外部插件还有单文件 SDK（Python / Node）
 - **存盘即生效**：改完插件代码 2 秒内自动热重载，不用重启也不用点重载；新增/删除插件目录同样自动识别
@@ -152,8 +152,8 @@
 
 **可视化面板**
 
-- **分组导航**：侧栏分五组——运行（概览 / 统计 / 日志）、诊断（事件 / 可达性 / 投递 / 账本 / 消息 / 查询）、管理（配置 / 开放平台 / 身份 / 群组 / 权限 / 素材 / 通知 / 外接）、扩展（插件管理）、系统（外观 / 关于），
-  **插件自己注册的页面也挂在「扩展」组下**——插件装多了不会把侧栏挤爆
+- **分组导航**：侧栏置顶三项（概览 / 消息 / 日志）+ 五个折叠组——插件（插件管理）、数据（统计 / 账本 / 查询 / 素材）、排查（事件 / 可达性 / 投递 / 沙盒 / 外接）、配置（配置 / 群组 / 身份 / 权限 / 通知）、系统（开放平台 / 外观），吸底是「关于」，
+  **插件自己注册的页面也挂在「插件」组下**——插件装多了不会把侧栏挤爆
 - **体检**：打开面板先跑一遍，凭证 / 连接 / intents / 目录权限 / 面板暴露面
   一次查完，出问题直接摆在最上面并告诉你该去哪儿改
 - 实时日志流（SSE），按级别和来源着色
@@ -199,7 +199,7 @@ node src/main.js
 Windows 下也可以双击 `start.bat`（它会检查 Node 版本并给出提示）：
 自动建好 `config/` `logs/` `data/`、启动面板并打开浏览器，**不会在命令行问 AppID / AppSecret**。
 首次启动检测到没填凭证，面板会自动进入「首次启动引导」：扫码或手填凭证，
-保存后自动上线；引导里还能顺手设置面板访问密钥 + 公网监听（改 host / 密钥需重启框架生效）。
+保存后自动上线；引导里还能顺手设置面板两把钥匙（接口密钥 + 登录密码）+ 公网监听（改 host / 密钥需重启框架生效）。
 想跳过引导点「稍后再说」，之后到「配置 → 连接凭证」补填即可。
 
 看到这两行就成功了：
@@ -227,9 +227,15 @@ INFO  [webui] 可视化面板: http://127.0.0.1:15207/
 ```bash
 git clone https://github.com/roost-qq/qq-bot-roost.git
 cd qq-bot-roost
-cp config/bot.example.json config/bot.json    # 首次，然后填 AppID / AppSecret
+cp .env.example .env                          # 首次：填面板两把钥匙（见下）
+cp config/bot.example.json config/bot.json    # 首次：填 AppID / AppSecret
 docker compose up -d
 ```
+
+`.env` 里两把面板钥匙都必填（`docker-compose.yml` 用 `${...:?}` 在启动前就拦住）：
+
+- `ROOST_WEBUI_KEY`（对应 `webui.accessKey`，接口密钥）：用 `openssl rand -hex 16` 生成随机串
+- `ROOST_WEBUI_LOGIN_PASSWORD`（对应 `webui.loginPassword`，登录页密码）：至少 8 位、非常见口令
 
 面板在 `http://你的服务器:15207`。
 
@@ -247,7 +253,9 @@ docker compose up -d
 | 变量 | 作用 |
 |---|---|
 | `ROOST_WEBUI_HOST` / `ROOST_WEBUI_PORT` | 面板监听地址，容器里默认 `0.0.0.0:15207` |
-| `ROOST_WEBUI_KEY` | 面板访问密钥，**对外暴露时务必设置** |
+| `ROOST_WEBUI_KEY` | 面板接口密钥（对应 `webui.accessKey`，给机器调用），**对外暴露时必须设置**，≥16 位随机串 |
+| `ROOST_WEBUI_LOGIN_PASSWORD` | 面板登录页密码（对应 `webui.loginPassword`，给人登录），**对外暴露时必须设置**，≥8 位且非常见口令 |
+| `ROOST_WEBUI_TRUST_PROXY` / `ROOST_WEBUI_TRUST_PROXY_HOPS` | 挂在反向代理后面时打开（单层 Nginx 填 `true`/`1`，CDN + Nginx 填 `2`），按真实客户端 IP 限速 |
 | `QQ_BOT_APPID` / `QQ_BOT_SECRET` | 机器人凭证，不想写进配置文件就用这个 |
 | `ROOST_WEBHOOK_ENABLED` / `ROOST_WEBHOOK_PORT` | 开 Webhook 模式 |
 | `ROOST_LOG_LEVEL` | 日志级别 |
@@ -283,7 +291,7 @@ ROOST_NO_SYSTEM_PROXY=1 node src/main.js
 ```
 
 设了它就完全不碰注册表，只认 `network.proxy` / 环境变量 / 直连。当前实际生效的代理
-及其来源（系统设置 / 环境变量 / 手动）在面板**「插件管理」页 →「插件市场」卡片**里能直接看到。
+及其来源（系统设置 / 环境变量 / 手动）在面板**「插件 → 插件管理」页 →「插件市场」卡片**里能直接看到。
 
 ---
 
@@ -318,30 +326,31 @@ ROOST_NO_SYSTEM_PROXY=1 node src/main.js
 
 ![概览页](docs/images/overview.jpg)
 
-侧栏分五组，各组页签如下：
+侧栏置顶三项（概览 / 消息 / 日志）+ 五个折叠组，吸底放「关于」；各组页签如下：
 
 | 分组 | 页签 | 能做什么 |
 |------|------|----------|
-| **运行** | 概览 | 连接状态、运行时长、凭证有效期、内存、收发统计、活跃会话 Top20、重连 / 刷新凭证、调试发消息 |
-| | 统计 | 收发量、命令命中、错误等计数 |
+| **置顶** | 概览 | 连接状态、运行时长、凭证有效期、内存、收发统计、活跃会话 Top20、重连 / 刷新凭证、调试发消息 |
+| | 消息 | **聊天式消息记录**：会话列表 + 气泡流 + 实时增量，按官方 msgId 去重；能发普通 / MD / Ark / 富媒体消息、msg_id 被动回复、撤回（含撤别人，无权限报官方错误）、引用回复、合并转发、本地表情收藏、头像信息卡、@ 补全；手机单栏适配 |
 | | 日志 | SSE 实时流，按级别和来源过滤，支持关键词搜索 |
-| **诊断** | 事件 | **47 个官方事件的订阅状态与接收计数**，一眼看出哪个事件没收到 |
+| **插件** | 插件管理 | 插件列表、启用 / 禁用 / 重载、加载错误提示；插件市场卡片；插件注册的页面也挂在这一组 |
+| **数据** | 统计 | 收发量、命令命中、错误等计数 |
+| | 账本 | 每个会话的历史消息：发言人缩略头像 / 群名片 / QQ 昵称、会话显示群名，支持导出与按条件删除 |
+| | 查询 | 跨会话检索：关键词（多词默认全中，无结果自动放宽）+ 发言人（昵称 / openid / QQ号）+ 时间；另有**人物反查**：给昵称 / QQ号 / openid 任一个，查出这个人的其它字段，openid 一键复制 |
+| | 素材 | 机器人级 Markdown 图床：可视化上传 / 批量管理，上传后得到 `qqbot-media://` 引用 |
+| **排查** | 事件 | **47 个官方事件的订阅状态与接收计数**，一眼看出哪个事件没收到 |
 | | 可达性 | 机器人能否主动发言（靠入群 / 退群 / 加好友等事件维护） |
 | | 投递 | 出站投递状态与失败原因 |
-| | 账本 | 每个会话的历史消息：发言人缩略头像 / 群名片 / QQ 昵称、会话显示群名，支持导出与按条件删除 |
-| | 消息 | **聊天式消息记录**：会话列表 + 气泡流 + 实时增量，按官方 msgId 去重；能发普通 / MD / Ark / 富媒体消息、msg_id 被动回复、撤回（含撤别人，无权限报官方错误）、引用回复、合并转发、本地表情收藏、头像信息卡、@ 补全；手机单栏适配 |
-| | 查询 | 跨会话检索：关键词（多词默认全中，无结果自动放宽）+ 发言人（昵称 / openid / QQ号）+ 时间；另有**人物反查**：给昵称 / QQ号 / openid 任一个，查出这个人的其它字段，openid 一键复制 |
-| **管理** | 配置 | 凭证、intents 勾选、命令前缀、白名单、限流、去重窗口、消息日志、日志级别、面板端口 / 密钥；底部**实例锁**：哪个 AppID 被哪个进程占着、残留记录一键清 |
-| | 开放平台 | 扫码登录、开发者后台里的机器人资料 / 回调 / 白名单（与本机「配置」页不是一回事） |
-| | 身份 | QQ号 / 群号 ↔ openid 互查 |
-| | 群组 | 全局主人增删、群档案（邀请人 / 群主 / 状态）、手动登记群 |
-| | 权限 | 等级与作用域说明、按作用域增删管理员、已授权列表 |
-| | 素材 | 机器人级 Markdown 图床：可视化上传 / 批量管理，上传后得到 `qqbot-media://` 引用 |
-| | 通知 | SMTP 服务器 / 端口 / 用户名 / 授权码 / 发件人 / 主人邮箱、测试邮件通知、普通成员自助绑定说明 |
+| | 沙盒 | 不接真 QQ 就能往管线里喂假消息，验证命令 / 中间件 / 插件 |
 | | 外接 | 自有宿主协议 + OneBot v11，共用按需依赖 |
-| **扩展** | 插件管理 | 列表、启用 / 禁用 / 重载、加载错误提示；插件注册的页面也挂在这一组 |
-| **系统** | 外观 | 明暗 / 底色 / 配色、方案导入导出（纯本机浏览器偏好，不碰服务端） |
-| | 关于 | 版本、许可、项目信息 |
+| **配置** | 配置 | 凭证、intents 勾选、命令前缀、白名单、限流、去重窗口、消息日志、日志级别、面板端口 / 密钥；底部**实例锁**：哪个 AppID 被哪个进程占着、残留记录一键清 |
+| | 群组 | 全局主人增删、群档案（邀请人 / 群主 / 状态）、手动登记群 |
+| | 身份 | QQ号 / 群号 ↔ openid 互查 |
+| | 权限 | 等级与作用域说明、按作用域增删管理员、已授权列表 |
+| | 通知 | SMTP 服务器 / 端口 / 用户名 / 授权码 / 发件人 / 主人邮箱、测试邮件通知、普通成员自助绑定说明 |
+| **系统** | 开放平台 | 扫码登录、开发者后台里的机器人资料 / 回调 / 白名单（与本机「配置」页不是一回事） |
+| | 外观 | 明暗 / 底色 / 配色、方案导入导出（纯本机浏览器偏好，不碰服务端） |
+| **吸底** | 关于 | 版本、许可、项目信息 |
 
 事件页把官方 47 个事件全列出来，灰掉的是当前 intents 没订阅的：
 
@@ -357,8 +366,8 @@ ROOST_NO_SYSTEM_PROXY=1 node src/main.js
 node src/main.js --mock --serve
 ```
 
-**要对外开放**：改 `webui.host` 为 `0.0.0.0`，**务必同时设置 `webui.accessKey`**，
-否则任何人都能改你的机器人配置。
+**要对外开放**：改 `webui.host` 为 `0.0.0.0` 时，**必须同时设置两把钥匙**——`webui.accessKey`（接口密钥，给机器用，≥16 位随机串）和 `webui.loginPassword`（登录页密码，给人用，≥8 位且非常见口令）；任一缺失或强度不足，框架会在启动期直接报错退出。
+未登录访问 `/` 会返回 401 登录页，`/api/login` 优先校验 `loginPassword || accessKey`；带 `?key=` 只是兼容旧脚本的首跳（仍会换成 HttpOnly Cookie 后清掉地址栏里的 key）。详见 [SECURITY.md](SECURITY.md)。
 
 ---
 
@@ -429,7 +438,7 @@ export default {
 ```
 
 有第三方依赖就放 `requirements.txt`，首次加载会自动装进插件目录的 `.venv`。
-协议细节见 **[外部插件协议](docs/插件协议.md)**，参考实现见 `plugins/hello-py/`。
+协议细节见 **[外部插件协议](docs/插件协议.md)**；官方参考实现见 [qq-bot-roost-plugins](https://github.com/roost-qq/qq-bot-roost-plugins) 仓库里的对应插件目录（从插件市场安装后位于本地 `plugins/<id>/`）。
 
 ### 常用能力
 
@@ -445,7 +454,7 @@ export default {
 | `ctx.storage.get/set/all` | 插件私有存档 |
 | `ctx.config` / `ctx.setConfig()` | 插件配置读写 |
 | `ctx.can` / `ctx.levelOf` / `ctx.scopeOf` | 权限判断 |
-| `ctx.identity` | **只读**身份视图：`openidOf(uin)` / `uinOf(openid)` / `aliasesOf(uin)` / `groupOf(openid)`。绑定表由框架维护，插件不能写 |
+| `ctx.identity` | **只读**身份视图：`openidOf(uin)` / `uinOf(openid)` / `groupOpenidOf(groupUin)` / `groupUinOf(groupOpenid)` / `resolveGroup(groupOpenid)` / `aliasesOf(kind, uin, current)`（`kind` 为 `'user' \| 'group'`）。绑定表由框架维护，插件不能写 |
 | `ctx.registerTool(工具)` | 注册一个 AI 可调用的工具（跨插件，0.8.6+），返回注销函数 |
 | `ctx.tools()` / `ctx.callTool(名, 参数)` | 列出 / 调用别插件注册的工具 |
 | `ctx.mail.send(收件人, 内容)` / `ctx.mail.configured` | **邮件通知**：收件人填完整邮箱（任意服务商）或 QQ 号；SMTP 在面板「通知」页配，见[插件开发规范](docs/插件开发规范.md) |
@@ -484,7 +493,7 @@ bot/
 │   ├── paths.js                全项目路径的唯一来源（按机器人参数化）
 │   ├── config.js               全局配置 + 机器人配置 + 迁移
 │   ├── events.js               47 个官方事件的登记表
-│   ├── endpoints.js            95 个官方 HTTP 接口清单（测试校验覆盖率）
+│   ├── endpoints.js            96 个官方 HTTP 接口清单（测试校验覆盖率）
 │   ├── outbound.js             出站调度器：窗口 / 限速 / 额度 / 降级
 │   ├── pipeline.js             中间件管道
 │   ├── session.js              多轮对话 + 免@粘性
@@ -508,7 +517,7 @@ bot/
 │   ├── web/server.js           面板服务端（REST + SSE）
 │   └── plugin/                 插件加载、配置、依赖、子进程宿主、面板页面注册
 ├── test/
-│   ├── selftest.mjs            框架自检（719 项）
+│   ├── selftest.mjs            框架自检（719 项：718 通过 + 1 跳过）
 │   ├── e2e.mjs                 端到端测试（228 项，起真实服务打接口）
 │   ├── qrlogin.mjs             扫码建机器人（8 项）
 │   └── deps.mjs                插件依赖安装（14 项）
@@ -552,7 +561,7 @@ openid 完全不同。共享 `roles.json` 等于所有权限记录全部对不�
 ## 开发
 
 ```bash
-npm test              # 框架自检
+npm test              # 多套件测试：selftest + 各 node --test 套件 + 自定义脚本；单跑自检用 node test/selftest.mjs
 npm run test:e2e      # 端到端测试（起 mock 服务打全部接口，跑在临时目录）
 npm run test:all      # 全量测试：自检 + 扫码 + 依赖 + e2e（真机驱动要真机，没配就跳过）
 npm run check:secrets # 扫硬编码凭据（CI 也跑这个，提交前建议过一遍）
@@ -561,7 +570,7 @@ node src/main.js --mock --serve  # 只开面板，调界面
 node src/main.js --check         # 只体检：凭证 + 网关 + intents / 面板暴露面 / 插件目录，不启动机器人
 ```
 
-> **真凭据不要写进代码**，放 `config/bot.json`（已在 .gitignore 里）。
+> **真凭据不要写进代码**，放 `config/bots/<机器人id>.json`（或 `config/` 下的机器人配置，已在 .gitignore 里）。
 > 测试和示例里用 `test-secret-not-a-real-key` 这种明显的假值。
 > 万一已经推到远端，光改代码没用——必须去 QQ 开放平台重置。
 
@@ -635,9 +644,9 @@ npm run check:ts-sync  # 只校验「产物与源码是否同步」，不写文�
 - **语音不能转码**：官方要 SILK 格式，框架只能发**已经是 silk** 的音频。
   要把 mp3/wav 转 silk，得自己接 ffmpeg + silk 编码器，这在插件层做
   （转码器是原生二进制，塞进框架就破了零依赖）
-- **图片渲染要自己装依赖**：`plugins/render` 是示例，依赖 `@napi-rs/canvas` 可选安装，
+- **图片渲染要自己装依赖**：`render` 插件（从插件市场安装后位于本地 `plugins/render/`）依赖 `@napi-rs/canvas` 可选安装，
   没装时命令会明确告诉你怎么装，不会静默失败
-- **面板用访问密钥换 HttpOnly 会话 Cookie**：带 `?key=` 打开一次即跳转到干净地址，密钥不留地址栏/日志；会话只在内存，重启需重新进。没有传统用户名密码登录，仍不建议直接暴露公网，见 [SECURITY.md](SECURITY.md)
+- **面板登录与两把钥匙**：登录页输入 `webui.loginPassword`（未设时退回收 `webui.accessKey`），换成 HttpOnly 会话 Cookie；会话只在内存，重启需重新登录。带 `?key=` 只是兼容旧脚本的首跳（仍会换 Cookie 并清掉地址栏参数）。对外暴露必须同时设置 `accessKey`（≥16 位）和 `loginPassword`（≥8 位、非常见口令），仍不建议直接暴露公网，见 [SECURITY.md](SECURITY.md)
 
 细节和应对方式见 [docs/官方接口限制.md](docs/官方接口限制.md)。
 
@@ -714,7 +723,7 @@ npm run check:ts-sync  # 只校验「产物与源码是否同步」，不写文�
 1. **AGPL 不禁止商业使用，也不禁止收费**。它约束的是「不能把基于本项目的修改版闭源」：只要分发（含通过网络提供服务），就必须同样开源并给出对应源码。
 2. 选 AGPL 而不是普通 GPL，正是为了覆盖「拿去搭托管服务、用户只通过网页或接口使用」这种情形——GPL 只在分发二进制时触发源码义务，AGPL 把网络交互也算作分发。
 
-> 仓库里的第三方投稿插件可能保留各自许可，见对应目录的 README。
+> 从插件市场或 [qq-bot-roost-plugins](https://github.com/roost-qq/qq-bot-roost-plugins) 投稿的插件可能保留各自许可，见对应插件目录的 README。
 
 ---
 
