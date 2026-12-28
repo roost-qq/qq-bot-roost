@@ -1,3 +1,50 @@
+## v1.2.9：QQ 官方接口 2026-12 更新对齐、重试策略与新增 API 能力
+
+> 从 **1.2.8** 升到 **1.2.9**，patch。**兼容性**：产物路径与扩展名、`package.json` 的 `exports` 与 `files` 白名单、既有配置项与宿主协议均与 1.2.8 一致；官方已下线的 7 个频道接口不再登记与开放，子频道公告接口保留底层方法但不再对外可调，群可达性档案新增 `recvScope` 列（旧数据自动补 `null`），`bot_state` 不再要求内邀白名单。**升级后需重启 Roost 框架以加载新事件订阅与端点清单**。
+>
+一句话：本次更新对齐 QQ 官方 2026-12 的群机器人状态事件与下线接口，按官方指南收敛错误重试与关系链失效处理，放宽群信息限频，并新增自动建议、群公告查询、管理员权限解析、图片转存校验与群消息私聊回复出口。
+
+### 升级注意
+
+1. **群消息接收开关事件已下线**：`GROUP_MSG_RECEIVE` / `GROUP_MSG_REJECT` 自 20261218 下线，合并为 `GROUP_BOT_RECV_SCOPE_CHANGE`；主动消息开关改由 `GROUP_BOT_PROACTIVE_MSG_CHANGE` 单独表示。`reach` 群档案拆分为 `push`（主动消息开关）与 `recvScope`（接收消息范围，`all` / `only_mention` / `mention_and_context` / `null` 未知）两列，旧数据自动补 `null`，`canGroupPush()` 仍只依据 `push` 判定；`event_id` 被动回复支持列表同步调整为 `INTERACTION_CREATE`、`GROUP_ADD_ROBOT`、`GROUP_BOT_RECV_SCOPE_CHANGE`。
+2. **下线接口不可再调用**：频道日程 5 接口与频道全局公告 2 接口已从 `OFFICIAL_ENDPOINTS` 与 `QQApi` 中删除；子频道公告 2 接口标为 `deprecated`，仍保留底层方法与端点登记以维持覆盖度校验，但已从 `CALLABLE_METHODS`、`capabilityList()` 与宿主 `/api/qq/call` 拦截名单中排除，应改用精华消息。
+3. **群信息限频与内邀口径变更**：`GET /v2/groups/{openid}/info` 与 `bot_state` 官方限频均为 30 次/秒（按 appid），原 30 次/分的全局节奏闸调整为 40 毫秒间隔、并发 8、默认等待 1.5 秒；`bot_state` 已公开，不再要求内邀白名单，其余群成员列表、踢人与黑名单接口仍保持内邀 11253 闸门。
+4. **错误重试与关系链失效处理**：按官方《API 调用指南：错误处理与重试策略》，仅 `50000000~59999999`（最多 3 次指数退避加随机抖动）与 `40011027`（刷新凭证后重试一次）可重试，发送消息重试复用原请求的 `msg_id` 与 `msg_seq`；关系链失效码清本地关系链并停止发送，主动消息日上限、用户拒收与群主动开关未开等一律不重试。
+
+### 事件迁移与可达性语义拆分（P0）
+
+- **事件表更新**：`ts-src/events.ts` 删除 `GROUP_MSG_REJECT` 与 `GROUP_MSG_RECEIVE`，新增 `GROUP_BOT_RECV_SCOPE_CHANGE`、`GROUP_BOT_PROACTIVE_MSG_CHANGE`、`GROUP_MEMBER_ROLE_CHANGE`、`GROUP_BOT_PERMISSION_CHANGE` 四条事件，均归属 `GROUP_AND_C2C_EVENT`（`1<<25`），未新增订阅位。
+- **事件分发与缓存失效**：`BotRuntime.#noteReach` 按新事件分别更新群 `push` 与 `recvScope`（`allow_proactive_msg` 兼容布尔与 `0/1/'1'`），权限与成员角色变更事件在携带 `group_openid` 时即时失效角色缓存；旧事件不再处理。
+- **群档案两列归一**：`reach.ts` 抽出 `applyGroupUpdate` 公共流程，旧数据无 `recvScope` 时补 `null`，非法取值归一为 `null`，`noteGroupPush`、`noteGroupRecvScope` 与人工标注互不覆盖；`docs/官方接口限制.md` 同步事件与 `event_id` 口径。
+
+### 下线接口清理与撤回错误码（P0）
+
+- **接口清单与实现同步**：`endpoints.ts` 删除频道日程 5 条与频道全局公告 2 条登记，子频道公告 2 条标记 `deprecated: true` 并注明官方 2022-03-15 后废弃；`api.ts` 同步删除 7 个方法与 `event_id` 注释更新；`isOpenEndpoint()` 统一过滤 `internal` 与 `deprecated`，`host/methods.ts` 将废弃子频道公告方法加入 `QQ_BLOCKED_APIS`，防止绕过白名单。
+- **撤回失败提示**：`POST /api/ledger/recall` 新增 `40064009`（消息已被其他成员撤回）与 `40064010`（消息已被机器人自己撤回）的可读错误文案，保留既有 `40062003` 与 `40064004` 提示。
+
+### 错误处理、重试策略与关系链失效（P1）
+
+- **按业务码判定与有限重试**：`#request` 统一处理 HTTP 非 2xx 与 HTTP 2xx 携带 `err_code` 的失败；`50000000~59999999` 最多重试 3 次，退避为 `1s/2s/4s` 加 `0~300ms` 抖动，递归调用复用原 `body`（`msg_id + msg_seq` 保持不变）；`40011027` 刷新凭证后重试一次且防循环；其它业务码一律不重试。保留连接未建立时网络错误重试一次、HTTP 401 写请求不自动重试与 429 带 `retryAfter` 的行为。
+- **发送失败状态迁移**：`reach.noteSendError` 扩展用户与群两维度，新增 `40011028`、`40034101`、`40011036` 关系链失效与 `40034105` 群主动开关未开的停发处理；`40034145` / `40034146` 日上限仅记录失败码、不置永久不可达；调用方 `host/ops.ts` 透传 `kind` 以区分群维度。
+- **错误码人话表**：`ERR_HINTS` 新增 13 条重点错误码说明，明确标注不可重试及可操作建议。
+
+### 群信息限频放宽与公开接口（P1）
+
+- **群名预载节奏**：`bot.ts` 将 `groupInfoGapMs` 由 `2200ms` 调整为 `40ms`（25 次/秒，相对 30 QPS 留约 17% 余量），全局并发由 `4` 提升至 `8`，`fetchGroupNames` 与面板等待默认超时由 `2500ms` 调整为 `1500ms`；实测 30 个群名可在 1.5 秒内补完。
+- **bot_state 公开**：`getBotGroupState` 移除 `#needInvite()` 闸门，`endpoints.ts`、`onebot/capability.ts` 与 `web/server.ts` 注释同步 30 QPS 口径。
+
+### 新增 API 能力（P2）
+
+- **自动建议 `suggest_prompt`**：`buildSendPayload` 支持 `suggestPrompt`（仅保留字符串 `text`、最多 3 条、每条按 20 个字符截断，仅文本与 Markdown 消息输出）；`sendC2C` 显式放行、群聊剥离，`sendStreamMessage` 仅在 `input_state=20` 结束片携带；默认不传时请求体与旧版逐字节一致。
+- **群公告列表查询**：新增 `GET /v2/groups/{group_openid}/announces` 端点与 `getGroupAnnounces()` 方法，`limit` 默认 10、夹取 1–50，支持 `cursor` 分页，自动进入可调白名单与能力清单。
+- **管理员权限解析**：`roleCache` 条目新增 `permissions` 字段，提供 `groupAdminPermissions()` 返回 `removeMember`、`recallOthersMessage`、`atAllMembers` 与 `groupAuthorized`，与 `canManageGroup()` 共用同一份 60 秒缓存；新增 `invalidateRoleCache(groupOpenid)` 供权限与成员角色事件即时失效目标群缓存。
+- **图片转存校验**：`markdown` 对象与 `msg.replyAuto` 支持显式布尔 `forceVerifyImageResource`，开启后图片预上传失败即中断发送并上报失败，不再静默降级纯文本；默认保持原行为。
+- **群消息私聊回复出口**：新增 `replyPrivateByGroupMsg()` 并接入 `msg.replyPrivate`，以群消息 `msg_id` 经 `POST /v2/users/{user_openid}/messages` 私聊回复发送者，`msg_seq` 与群内回复共用同一计数，不新增自动触发路径。
+
+### 测试与验证
+
+- 事件表、端点清单、可调白名单、能力清单、可达性两列、重试矩阵、状态迁移、错误码提示、群公告参数、权限缓存与私聊回复均新增回归测试；`test/selftest.mjs` 780/780 通过、定向 196/196 通过，`check:ts-sync` 与 `typecheck` 通过，`analyze_change_set(origin/master)` 门禁通过。
+
 ## v1.2.8：插件过滤器、命令表只读快照 RPC 与面板测试会话
 
 > 从 **1.2.7** 升到 **1.2.8**，minor。**兼容性**：产物路径与扩展名（`web/*.js`、`scripts/*.mjs`）、`package.json` 的 `exports` 与 `files` 白名单、既有配置项与宿主协议均与 1.2.7 一致；新增 `pluginFilters` 配置项与 `commands.list` 只读方法，运行时仍为零依赖，`engines` 仍为 `>=22`。**升级不需要任何迁移动作**。
