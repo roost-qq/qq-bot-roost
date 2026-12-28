@@ -24,6 +24,8 @@
  * @property {string|null} api QQApi 上对应的方法名
  * @property {string} group  官方文档里的分组
  * @property {string} [note] 备注（限制、场景）
+ * @property {boolean} [internal] 内部专用，不对外开放（仍登记在官方清单里）
+ * @property {boolean} [deprecated] 官方已废弃，不对外开放（仍登记在官方清单里）
  */
 
 /** @type {Endpoint[]} */
@@ -74,11 +76,12 @@ export const OFFICIAL_ENDPOINTS = [
   { method: 'GET', path: '/guilds/{guild_id}/channels', api: 'getGuildChannels', group: '频道' },
   { method: 'POST', path: '/guilds/{guild_id}/channels', api: 'createGuildChannel', group: '频道', note: '需管理员，私域' },
 
-  /* ---------------- 频道·公告 ---------------- */
-  { method: 'POST', path: '/guilds/{guild_id}/announces', api: 'postGuildAnnounces', group: '频道·公告', note: '消息公告或推荐子频道；推荐最多 3 条；仅私域' },
-  { method: 'DELETE', path: '/guilds/{guild_id}/announces/{message_id}', api: 'deleteGuildAnnounces', group: '频道·公告', note: 'message_id=all 删除全部推荐子频道' },
-  { method: 'POST', path: '/channels/{channel_id}/announces', api: 'postChannelAnnounces', group: '频道·公告' },
-  { method: 'DELETE', path: '/channels/{channel_id}/announces/{message_id}', api: 'deleteChannelAnnounces', group: '频道·公告' },
+  /* ---------------- 频道·公告 ----------------
+   * 频道全局公告 2 接口与日程 5 接口已下线，不再登记。
+   * 子频道公告 2 接口官方 2022-03-15 后废弃，仅保留登记与底层方法（覆盖度测试），不对外开放。
+   */
+  { method: 'POST', path: '/channels/{channel_id}/announces', api: 'postChannelAnnounces', group: '频道·公告', note: '官方 2022-03-15 后废弃，建议用精华消息', deprecated: true },
+  { method: 'DELETE', path: '/channels/{channel_id}/announces/{message_id}', api: 'deleteChannelAnnounces', group: '频道·公告', note: '官方 2022-03-15 后废弃，建议用精华消息', deprecated: true },
 
   /* ---------------- 频道·论坛（仅私域） ---------------- */
   { method: 'GET', path: '/channels/{channel_id}/threads', api: 'getThreadsList', group: '频道·论坛', note: 'channel 须为论坛子频道' },
@@ -91,12 +94,7 @@ export const OFFICIAL_ENDPOINTS = [
   { method: 'PUT', path: '/channels/{channel_id}/pins/{message_id}', api: 'putPinsMessage', group: '频道·精华', note: '每子频道最多 20 条' },
   { method: 'DELETE', path: '/channels/{channel_id}/pins/{message_id}', api: 'deletePinsMessage', group: '频道·精华' },
 
-  /* ---------------- 频道·日程 ---------------- */
-  { method: 'GET', path: '/channels/{channel_id}/schedules', api: 'getSchedules', group: '频道·日程', note: 'since 起始时间戳（秒）' },
-  { method: 'GET', path: '/channels/{channel_id}/schedules/{schedule_id}', api: 'getSchedule', group: '频道·日程' },
-  { method: 'POST', path: '/channels/{channel_id}/schedules', api: 'postSchedule', group: '频道·日程', note: '单管理员/天 10 次、单频道/天 100 次' },
-  { method: 'PATCH', path: '/channels/{channel_id}/schedules/{schedule_id}', api: 'patchSchedule', group: '频道·日程' },
-  { method: 'DELETE', path: '/channels/{channel_id}/schedules/{schedule_id}', api: 'deleteSchedule', group: '频道·日程' },
+  /* ---------------- 频道·日程（5 接口已下线，不再登记） ---------------- */
 
   /* ---------------- 频道·身份组 ---------------- */
   { method: 'GET', path: '/guilds/{guild_id}/roles', api: 'getGuildRoles', group: '频道·身份组' },
@@ -157,8 +155,9 @@ export const OFFICIAL_ENDPOINTS = [
   { method: 'POST', path: '/v2/generate_url_link', api: 'generateUrlLink', group: '分享链接', note: 'callback_data ≤ 32 字符' },
 
   /* ---------------- 群信息 ---------------- */
-  { method: 'GET', path: '/v2/groups/{group_openid}/info', api: 'getGroupInfo', group: '群·信息', note: '30 QPM' },
-  { method: 'GET', path: '/v2/groups/{group_openid}/bot_state', api: 'getBotGroupState', group: '群·信息', note: '内邀' },
+  { method: 'GET', path: '/v2/groups/{group_openid}/info', api: 'getGroupInfo', group: '群·信息', note: '30 QPS（按 appid）' },
+  { method: 'GET', path: '/v2/groups/{group_openid}/bot_state', api: 'getBotGroupState', group: '群·信息', note: '30 QPS' },
+  { method: 'GET', path: '/v2/groups/{group_openid}/announces', api: 'getGroupAnnounces', group: '群·信息', note: '30 QPS；cursor + limit≤50' },
 
   /* ---------------- 群成员 ---------------- */
   { method: 'GET', path: '/v2/groups/{group_openid}/members', api: 'getGroupMembers', group: '群·成员', note: '内邀，11253' },
@@ -264,6 +263,11 @@ export function riskOf(ep) {
   return 'write';
 }
 
+/** 对外可调用端点：有方法名，且不是内部专用 / 官方已废弃 */
+function isOpenEndpoint(ep) {
+  return Boolean(ep.api) && !ep.internal && !ep.deprecated;
+}
+
 /**
  * 允许通过 `/api/qq/call` 调用的方法名。
  *
@@ -274,9 +278,11 @@ export function riskOf(ep) {
  * 素材三步上传必须经 `api.uploadMarkdownImage()` / `uploadMarkdownImageBytes()` 串起来，
  * 外部直接 prepare/complete 会绕过本地预检（10MB / 文件头 / 扩展名），
  * 还能无节制消耗机器人 100 张配额。查询接口 `listMediaImages` 是只读的，正常开放。
+ *
+ * `deprecated:true` 的端点同理：官方已废弃，仍登记在官方清单里，但不对外开放。
  */
 export const CALLABLE_METHODS = new Set(
-  OFFICIAL_ENDPOINTS.filter((e) => !e.internal)
+  OFFICIAL_ENDPOINTS.filter(isOpenEndpoint)
     .map((e) => e.api).filter((v) => typeof v === 'string' && v),
 );
 
@@ -287,8 +293,8 @@ export const CALLABLE_METHODS = new Set(
 export function capabilityList() {
   const byApi = new Map();
   for (const ep of OFFICIAL_ENDPOINTS) {
-    // 内部专用端点不给外部能力清单，免得 AI 以为可以自己拼素材上传流程
-    if (!ep.api || ep.internal) continue;
+    // 内部专用 / 已废弃端点不给外部能力清单，免得 AI 以为可以自己调
+    if (!isOpenEndpoint(ep)) continue;
     const cur = byApi.get(ep.api);
     if (!cur) {
       byApi.set(ep.api, {

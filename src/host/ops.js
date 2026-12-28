@@ -270,7 +270,11 @@ export function registerOps(def, { R, err, log = (() => { }) }) {
             await R.reach.noteSendOk?.({ openid: target });
         }
         else {
-            await R.reach.noteSendError?.({ openid: target, qqCode: Number(p.qqCode) || 0 });
+            await R.reach.noteSendError?.({
+                openid: target,
+                kind: p.kind,
+                qqCode: Number(p.qqCode) || 0,
+            });
         }
         return { ok: true };
     });

@@ -119,16 +119,18 @@ const QQ_INTERNAL_APIS = new Set(
 );
 
 /**
- * `qq.call` 额外拒绝的方法。分三类：
+ * `qq.call` 额外拒绝的方法。分四类：
  *  - 路径型上传：宿主在另一台机器，传框架本机路径等于让它读任意文件，
  *    跨进程请走 media.upload / media.markdownImage（它们也做 scene / 预检）。
  *  - 改了框架状态却不落盘：setGroupInvited / setMediaPlaceholderSpace 走 config.set。
  *  - takeSeq：抢被动回复序号，会让框架自己的回复撞 40054005。
+ *  - 官方已废弃的子频道公告：不得经 `/api/qq/call` 绕过白名单调用。
  */
 const QQ_BLOCKED_APIS = new Set([
   ...QQ_INTERNAL_APIS,
   'uploadLocalFile', 'uploadLocalFileSharded', 'uploadMarkdownImage',
   'setGroupInvited', 'setMediaPlaceholderSpace', 'takeSeq',
+  'postChannelAnnounces', 'deleteChannelAnnounces',
 ]);
 
 /** api 方法名 → 最严风险档（未登记端点的辅助方法按 write 处理） */

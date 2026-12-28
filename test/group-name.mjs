@@ -26,11 +26,11 @@ function makeBot(getGroupInfo) {
   });
   rt.calls = 0;
   /**
-   * 默认关掉时间闸（30 QPM 的 2.2 秒间隔）。
+   * 默认关掉时间闸（30 QPS 口径的 40ms 间隔）。
    *
-   * 单测不该被真实节奏拖慢：这里要验的是「并发 4」「负缓存」「去重」这些逻辑，
-   * 时间闸本身由专门的用例设小值（25ms / 5ms）去验。不关的话，8 个群的用例
-   * 要跑 17 秒，还会撞上 `fetchGroupNames` 的 2.5 秒超时，测出来全是假失败。
+   * 单测不该被真实节奏拖慢：这里要验的是「并发 8」「负缓存」「去重」这些逻辑，
+   * 时间闸本身由专门的用例设小值（25ms / 5ms）或恢复默认值去验。不关的话，
+   * 10 个群的用例要跑近 0.4 秒，还会撞上 `fetchGroupNames` 的 1.5 秒超时。
    */
   rt.groupInfoGapMs = 0;
   rt.api = {
@@ -122,7 +122,7 @@ test.after(() => {
   } catch {}
 });
 
-test('群名：批量补名有并发上限（官方接口 30 QPM，全并行会一个都拿不到）', async () => {
+test('群名：批量补名有并发上限（官方接口 30 QPS，仍要限制瞬时并发）', async () => {
   let inflight = 0;
   let peak = 0;
   const rt = makeBot(async (id) => {
@@ -136,7 +136,7 @@ test('群名：批量补名有并发上限（官方接口 30 QPM，全并行会�
   const ids = Array.from({ length: 10 }, (_, i) => `G${i}`);
   await rt.fetchGroupNames(ids, { timeoutMs: 3000 });
 
-  assert.ok(peak <= 4, `并发峰值 ${peak} 超过上限 4`);
+  assert.ok(peak <= 8, `并发峰值 ${peak} 超过上限 8`);
   assert.equal(rt.calls, 10, '十个群都要拉到');
 });
 
@@ -147,7 +147,7 @@ test('群名：concurrency 传 NaN 不会一个都不拉', async () => {
   assert.equal(rt.calls, 3, 'NaN 要退回默认并发，不能变成 0');
 });
 
-test('群名：并发上限是全局的（两次批量并行也不超过 4）', async () => {
+test('群名：并发上限是全局的（两次批量并行也不超过 8）', async () => {
   let inflight = 0;
   let peak = 0;
   const rt = makeBot(async () => {
@@ -163,7 +163,7 @@ test('群名：并发上限是全局的（两次批量并行也不超过 4）', 
     rt.fetchGroupNames(['B1', 'B2', 'B3', 'B4', 'B5', 'B6'], { timeoutMs: 3000 }),
   ]);
 
-  assert.ok(peak <= 4, `并发峰值 ${peak} 超过全局上限 4`);
+  assert.ok(peak <= 8, `并发峰值 ${peak} 超过全局上限 8`);
   assert.equal(rt.calls, 12, '十二个群都要拉到');
 });
 
@@ -185,16 +185,15 @@ test('群名：超时后不再派新的请求（尾巴不能一直延长）', as
   );
 });
 
-/* ---------------- 30 QPM 节奏 ---------------- */
+/* ---------------- 30 QPS 节奏 ---------------- */
 
 /**
- * `getGroupInfo` 是 **30 QPM**。
+ * `getGroupInfo` 是 **30 QPS（按 appid）**（官方 20261211 由 30 次/分放宽）。
  *
- * 原来只有「并发上限 4」——那只防同一瞬间打太多，防不住「一分钟打了 40 次」：
- * 面板一次补 20 个群，4 并发几秒钟就能把额度打满。所以加了时间闸（默认 2.2 秒
- * 一个），这里用 25ms 的间隔验「确实排了队」，不然要等 40 秒。
+ * 并发上限 8 只防同一瞬间打太多，防不住持续打满 30 QPS；所以保留时间闸
+ * （默认 40ms 一个，25 次/秒）。这里用 25ms 的间隔验「确实排了队」，不然要等 1.2 秒。
  */
-test('群名：按 30 QPM 排队，不是只限并发', async () => {
+test('群名：按 30 QPS 排队，不是只限并发', async () => {
   const rt = makeBot(async (id) => ({ group_name: `群${id}` }));
   rt.groupInfoGapMs = 25;
 
@@ -216,7 +215,7 @@ test('群名：间隔设 0 时不限速（测试和调试用）', async () => {
 });
 
 /**
- * 面板请求最多等 2.5 秒，而 30 QPM 下 20 个群要 40 多秒——所以「补名」必须能
+ * 面板请求最多等 1.5 秒，而 30 QPS 下 30 个群约 1.2 秒——所以「补名」仍要能
  * 脱离请求生命周期：`prefetchGroupNames` 同步返回，后台自己排队拉完。
  */
 test('群名：prefetch 立即返回，后台补完并写进缓存', async () => {
@@ -242,4 +241,114 @@ test('群名：prefetch 不重复排已缓存或正在飞的群', async () => {
   await rt.fetchGroupNames(['Z1']);
   assert.equal(rt.prefetchGroupNames(['Z1']), 0, '缓存还在，不该再排');
   assert.equal(rt.calls, 1);
+});
+
+/* ---------------- 群机器人状态事件 → reach 两列 + 角色缓存 ---------------- */
+
+async function makeEventBot() {
+  const rt = makeBot(async () => ({ group_name: 'g' }));
+  rt.onebot = null;
+  rt.host = null;
+  rt.api = {
+    roleCache: new Map(),
+    clearRoleCache() {
+      this.roleCache.clear();
+    },
+  };
+  return rt;
+}
+
+test('事件：GROUP_BOT_PROACTIVE_MSG_CHANGE 更新 push 列', async () => {
+  const rt = await makeEventBot();
+  await rt.dispatch('GROUP_BOT_PROACTIVE_MSG_CHANGE', {
+    group_openid: 'GE1',
+    allow_proactive_msg: true,
+    previous_allow_proactive_msg: false,
+    op_member_openid: 'op1',
+  });
+  let g = (await rt.reach.snapshot()).groups.GE1;
+  assert.equal(g.push, 1);
+  assert.equal(g.recvScope, null);
+  assert.equal(g.by, 'op1');
+  assert.equal(g.evidence, 'group_bot_proactive_msg_change');
+  assert.equal((await rt.reach.canGroupPush('GE1')).verdict, 'yes');
+
+  // 宽松判定：1 / '1' 也算开，0 / false 算关
+  await rt.dispatch('GROUP_BOT_PROACTIVE_MSG_CHANGE', { group_openid: 'GE1', allow_proactive_msg: 0 });
+  assert.equal((await rt.reach.snapshot()).groups.GE1.push, 0);
+  assert.equal((await rt.reach.canGroupPush('GE1')).verdict, 'no');
+  await rt.dispatch('GROUP_BOT_PROACTIVE_MSG_CHANGE', { group_openid: 'GE1', allow_proactive_msg: '1' });
+  assert.equal((await rt.reach.snapshot()).groups.GE1.push, 1);
+  await rt.reach.flush();
+});
+
+test('事件：GROUP_BOT_RECV_SCOPE_CHANGE 更新 recvScope 列且不改 push', async () => {
+  const rt = await makeEventBot();
+  await rt.dispatch('GROUP_BOT_PROACTIVE_MSG_CHANGE', { group_openid: 'GR1', allow_proactive_msg: true });
+  await rt.dispatch('GROUP_BOT_RECV_SCOPE_CHANGE', {
+    group_openid: 'GR1',
+    recv_msg_setting: 'only_mention',
+    previous_recv_msg_setting: 'all',
+  });
+  const g = (await rt.reach.snapshot()).groups.GR1;
+  assert.equal(g.recvScope, 'only_mention');
+  assert.equal(g.push, 1);
+  assert.equal(g.evidence, 'group_bot_recv_scope_change');
+  assert.equal((await rt.reach.canGroupPush('GR1')).verdict, 'yes');
+  await rt.reach.flush();
+});
+
+test('事件：canGroupPush 只按 push 判定（recvScope 不改变结果）', async () => {
+  const rt = await makeEventBot();
+  await rt.dispatch('GROUP_BOT_RECV_SCOPE_CHANGE', { group_openid: 'GS1', recv_msg_setting: 'only_mention' });
+  assert.equal((await rt.reach.canGroupPush('GS1')).verdict, 'yes', 'push 未知沿用放行语义');
+  await rt.dispatch('GROUP_BOT_PROACTIVE_MSG_CHANGE', { group_openid: 'GS1', allow_proactive_msg: false });
+  await rt.dispatch('GROUP_BOT_RECV_SCOPE_CHANGE', { group_openid: 'GS1', recv_msg_setting: 'all' });
+  assert.equal((await rt.reach.canGroupPush('GS1')).verdict, 'no', 'push=0 时 recvScope=all 也不能推');
+  await rt.reach.flush();
+});
+
+test('事件：旧 GROUP_MSG_RECEIVE / GROUP_MSG_REJECT 不再处理', async () => {
+  const rt = await makeEventBot();
+  await rt.dispatch('GROUP_MSG_RECEIVE', { group_openid: 'GO1', op_member_openid: 'op' });
+  await rt.dispatch('GROUP_MSG_REJECT', { group_openid: 'GO2', op_member_openid: 'op' });
+  const snap = await rt.reach.snapshot();
+  assert.equal(snap.groups.GO1, undefined);
+  assert.equal(snap.groups.GO2, undefined);
+  await rt.reach.flush();
+});
+
+test('事件：权限 / 成员角色变更即时失效 roleCache', async () => {
+  const rt = await makeEventBot();
+  rt.api.roleCache.set('GP1', { at: Date.now(), value: { ok: true } });
+  await rt.dispatch('GROUP_BOT_PERMISSION_CHANGE', {
+    group_openid: 'GP1',
+    changes: [{ permission: 'remove_member', enabled: false }],
+  });
+  assert.equal(rt.api.roleCache.has('GP1'), false);
+
+  rt.api.roleCache.set('GP2', { at: Date.now(), value: { ok: true } });
+  await rt.dispatch('GROUP_MEMBER_ROLE_CHANGE', {
+    group_openid: 'GP2',
+    member_openid: 'u1',
+    member_role: 'admin',
+  });
+  assert.equal(rt.api.roleCache.has('GP2'), false);
+});
+
+/**
+ * 新口径：30 QPS 下默认节奏（40ms/次、8 并发）补 30 个群应在 1.5 秒内完成，
+ * 且默认 `fetchGroupNames` 超时（1.5 秒）不会把尾巴截掉。
+ */
+test('群名：30 个群按默认 30 QPS 节奏在 1.5 秒内补完', async () => {
+  const rt = makeBot(async (id) => ({ group_name: `群${id}` }));
+  rt.groupInfoGapMs = 40;
+
+  const ids = Array.from({ length: 30 }, (_, i) => `F${i}`);
+  const t0 = Date.now();
+  await rt.fetchGroupNames(ids);
+  const cost = Date.now() - t0;
+
+  assert.equal(rt.calls, 30, '30 个群都要派出去（不能被默认 1.5 秒超时截断）');
+  assert.ok(cost < 1500, `30 个群应在 1.5 秒内补完，实际 ${cost}ms`);
 });
