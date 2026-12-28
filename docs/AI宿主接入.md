@@ -63,10 +63,9 @@ data: {"botId":"main","kind":"group","chatId":"group:B2C3...","groupId":"B2C3...
 
 ## ② 能力上行：`POST /api/qq/call`
 
-登记 95 个官方 HTTP 接口，其中 **92 个可从这里调用**。3 个素材接口（`prepare` / `complete` / `delete`）
-标了 `internal`、不对外开放：它们必须由框架在上传链路里按顺序调，
-外部直接调会绕过本地预检、并可能消耗机器人级素材配额（满了之后所有
-Markdown 插图都会降级）。要发图文混排，用 `msg.replyAuto()`，别手搓素材。
+登记 96 个官方 HTTP 接口，其中 **92 个端点可从这里调用（对应 89 个方法名）**。4 个标了 `internal` 的端点不对外开放：
+3 个素材接口（`prepare` / `complete` / `delete`）必须由框架在上传链路里按顺序调，外部直接调会绕过本地预检、并可能消耗机器人级素材配额（满了之后所有
+Markdown 插图都会降级）；另 1 个是全员禁言灰区 `setGroupMuteRule`（走宿主协议 `group.ban_all`）。要发图文混排，用 `msg.replyAuto()`，别手搓素材。
 
 ```jsonc
 POST /api/qq/call?key=<accessKey>
@@ -138,7 +137,7 @@ POST /api/qq/call?key=<accessKey>
 `--mock --serve` 模式下有个注入接口，用来手工喂一条群消息：
 
 ```bash
-curl -X POST 'http://127.0.0.1:8080/api/mock/message?key=xxx' \
+curl -X POST 'http://127.0.0.1:15207/api/mock/message?key=xxx' \
   -H 'content-type: application/json' \
   -d '{"text":"你好","groupId":"mock-group"}'
 ```

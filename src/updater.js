@@ -169,7 +169,7 @@ async function fetchSums(version) {
             const res = await fetchViaMirror(g.sums, {
                 headers: { 'User-Agent': 'qq-bot-roost-updater' },
                 signal: AbortSignal.timeout(8000),
-            });
+            }, { race: true });
             if (!res.ok)
                 continue;
             const text = await res.text();
@@ -201,7 +201,7 @@ async function fetchSums(version) {
                 const sres = await fetchViaMirror(g.sig, {
                     headers: { 'User-Agent': 'qq-bot-roost-updater' },
                     signal: AbortSignal.timeout(8000),
-                });
+                }, { race: true });
                 if (sres.ok)
                     sigText = await sres.text();
             }
@@ -336,10 +336,11 @@ async function githubBetaTarball(fetchText) {
 }
 /** 读某个镜像的 beta 分支 package.json 并组装更新提示。 */
 async function checkBetaFromUrl(cur, fetchText, url, source) {
+    /** `package.json` 是小 JSON：主源慢就并发打后备，别让「检查更新」卡在等超时 */
     const res = await fetchText(url, {
         headers: { 'User-Agent': 'qq-bot-roost-updater' },
         signal: AbortSignal.timeout(10000),
-    });
+    }, { race: true });
     if (!res.ok)
         throw new Error(`HTTP ${res.status}`);
     const pkg = await res.json().catch(() => null);

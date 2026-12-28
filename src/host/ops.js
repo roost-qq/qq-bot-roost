@@ -26,6 +26,7 @@ import { suspendPluginWatch } from '../services/plugin-watch.js';
 import { toggleGroupPlugin } from '../plugin/groupscope.js';
 import { scopeOf, levelName, NO_PERM } from '../roles.js';
 import { isChatKind } from './dispatch.js';
+import { registerPluginDev } from './plugin-dev.js';
 const str = (v, d = '') => (v === undefined || v === null ? d : String(v));
 const clamp = (v, d, max) => Math.min(max, Math.max(0, Number(v ?? d) || 0));
 /** 插件 id 白名单：和面板 isSafeId 同口径，防路径穿越 */
@@ -270,7 +271,11 @@ export function registerOps(def, { R, err, log = (() => { }) }) {
             await R.reach.noteSendOk?.({ openid: target });
         }
         else {
-            await R.reach.noteSendError?.({ openid: target, qqCode: Number(p.qqCode) || 0 });
+            await R.reach.noteSendError?.({
+                openid: target,
+                kind: p.kind,
+                qqCode: Number(p.qqCode) || 0,
+            });
         }
         return { ok: true };
     });
@@ -505,4 +510,6 @@ export function registerOps(def, { R, err, log = (() => { }) }) {
     def('plugin.forget', 'manage', '清掉插件状态里的残留开关记录', async (p) => ({
         ok: true, result: await plugins().forget(safeId(p.id, err)),
     }));
+    /** 远程插件源码读写与热加载开发闭环（plugin.dev.read / plugin.dev.write） */
+    registerPluginDev(def, { R, err, log, ensureInList: ensurePluginInList });
 }

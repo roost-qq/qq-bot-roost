@@ -16,9 +16,17 @@
  * 也就是说：**有好友 ≠ 能主动发**。用户可以在资料卡里单独关掉推送。
  * 所以这里必须分两列存，判定时先看好友、再看推送开关。
  *
- * 群聊同理，`GROUP_MSG_REJECT` / `GROUP_MSG_RECEIVE` 是**群的属性**
- * （事件体只有 `group_openid` + `op_member_openid`，没有目标用户），
- * 所以群维度单独一张表，不挂在人身上。
+ * 群聊同理，主动消息开关与接收消息范围是**群的属性**
+ * （事件体只有 `group_openid` + 操作人，没有目标用户），
+ * 所以群维度单独一张表，不挂在人身上。20261218 起旧事件
+ * `GROUP_MSG_REJECT` / `GROUP_MSG_RECEIVE` 下线，群档案拆成两列：
+ *
+ *   - `push`：主动消息开关，来自 `GROUP_BOT_PROACTIVE_MSG_CHANGE` /
+ *     人工标注 / 发送错误
+ *   - `recvScope`：接收消息范围，来自 `GROUP_BOT_RECV_SCOPE_CHANGE`，
+ *     取值 `all` / `only_mention` / `mention_and_context` 或 `null` 未知
+ *
+ * `canGroupPush()` 只依据 `push` 判定，`recvScope` 不改变它的结果。
  *
  * ── 三个值，不是两个 ──
  *
@@ -57,6 +65,41 @@ function tri(v) {
   return null;
 }
 
+/** 群接收消息范围归一：只认官方三值，其余（含旧数据缺失）一律当未知 */
+function normRecvScope(v) {
+  return v === 'all' || v === 'only_mention' || v === 'mention_and_context' ? v : null;
+}
+
+/** 用户维度：发送失败码 → 关系链状态变更（只含语义明确的码） */
+const USER_SEND_FAIL = {
+  40054004: { friend: 0, evidence: 'send:no-friend' },
+  40054013: { c2cPush: 0, evidence: 'send:rejected' },
+  40011028: { friend: 0, c2cPush: 0, evidence: 'send:resource-gone' },
+  40011036: { friend: 0, c2cPush: 0, evidence: 'send:invalid-user' },
+} as Record<number, { friend?: number; c2cPush?: number; evidence: string }>;
+
+/** 群维度：发送失败码 → 置群不可推 + 证据 */
+const GROUP_SEND_FAIL = {
+  40011028: 'send:resource-gone',
+  40034101: 'send:not-member',
+  40034105: 'send:proactive-off',
+} as Record<number, string>;
+
+function applyUserSendFail(u, code) {
+  const fail = USER_SEND_FAIL[code];
+  if (!fail) return;
+  if (fail.friend !== undefined) u.friend = fail.friend;
+  if (fail.c2cPush !== undefined) u.c2cPush = fail.c2cPush;
+  u.evidence = fail.evidence;
+}
+
+function applyGroupSendFail(g, code) {
+  const evidence = GROUP_SEND_FAIL[code];
+  if (!evidence) return;
+  g.push = 0;
+  g.evidence = evidence;
+}
+
 /**
  * @param {object} p
  * @param {string} p.file  reach.json 的路径（每鸟一份）
@@ -82,6 +125,8 @@ export function createReach({ file }) {
       for (const g of (Object.values(groups) as any)) {
         if (!g || typeof g !== 'object') continue;
         g.push = tri(g.push);
+        // 旧数据没有 recvScope 字段，统一补成 null（未知）
+        g.recvScope = normRecvScope(g.recvScope);
       }
       data = { users, groups };
     } catch {
@@ -121,6 +166,25 @@ export function createReach({ file }) {
     if (!id) return null;
     users[id] ??= { friend: null, c2cPush: null, unionOpenid: '', evidence: '', updatedAt: 0 };
     return users[id];
+  }
+
+  /**
+   * 群档案更新公共流程：取档（旧数据补 recvScope）、改字段、记证据与时间、落盘。
+   * meta.by 不传时保留原操作人。
+   */
+  async function applyGroupUpdate(groupOpenid, apply, meta) {
+    const gid = String(groupOpenid ?? '').trim();
+    if (!gid) return false;
+    const d = await load();
+    const g = d.groups[gid] ?? { push: null, recvScope: null, by: '', evidence: '', updatedAt: 0 };
+    if (g.recvScope === undefined) g.recvScope = null;
+    apply(g);
+    if (meta.by !== undefined) g.by = String(meta.by ?? '');
+    g.evidence = meta.evidence;
+    g.updatedAt = Date.now();
+    d.groups[gid] = g;
+    scheduleSave();
+    return true;
   }
 
   /** 超出上限时按 updatedAt 丢最旧的 */
@@ -183,23 +247,28 @@ export function createReach({ file }) {
     },
 
     /**
-     * `GROUP_MSG_REJECT` / `GROUP_MSG_RECEIVE`：群管理员关/开了机器人通知。
+     * `GROUP_BOT_PROACTIVE_MSG_CHANGE`：机器人主动消息开关变更。
      *
      * 存群维度，不存人——事件体里只有 `group_openid` 和操作人，
      * 没有「这个开关对谁生效」的概念，它就是对整个群生效。
+     * 只改 `push` 这一列，不动 `recvScope`（接收消息范围是另一条事件）。
      */
     async noteGroupPush({ groupOpenid, on, by = '' } = {} as any) {
-      const gid = String(groupOpenid ?? '').trim();
-      if (!gid) return false;
-      const d = await load();
-      d.groups[gid] = {
-        push: on ? 1 : 0,
-        by: String(by ?? ''),
-        evidence: on ? 'group_msg_receive' : 'group_msg_reject',
-        updatedAt: Date.now(),
-      };
-      scheduleSave();
-      return true;
+      return applyGroupUpdate(groupOpenid, (g) => {
+        g.push = on ? 1 : 0;
+      }, { evidence: 'group_bot_proactive_msg_change', by });
+    },
+
+    /**
+     * `GROUP_BOT_RECV_SCOPE_CHANGE`：机器人接收消息范围变更。
+     *
+     * 只改 `recvScope` 这一列，不动 `push`（主动消息开关是另一条事件）。
+     * 事件里的 `previous_recv_msg_setting` 由调用方按需传入，不落盘。
+     */
+    async noteGroupRecvScope({ groupOpenid, setting } = {} as any) {
+      return applyGroupUpdate(groupOpenid, (g) => {
+        g.recvScope = normRecvScope(setting);
+      }, { evidence: 'group_bot_recv_scope_change' });
     },
 
     /**
@@ -222,36 +291,53 @@ export function createReach({ file }) {
     /**
      * 主动发送失败了 —— 按 QQ 业务错误码更新状态。
      *
-     * 这些码是官方文档里明写的（`/v2/users/{user_openid}/messages` 错误码表），
+     * 这些码是官方文档里明写的（发送接口错误码表 + 20261218《错误处理与重试策略》），
      * 所以能**精确判定**，不用再靠人猜：
      *
-     *   40054004 无好友关系           → is_friend = 0
-     *   40054006 验证好友关系失败      → 不改状态（官方建议「重试」）
-     *   40054013 用户拒收消息          → c2c_push = 0（对应 C2C_MSG_REJECT）
+     *   40054004 无好友关系           → 用户 friend=0
+     *   40054013 用户拒收消息          → 用户 c2cPush=0（对应 C2C_MSG_REJECT）
+     *   40011028 用户/群已注销或不存在 → 对应用户 friend=0 + c2cPush=0，或群 push=0
+     *   40011036 user_id 无效          → 用户 friend=0 + c2cPush=0
+     *   40034101 机器人非群成员        → 群 push=0
+     *   40034105 群主动消息开关未开    → 群 push=0（证据 send:proactive-off）
+     *   40034145 / 40034146 日上限     → 只记失败时间/码，不置不可达（次日可恢复）
+     *   40054006 验证好友关系失败      → 只记时间（官方建议重试）
      *
      * 其它码（频控 40034100、内容违规 40034006、审核……）**一律不改状态**：
-     * 它们跟「这个人能不能收到」无关，改了就等于一次抖动永久封掉一个人。
+     * 它们跟「这个人/群能不能收到」无关，改了就等于一次抖动永久封掉一个对象。
+     *
+     * 默认按用户维度处理；传 `kind: 'group'`（或 `groupOpenid`）走群维度，
+     * 各码只改自身语义对应的维度（例如用户维度遇到 40034105 只记失败码）。
      *
      * @param {object} p
-     * @param {string} p.openid
+     * @param {string} [p.openid] 用户 openid；群维度可当目标
+     * @param {string} [p.groupOpenid] 群 openid
+     * @param {'c2c'|'group'} [p.kind] 维度；缺省按用户
      * @param {number} p.qqCode QQ 业务错误码（不是 HTTP 状态码）
      */
-    async noteSendError({ openid, qqCode } = {} as any) {
+    async noteSendError({ openid, groupOpenid, kind, qqCode } = {} as any) {
       const d = await load();
+      const code = Number(qqCode) || 0;
+      const targetGroup = String(groupOpenid ?? '').trim();
+      if (kind === 'group' || targetGroup) {
+        const gid = targetGroup || String(openid ?? '').trim();
+        if (!gid) return false;
+        const g = d.groups[gid] ?? { push: null, by: '', evidence: '', updatedAt: 0 };
+        g.lastFailAt = Date.now();
+        g.lastFailCode = code;
+        applyGroupSendFail(g, code);
+        g.updatedAt = Date.now();
+        d.groups[gid] = g;
+        scheduleSave();
+        return true;
+      }
+
       const u = slot(d.users, openid);
       if (!u) return false;
-      const code = Number(qqCode) || 0;
       u.lastFailAt = Date.now();
       u.lastFailCode = code;
-
-      if (code === 40054004) {
-        u.friend = 0;
-        u.evidence = 'send:no-friend';
-      } else if (code === 40054013) {
-        u.c2cPush = 0;
-        u.evidence = 'send:rejected';
-      }
-      // 40054006 只记时间：官方自己都说「请重试」
+      applyUserSendFail(u, code);
+      // 40054006 只记时间：官方自己都说「请重试」；40034145/40034146 日上限次日恢复
       u.updatedAt = Date.now();
       scheduleSave();
       return true;
@@ -305,16 +391,9 @@ export function createReach({ file }) {
      * @param {1|0|null} [p.push]
      */
     async noteGroupManual({ groupOpenid, push } = {} as any) {
-      const gid = String(groupOpenid ?? '').trim();
-      if (!gid) return false;
-      const d = await load();
-      const g = d.groups[gid] ?? { push: null, by: '', evidence: '', updatedAt: 0 };
-      if (push !== undefined) g.push = tri(push);
-      g.evidence = 'manual';
-      g.updatedAt = Date.now();
-      d.groups[gid] = g;
-      scheduleSave();
-      return true;
+      return applyGroupUpdate(groupOpenid, (g) => {
+        if (push !== undefined) g.push = tri(push);
+      }, { evidence: 'manual' });
     },
 
     /**
@@ -333,7 +412,7 @@ export function createReach({ file }) {
     },
 
     /**
-     * 能不能往这个群主动推。
+     * 能不能往这个群主动推。只看 `push` 列，`recvScope` 不影响判定。
      *
      * @returns {{verdict:'yes'|'no'|'unknown', reason?:string}}
      */

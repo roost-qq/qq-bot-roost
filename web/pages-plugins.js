@@ -1179,7 +1179,12 @@ export async function loadLedgerRows() {
             const srcTag = x.source && x.source !== 'gateway' && x.source !== 'webhook'
                 ? (SOURCE_LABEL[x.source] ?? String(x.source))
                 : '';
-            const actor = x.plugin && x.plugin !== '__core' ? x.plugin : (srcTag || x.botId || 'main');
+            /** 账本里 plugin 是内部标识（host / mcp / 插件 id），显示时换成给人看的名字 */
+            const PLUGIN_LABEL = { mcp: 'MCP' };
+            const pluginTag = x.plugin && x.plugin !== '__core'
+                ? (PLUGIN_LABEL[x.plugin] ?? x.plugin)
+                : '';
+            const actor = pluginTag || srcTag || x.botId || 'main';
             const who = x.userName || x.userId || actor;
             /**
              * 发言人：群名片优先（`userName` 现在就是群内昵称），QQ 昵称放第二行。

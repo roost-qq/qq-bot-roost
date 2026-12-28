@@ -25,7 +25,12 @@ import { registerOps } from './ops.js';
 import { registerDev } from './dev.js';
 import { sendOut, receivedAtOf, isChatKind, CHAT_KINDS, HOST_PLUGIN } from './dispatch.js';
 import { withMediaPaths } from './media-path.js';
+import { builtinMethodSchema, normalizeMethodParams, resolveMessageTarget, compileEventFilter } from './method-schemas.js';
 export const HOST_PROTOCOL = 1;
+/** 查某个 QQApi 方法的风险级别（read / write / danger），供 MCP 确认策略与 UI 展示复用 */
+export function qqApiRisk(name) {
+    return QQ_RISK.get(String(name)) ?? 'write';
+}
 /** 带 code 的错误：协议层要把它变成 res.error，不能只给一句 message */
 export class HostError extends Error {
     constructor(code, message, http = 400) {
@@ -109,16 +114,18 @@ const QQ_DENY = new Set([
 /** 官方端点标 `internal:true` 的方法：面板不许调，协议也不许绕过去 */
 const QQ_INTERNAL_APIS = new Set(OFFICIAL_ENDPOINTS.filter((e) => e.internal && e.api).map((e) => e.api));
 /**
- * `qq.call` 额外拒绝的方法。分三类：
+ * `qq.call` 额外拒绝的方法。分四类：
  *  - 路径型上传：宿主在另一台机器，传框架本机路径等于让它读任意文件，
  *    跨进程请走 media.upload / media.markdownImage（它们也做 scene / 预检）。
  *  - 改了框架状态却不落盘：setGroupInvited / setMediaPlaceholderSpace 走 config.set。
  *  - takeSeq：抢被动回复序号，会让框架自己的回复撞 40054005。
+ *  - 官方已废弃的子频道公告：不得经 `/api/qq/call` 绕过白名单调用。
  */
 const QQ_BLOCKED_APIS = new Set([
     ...QQ_INTERNAL_APIS,
     'uploadLocalFile', 'uploadLocalFileSharded', 'uploadMarkdownImage',
     'setGroupInvited', 'setMediaPlaceholderSpace', 'takeSeq',
+    'postChannelAnnounces', 'deleteChannelAnnounces',
 ]);
 /** api 方法名 → 最严风险档（未登记端点的辅助方法按 write 处理） */
 const QQ_RISK = (() => {
@@ -201,9 +208,9 @@ export function commandsSnapshot(R, opts = {}) {
  * @param {()=>object} p.getState 协议层自己的状态快照
  * @param {(m:string)=>void} [p.log]
  */
-export function createMethods({ runtime: R, getState, log = (() => { }), extBridge = null }) {
+export function createMethods({ runtime: R, getState, log = (() => { }), extBridge = null, onSubscribeEvents = null }) {
     const table = new Map();
-    const def = (name, scope, desc, run) => table.set(name, { name, scope, desc, run });
+    const def = (name, scope, desc, run, parameters = null) => table.set(name, { name, scope, desc, run, parameters });
     /**
      * 插件注册的工具投影成一等协议方法的前缀。
      *
@@ -319,7 +326,11 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
             throw notReady('账本未就绪');
         return await R.ledger.recent({
             chatId: str(p.chatId),
+            kind: str(p.kind),
             limit: Math.max(1, Math.min(200, Number(p.limit) || 50)),
+            beforeSeq: Math.max(0, Number(p.beforeSeq) || 0),
+            offset: Math.max(0, Number(p.offset) || 0),
+            withPeople: p.withPeople === true,
         });
     });
     /**
@@ -619,78 +630,12 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
             return { ok: false, message: String(e?.message || e) };
         }
     });
-    def('msg.send', 'message', '发文本/富媒体；带 clientMsgId 时 5 分钟内幂等', async (p) => {
-        if (!R.api)
-            throw notReady('官方接口未就绪（机器人还没连上）');
-        const kind = isChatKind(p.kind) ? p.kind : '';
-        const chatId = str(p.chatId);
-        if (!chatId || !kind)
-            throw bad(`要给 chatId，kind 只能是 ${CHAT_KINDS.join(' / ')}`);
-        const text = str(p.content);
-        /**
-         * 富媒体（图文卡片 / markdown / 图片 / ark）**本来就不带正文**：
-         * `buildSendPayload()` 见到 card 会自己算 msg_type=8、并把 content 清空。
-         *
-         * 这里以前只认 text / msgId / eventId，于是「扩展直发一张官方卡片」
-         * 在协议层就被 400 挡掉：宿主 `narrowMsgSend` 明确不许扩展自报
-         * msgId / eventId（防伪造被动窗口），纯卡片永远凑不齐这三个条件，
-         * 表现出来就是面板上点「现在分享」毫无反应。
-         */
-        const hasRich = ['markdown', 'keyboard', 'media', 'card', 'ark']
-            .some((k) => p[k] !== undefined && p[k] !== null);
-        if (!text && !p.msgId && !p.eventId && !hasRich) {
-            throw bad('content / msgId / eventId / 富媒体至少给一个');
-        }
-        const cid = str(p.clientMsgId).slice(0, 120);
-        sweepSent();
-        if (cid && sent.has(cid))
-            return { ...sent.get(cid).data, deduped: true };
-        /**
-         * **必须传 camelCase**：`api.sendGroup` 内部走 `buildSendPayload()`，
-         * 它解构的是 `msgId / eventId / msgSeq / msgType`，snake_case 会被整个丢掉。
-         * 传成 `msg_id` 的后果很隐蔽——消息照样发出去，但被动回复退化成主动消息，
-         * 白白吃掉主动额度，还可能撞频次限制。
-         *
-         * 富媒体字段按白名单透传：发图 / 发卡片是日常能力，不该为了它去开
-         * `qq.call` 的 manage 权限。msgType 交给 buildSendPayload 按 markdown/ark/card
-         * 自己算，这里只给默认值。
-         */
-        const body = { content: text, msgType: Number(p.msgType) || 0 };
-        if (p.msgId)
-            body.msgId = str(p.msgId);
-        if (p.eventId)
-            body.eventId = str(p.eventId);
-        if (p.msgSeq !== undefined)
-            body.msgSeq = Number(p.msgSeq);
-        /** 4.6 互动召回：必须 camelCase，buildSendPayload 才认得 */
-        if (p.isWakeup === true)
-            body.isWakeup = true;
-        for (const k of ['markdown', 'keyboard', 'media', 'card', 'ark', 'messageReference']) {
-            if (p[k] !== undefined)
-                body[k] = p[k];
-        }
-        /**
-         * 走 `sendOut`（即 `R.outbound`），不是直连 `R.api`。
-         *
-         * 直连会绕开限速、主动额度、离线判断、被动窗口、审核识别和投递账本——
-         * ai-chat 的 `/r/send` 上也写着同一条警告。具体分工见 `dispatch.js`。
-         */
-        const r = await sendOut({
-            R, log, kind, chatId, payload: body,
-            receivedAt: receivedAtOf(R, p),
-            requestId: str(p.requestId).slice(0, 120),
-        });
-        const data = {
-            id: r.id,
-            /** 保留 `msgId` 字段名：老调用方（和既有测试）读的是这个名字 */
-            msgId: r.id,
-            ...(r.pending ? { pending: true } : {}),
-            ...(r.requestId ? { requestId: r.requestId } : {}),
-            ...(r.reused ? { reused: true } : {}),
-        };
-        if (cid)
-            sent.set(cid, { at: Date.now(), data });
-        return data;
+    def('msg.send', 'message', '发文本/富媒体；支持 eventId/msgId 账本自动定位会话；带 clientMsgId 时 5 分钟内幂等', (p, ctx) => runSendCommon(p, {}, ctx));
+    def('msg.reply', 'message', '按原消息 msgId / eventId 一键引用/被动回复（自动定位会话，防串群）', async (p, ctx) => {
+        const anchor = str(p.msgId || p.eventId);
+        if (!anchor)
+            throw bad('msg.reply 要给 msgId 或 eventId');
+        return await runSendCommon({ ...p, msgId: str(p.msgId), eventId: str(p.eventId) }, { forceReplyMsgId: str(p.msgId) }, ctx);
     });
     def('msg.retract', 'message', '撤回一条消息（不给 kind 时按账本推断）', async (p) => {
         if (!R.api)
@@ -713,7 +658,7 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 : kind === 'guild' ? api.retractChannelMessage(chatId, msgId)
                     : api.retractDmMessage(chatId, msgId));
     });
-    def('msg.stream', 'message', '发一片流式消息（只支持单聊；自动占用并复用 msg_seq）', async (p) => {
+    def('msg.stream', 'message', '发一片流式消息（只支持单聊；自动占用并复用 msg_seq）', async (p, ctx) => {
         if (!R.api)
             throw notReady('官方接口未就绪');
         /**
@@ -782,7 +727,7 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                     target: openid,
                     content,
                     payload: { content },
-                    plugin: HOST_PLUGIN,
+                    plugin: ctx?.via === 'mcp' ? 'mcp' : HOST_PLUGIN,
                     source: 'host',
                     id: sid || key,
                 });
@@ -798,6 +743,75 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
         if (!id)
             throw bad('要给 msgId');
         return (await R.ledger?.get?.(id)) ?? null;
+    });
+    const runSendCommon = async (p, opts = {}, ctx = {}) => {
+        if (!R.api)
+            throw notReady('官方接口未就绪（机器人还没连上）');
+        /** 显式 kind+chatId 直接用；只给 eventId/msgId 时从账本反查；会话冲突拒绝防串群 */
+        const target = resolveMessageTarget(R, p);
+        const { kind, chatId } = target;
+        const text = str(p.content);
+        const hasRich = ['markdown', 'keyboard', 'media', 'card', 'ark']
+            .some((k) => p[k] !== undefined && p[k] !== null);
+        if (!text && !target.msgId && !target.eventId && !hasRich) {
+            throw bad('content / msgId / eventId / 富媒体至少给一个');
+        }
+        const cid = str(p.clientMsgId).slice(0, 120);
+        sweepSent();
+        if (cid && sent.has(cid))
+            return { ...sent.get(cid).data, deduped: true };
+        /** 必须 camelCase：buildSendPayload 只认 msgId / eventId / msgSeq */
+        const body = { content: text, msgType: Number(p.msgType) || 0 };
+        if (target.msgId)
+            body.msgId = target.msgId;
+        if (target.eventId)
+            body.eventId = target.eventId;
+        if (opts.forceReplyMsgId && !body.msgId)
+            body.msgId = opts.forceReplyMsgId;
+        if (p.msgSeq !== undefined)
+            body.msgSeq = Number(p.msgSeq);
+        if (p.isWakeup === true)
+            body.isWakeup = true;
+        for (const k of ['markdown', 'keyboard', 'media', 'card', 'ark', 'messageReference']) {
+            if (p[k] !== undefined)
+                body[k] = p[k];
+        }
+        if (p.dry === true) {
+            return { dry: true, ok: true, kind, chatId, msgId: body.msgId ?? null, payload: body };
+        }
+        /** 统一走 outbound：限速、被动窗口、离线判断、投递账本都在这一层 */
+        const r = await sendOut({
+            R, log, kind, chatId, payload: body,
+            receivedAt: target.receivedAt || receivedAtOf(R, p),
+            requestId: str(p.requestId).slice(0, 120),
+            via: ctx?.via,
+        });
+        const data = {
+            id: r.id,
+            msgId: r.id,
+            kind,
+            chatId,
+            ...(r.pending ? { pending: true } : {}),
+            ...(r.requestId ? { requestId: r.requestId } : {}),
+            ...(r.reused ? { reused: true } : {}),
+        };
+        if (cid)
+            sent.set(cid, { at: Date.now(), data });
+        return data;
+    };
+    def('events.subscribe', 'read', '设置当前长连接（WS/SSE）的事件过滤（kinds/events/chatIds；includeOutbound:true 可选订阅机器人出站消息，默认不推），reset:true 清除', async (p, ctx) => {
+        const compiled = compileEventFilter(p);
+        const cid = Number(ctx?.connectionId ?? ctx?.clientId) || 0;
+        const applied = typeof onSubscribeEvents === 'function'
+            ? Boolean(onSubscribeEvents(cid, compiled)) : false;
+        return {
+            ok: true,
+            applied,
+            filter: compiled
+                ? { kinds: compiled.kinds, events: compiled.events, chatIds: compiled.chatIds, includeOutbound: compiled.includeOutbound }
+                : { kinds: [], events: [], chatIds: [], includeOutbound: false },
+            ...(!applied ? { hint: '当前请求未绑定长连接（HTTP 单次 POST 无持久流），过滤未挂载；请用 WS /events 连接内调用' } : {}),
+        };
     });
     /* ---------------- 群管 ----------------
      *
@@ -1711,10 +1725,14 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 name: TOOL_PREFIX + name,
                 scope,
                 desc: `[插件工具·${str(t.pluginName || t.pluginId)}] ${str(t.description || name).slice(0, 200)}`,
-                parameters: t.parameters ?? null,
+                parameters: (t.parameters && typeof t.parameters === 'object') ? t.parameters : { type: 'object', properties: {} },
                 dynamic: true,
                 run: async (p) => {
-                    const args = p?.args && typeof p.args === 'object' && !Array.isArray(p.args) ? p.args : p;
+                    const clean = { ...(p && typeof p === 'object' ? p : {}) };
+                    delete clean.msg;
+                    const args = p?.args && typeof p.args === 'object' && !Array.isArray(p.args)
+                        ? p.args
+                        : clean;
                     validateToolArgs(t.parameters, args);
                     const result = await callPluginTool(name, args, p?.msg ?? {});
                     return { tool: name, pluginId: str(t.pluginId), result: result ?? null };
@@ -1735,7 +1753,7 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
         return [...table.values(), ...dynamicMethods().values()]
             .map(({ name, scope, desc, parameters }) => ({
             name, scope, desc,
-            ...(parameters ? { parameters } : {}),
+            parameters: parameters ?? builtinMethodSchema(name),
         }));
     }
     return {
@@ -1763,12 +1781,15 @@ export function createMethods({ runtime: R, getState, log = (() => { }), extBrid
                 else
                     throw bad('params 必须是对象');
             }
+            params = normalizeMethodParams(key, params);
             try {
                 return await m.run(params, ctx);
             }
             catch (e) {
                 if (e instanceof HostError)
                     throw e;
+                if (e?.name === 'ParamError')
+                    throw new HostError(str(e.code, 'BAD_PARAMS'), str(e?.message ?? e), Number(e.http) || 400);
                 throw new HostError('INTERNAL', str(e?.message ?? e), 500);
             }
         },

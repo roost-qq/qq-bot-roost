@@ -1244,6 +1244,15 @@ async function testDashboard() {
 
 await testDashboard();
 
+async function checkBotStatePublic(api) {
+  try {
+    await api.getBotGroupState('g');
+    check('群管: getBotGroupState 公开可用', false, '居然连上了');
+  } catch (e) {
+    check('群管: getBotGroupState 公开可用', !/未开启/.test(e.message), e.message.slice(0, 40));
+  }
+}
+
 /* ---------- 群管接口与内邀闸门 ---------- */
 
 async function testGroupManage() {
@@ -1294,9 +1303,8 @@ async function testGroupManage() {
     }
   }
 
-  // bot_state 是**内邀**接口（官方文档标注 11253 仅白名单机器人可用），
-  // 早期版本把它归类成公开是错的，这里锁住正确行为
-  await expectThrow('群管: getBotGroupState 默认拒绝', () => api.getBotGroupState('g'));
+  // bot_state 官方 20261211 起已公开（30 QPS），不再受内邀闸门限制
+  await checkBotStatePublic(api);
 
   // 配置默认值：invited 必须是 false
   const { loadBotConfig } = await import('../src/config.js');
@@ -3938,6 +3946,24 @@ await testUpdaterRestartHint();
     'GROUP_MESSAGE_CREATE 不再被标成「文档未列出」',
     EVENTS.GROUP_MESSAGE_CREATE?.doc !== false,
   );
+
+  // 20261218：GROUP_MSG_RECEIVE / GROUP_MSG_REJECT 下线，合并为 GROUP_BOT_RECV_SCOPE_CHANGE
+  const gone = ['GROUP_MSG_REJECT', 'GROUP_MSG_RECEIVE'].filter((n) => isKnownEvent(n));
+  check('已下线事件已从事件表移除', gone.length === 0, gone.join(','));
+
+  const fresh = [
+    'GROUP_BOT_RECV_SCOPE_CHANGE',
+    'GROUP_BOT_PROACTIVE_MSG_CHANGE',
+    'GROUP_MEMBER_ROLE_CHANGE',
+    'GROUP_BOT_PERMISSION_CHANGE',
+  ];
+  const lackFresh = fresh.filter((n) => !isKnownEvent(n));
+  check('20261211 群机器人状态事件已登记', lackFresh.length === 0, lackFresh.join(','));
+  check(
+    '新 4 事件挂在 GROUP_AND_C2C_EVENT（不新增 intents 位）',
+    fresh.every((n) => EVENTS[n]?.intent === 'GROUP_AND_C2C_EVENT' && EVENTS[n]?.group === '群聊'),
+    fresh.map((n) => `${n}=${EVENTS[n]?.intent}/${EVENTS[n]?.group}`).join(','),
+  );
 }
 
 /* ---------- 19. 发送报文：引用 / event_id / markdown 互斥 ---------- */
@@ -4159,6 +4185,39 @@ await testUpdaterRestartHint();
     caps.filter((c) => c.api === 'uploadMedia').length === 1,
   );
 
+  // 已下线接口：方法、端点、白名单、能力清单全部清掉
+  const offline = [
+    'postGuildAnnounces',
+    'deleteGuildAnnounces',
+    'getSchedules',
+    'getSchedule',
+    'postSchedule',
+    'patchSchedule',
+    'deleteSchedule',
+  ];
+  const stillCallable = offline.filter((n) => CALLABLE_METHODS.has(n));
+  check('白名单: 已下线 7 接口不可调', stillCallable.length === 0, stillCallable.join(','));
+  const offlineEps = OFFICIAL_ENDPOINTS.filter(
+    (e) => /\/schedules(\/|$)/.test(e.path) || /^\/guilds\/\{guild_id\}\/announces/.test(e.path),
+  );
+  check('端点清单: 已下线日程/频道公告已移除', offlineEps.length === 0, offlineEps.map((e) => e.path).join(','));
+  const announceEps = OFFICIAL_ENDPOINTS.filter(
+    (e) => e.api === 'postChannelAnnounces' || e.api === 'deleteChannelAnnounces',
+  );
+  check(
+    '端点清单: 子频道公告仍登记且标 deprecated',
+    announceEps.length === 2 && announceEps.every((e) => e.deprecated === true),
+    announceEps.map((e) => `${e.api}:${e.deprecated}`).join(','),
+  );
+  check(
+    '白名单: 已废弃子频道公告不可调',
+    !CALLABLE_METHODS.has('postChannelAnnounces') && !CALLABLE_METHODS.has('deleteChannelAnnounces'),
+  );
+  check(
+    '能力清单: 不含已废弃端点',
+    !caps.some((c) => c.api === 'postChannelAnnounces' || c.api === 'deleteChannelAnnounces'),
+  );
+
   check(
     '参数: target + 对象',
     JSON.stringify(buildCallArgs({ __target: 'g1', content: 'hi' })) === JSON.stringify(['g1', { content: 'hi' }]),
@@ -4217,6 +4276,44 @@ await testUpdaterRestartHint();
     fallbackRuntime: boom,
   });
   check('调用: 官方错误码翻成人话', c6.code === 502 && /超限/.test(c6.body.error) && c6.body.code === 40034128);
+
+  const hintCases = {
+    40034105: /群主动消息开关/,
+    40034145: /1000/,
+    40034146: /1000/,
+    40011028: /关系链失效/,
+    40034101: /关系链失效/,
+    40011036: /关系链失效/,
+    40054004: /好友关系/,
+    40054013: /拒收/,
+    40011027: /凭证/,
+    40064004: /2 分钟/,
+    40064009: /其他成员撤回/,
+    40064010: /机器人自己撤回/,
+    40062003: /权限/,
+  };
+  for (const [code, re] of Object.entries(hintCases)) {
+    const rt = {
+      id: `h${code}`,
+      api: {
+        sendGroup: async () => {
+          const e = new Error('raw');
+          e.code = Number(code);
+          throw e;
+        },
+      },
+    };
+    const r = await handleQqCall({
+      runtimes: [rt],
+      body: { method: 'sendGroup', args: { __target: 'g' } },
+      fallbackRuntime: rt,
+    });
+    check(
+      `调用: ${code} 有可操作提示`,
+      r.code === 502 && r.body.code === Number(code) && re.test(r.body.error),
+      r.body.error,
+    );
+  }
 
   const c7 = await handleQqCall({ runtimes: [], body: { method: 'getMe' }, fallbackRuntime: null });
   check('调用: 没有可用机器人时报 503', c7.code === 503);
@@ -4885,6 +4982,99 @@ await testPageTokenPatch();
   }
 }
 
+/* ---------- 撤回错误码文案 ---------- */
+{
+  const net = await import('node:net');
+  const port = await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const picked = probe.address().port;
+      probe.close((e) => (e ? reject(e) : resolve(picked)));
+    });
+  });
+  const { startWebServer } = await import('../src/web/server.js');
+  const KEY = 'test-panel-secret-abc123';
+  const errOf = (code) => Object.assign(new Error('raw'), { code });
+  const rt = {
+    id: 't1',
+    api: {
+      retractGroupMessage: async (_target, msgId) => {
+        if (msgId === 'm9') throw errOf('40064009');
+        if (msgId === 'm10') throw errOf('40064010');
+        if (msgId === 'm3') throw errOf('40062003');
+        if (msgId === 'm4') throw errOf('40064004');
+        return {};
+      },
+      retractC2CMessage: async () => ({}),
+    },
+  };
+  const svc = await startWebServer({
+    globalCfg: {
+      webui: {
+        host: '127.0.0.1',
+        port,
+        accessKey: KEY,
+        loginPassword: '',
+        portTries: 1,
+        openBrowser: false,
+      },
+    },
+    runtimes: [rt],
+    saveBotConfig: async () => {},
+    saveGlobalConfig: async () => {},
+    onBotAdd: async () => {},
+    onBotRemove: async () => {},
+    onShutdown: async () => {},
+    mock: true,
+  });
+  try {
+    const call = async (messageId) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/ledger/recall`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Access-Key': KEY },
+        body: JSON.stringify({ target: 'g1', messageId, scene: 'group' }),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const r9 = await call('m9');
+    check(
+      '撤回: 40064009 返回已被其他成员撤回',
+      r9.status === 400 && r9.body.code === '40064009' &&
+        r9.body.error === '这条消息已被其他成员撤回，无需再撤',
+      JSON.stringify(r9),
+    );
+    const r10 = await call('m10');
+    check(
+      '撤回: 40064010 返回已被机器人自己撤回',
+      r10.status === 400 && r10.body.code === '40064010' &&
+        r10.body.error === '这条消息已被机器人自己撤回，不能重复撤回',
+      JSON.stringify(r10),
+    );
+    const r3 = await call('m3');
+    check(
+      '撤回: 40062003 文案保留',
+      r3.body.error === '机器人不是群管理员，只能撤回自己发的消息',
+      JSON.stringify(r3),
+    );
+    const r4 = await call('m4');
+    check(
+      '撤回: 40064004 文案保留',
+      r4.body.error === '这条消息发出超过 2 分钟，官方不允许再撤回',
+      JSON.stringify(r4),
+    );
+  } catch (e) {
+    check('撤回: 错误码文案测试', false, e?.stack || e?.message || String(e));
+  } finally {
+    await new Promise((resolve) => {
+      if (!svc.server.listening) return resolve();
+      svc.server.once('close', resolve);
+      svc.close();
+    }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 /* ---------- Gitee 拉不到的文件从 GitHub 补回 ---------- */
 
 /**
@@ -5014,6 +5204,8 @@ async function testReach() {
   const r6b = await reach.canC2C('u6');
   check('reach: 40054013 → 用户拒收', r6b.reason === 'reach:push-off', JSON.stringify(r6b));
 
+  await testReachSendErrors(reach);
+
   // 频控/内容违规这类跟「能不能收到」无关，不能改状态
   await reach.noteFriendAdd({ openid: 'u7' });
   await reach.noteSendError({ openid: 'u7', qqCode: 40034100 });
@@ -5074,6 +5266,91 @@ async function testReach() {
 }
 
 await testReach();
+
+/** 群档案两列语义：push（主动消息开关）与 recvScope（接收消息范围）互不覆盖 */
+async function testReachGroupColumns() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'roost-reach-cols-'));
+  const file = path.join(dir, 'reach.json');
+  const reach = createReach({ file });
+  await reach.noteGroupPush({ groupOpenid: 'g1', on: false, by: 'op1' });
+  let g = (await reach.snapshot()).groups.g1;
+  check('reach: 群推送证据用新事件名', g.evidence === 'group_bot_proactive_msg_change', JSON.stringify(g));
+  check('reach: 新群 recvScope 初始为 null', g.recvScope === null, JSON.stringify(g));
+  await reach.noteGroupRecvScope({ groupOpenid: 'g1', setting: 'only_mention', previous: 'all' });
+  g = (await reach.snapshot()).groups.g1;
+  check('reach: 接收范围更新不覆盖 push', g.push === 0, JSON.stringify(g));
+  check('reach: recvScope 写入官方三值', g.recvScope === 'only_mention', JSON.stringify(g));
+  check('reach: canGroupPush 只按 push 判定', (await reach.canGroupPush('g1')).verdict === 'no');
+  await reach.noteGroupRecvScope({ groupOpenid: 'g1', setting: 'all' });
+  g = (await reach.snapshot()).groups.g1;
+  check('reach: recvScope 变更后 push 仍保持', g.push === 0, JSON.stringify(g));
+  await reach.noteGroupPush({ groupOpenid: 'g5', on: true, by: 'op5' });
+  await reach.noteGroupRecvScope({ groupOpenid: 'g5', setting: 'mention_and_context' });
+  g = (await reach.snapshot()).groups.g5;
+  check('reach: push 更新不清掉 recvScope', g.recvScope === 'mention_and_context', JSON.stringify(g));
+  check('reach: push=1 时 canGroupPush 可推', (await reach.canGroupPush('g5')).verdict === 'yes');
+  await reach.noteGroupRecvScope({ groupOpenid: 'g6', setting: 'only_mention' });
+  g = (await reach.snapshot()).groups.g6;
+  check('reach: 只有 recvScope 的新群 push 仍未知', g.push === null, JSON.stringify(g));
+  await reach.noteGroupRecvScope({ groupOpenid: 'g6', setting: 'bogus' });
+  g = (await reach.snapshot()).groups.g6;
+  check('reach: 未知 recvScope 取值归一为 null', g.recvScope === null, JSON.stringify(g));
+
+  // 旧数据没有 recvScope 字段 → 归一为 null，不影响已有 push
+  await reach.flush();
+  const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+  delete raw.groups.g1.recvScope;
+  await fs.writeFile(file, JSON.stringify(raw), 'utf8');
+  const legacy = createReach({ file });
+  g = (await legacy.snapshot()).groups.g1;
+  check('reach: 旧数据无 recvScope 时为 null', g.recvScope === null, JSON.stringify(g));
+  check('reach: 旧数据 push 保持', g.push === 0, JSON.stringify(g));
+  await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+}
+
+await testReachGroupColumns();
+
+/** 6c) 20261218 关系链失效 / 群开关 / 日上限（从 testReach 拆出，控制单函数复杂度） */
+async function testReachSendErrors(reach) {
+  await reach.noteFriendAdd({ openid: 'u9' });
+  await reach.noteSendError({ openid: 'u9', qqCode: 40011028 });
+  const r9 = await reach.canC2C('u9');
+  check('reach: 40011028 → 关系链失效不可发', r9.verdict === 'no', JSON.stringify(r9));
+  check('reach: 40011028 保留失败码证据', (await reach.get('u9'))?.lastFailCode === 40011028);
+
+  await reach.noteFriendAdd({ openid: 'u10' });
+  await reach.noteSendError({ openid: 'u10', qqCode: 40011036 });
+  const r10 = await reach.canC2C('u10');
+  check('reach: 40011036 → user_id 无效不可发', r10.verdict === 'no', JSON.stringify(r10));
+
+  // 日上限只记失败码，不置不可达（次日可恢复）
+  await reach.noteFriendAdd({ openid: 'u11' });
+  await reach.noteSendError({ openid: 'u11', qqCode: 40034145 });
+  const r11 = await reach.canC2C('u11');
+  const u11 = await reach.get('u11');
+  check('reach: 40034145 日上限不置不可达', r11.verdict === 'yes' && u11?.lastFailCode === 40034145, JSON.stringify(r11));
+
+  // 群维度：40034105 / 40034101 / 40011028 置群不可推，40034146 只记失败码
+  await reach.noteGroupPush({ groupOpenid: 'g4', on: true, by: 'op' });
+  await reach.noteSendError({ openid: 'g4', kind: 'group', qqCode: 40034105 });
+  const g4 = await reach.canGroupPush('g4');
+  const s4 = await reach.snapshot();
+  check('reach: 40034105 → 群主动开关未开', g4.verdict === 'no' && s4.groups.g4?.evidence === 'send:proactive-off');
+
+  await reach.noteGroupPush({ groupOpenid: 'g5', on: true, by: 'op' });
+  await reach.noteSendError({ openid: 'g5', kind: 'group', qqCode: 40034101 });
+  check('reach: 40034101 → 机器人非群成员', (await reach.canGroupPush('g5')).verdict === 'no');
+
+  await reach.noteGroupPush({ groupOpenid: 'g7', on: true, by: 'op' });
+  await reach.noteSendError({ openid: 'g7', kind: 'group', qqCode: 40011028 });
+  check('reach: 群 40011028 → 资源不存在不可推', (await reach.canGroupPush('g7')).verdict === 'no');
+
+  await reach.noteGroupPush({ groupOpenid: 'g6', on: true, by: 'op' });
+  await reach.noteSendError({ openid: 'g6', kind: 'group', qqCode: 40034146 });
+  const g6 = await reach.canGroupPush('g6');
+  const s6 = await reach.snapshot();
+  check('reach: 群日上限不置不可达', g6.verdict === 'yes' && s6.groups.g6?.lastFailCode === 40034146);
+}
 
 /* ---------------- 事件账本 ---------------- */
 
@@ -5595,6 +5872,129 @@ async function testDelivery() {
 await testDelivery();
 
 await testBackfillFromGitHub();
+
+/* ---------- 24. P2 新增接口能力（群公告 / admin_permissions / 群消息私聊回复） ---------- */
+{
+  const { OFFICIAL_ENDPOINTS, CALLABLE_METHODS, capabilityList } = await import('../src/endpoints.js');
+  const { QQApi } = await import('../src/api.js');
+  const { buildMessage } = await import('../src/message.js');
+
+  // 端点登记与白名单
+  const ep = OFFICIAL_ENDPOINTS.find((e) => e.api === 'getGroupAnnounces');
+  check(
+    '061 端点: 群公告列表已登记且可调',
+    ep?.method === 'GET' &&
+      ep?.path === '/v2/groups/{group_openid}/announces' &&
+      ep?.group === '群·信息' &&
+      CALLABLE_METHODS.has('getGroupAnnounces') &&
+      capabilityList().some((c) => c.api === 'getGroupAnnounces' && c.risk === 'read'),
+  );
+
+  // 打桩 fetch：getGroupAnnounces 参数夹取与 query 拼接
+  const fetchCalls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url: String(url), method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
+    return new Response(JSON.stringify({ announces: [], next_cursor: '' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const api = new QQApi({ tokenManager: { get: async () => 'tok', appId: 'app' }, baseUrl: 'https://api.bot.qq.com' });
+    await api.getGroupAnnounces('G1');
+    check(
+      '061 群公告: 默认 limit=10 且不带 cursor',
+      fetchCalls[0].url === 'https://api.bot.qq.com/v2/groups/G1/announces?limit=10',
+      fetchCalls[0].url,
+    );
+    await api.getGroupAnnounces('G1', { cursor: 'c1', limit: 99 });
+    check('061 群公告: limit 上限夹到 50 且带 cursor',
+      fetchCalls[1].url === 'https://api.bot.qq.com/v2/groups/G1/announces?cursor=c1&limit=50',
+      fetchCalls[1].url);
+    await api.getGroupAnnounces('G1', { limit: 0 });
+    check('061 群公告: limit 下限夹到 1', fetchCalls[2].url.endsWith('?limit=1'), fetchCalls[2].url);
+    await api.getGroupAnnounces('G1', { limit: 'abc' });
+    check('061 群公告: 非数字 limit 回默认 10', fetchCalls[3].url.endsWith('?limit=10'), fetchCalls[3].url);
+    await api.getGroupAnnounces('G1', { limit: '' });
+    check('061 群公告: 空串 limit 回默认 10', fetchCalls[4].url.endsWith('?limit=10'), fetchCalls[4].url);
+    await api.getGroupAnnounces('G1', null);
+    check('061 群公告: 第二参数为 null 不抛错且用默认值', fetchCalls[5].url.endsWith('?limit=10'), fetchCalls[5].url);
+
+    // admin_permissions 解析与缓存 / 按群失效
+    let botStateHits = 0;
+    const api2 = new QQApi({ tokenManager: { get: async () => 'tok', appId: 'app' }, baseUrl: 'https://api.bot.qq.com' });
+    api2.getBotGroupState = async (gid) => {
+      botStateHits += 1;
+      if (gid === 'G1') {
+        return {
+          member_role: 'admin',
+          group_authorized: true,
+          admin_permissions: ['remove_member', 'at_all_members'],
+        };
+      }
+      return { member_role: 'owner', group_authorized: false, admin_permissions: { recall_others_message: true } };
+    };
+    const p1 = await api2.groupAdminPermissions('G1');
+    check(
+      '061 权限: admin_permissions 数组解析 + group_authorized',
+      p1?.removeMember === true && p1?.recallOthersMessage === false &&
+        p1?.atAllMembers === true && p1?.groupAuthorized === true,
+      JSON.stringify(p1),
+    );
+    const p1b = await api2.groupAdminPermissions('G1');
+    check('061 权限: 二次查询命中缓存', botStateHits === 1 && p1b?.removeMember === true, `hits=${botStateHits}`);
+    const p2 = await api2.groupAdminPermissions('G2');
+    check(
+      '061 权限: admin_permissions 对象形态也认',
+      p2?.removeMember === false && p2?.recallOthersMessage === true && p2?.groupAuthorized === false,
+      JSON.stringify(p2),
+    );
+    const role = await api2.canManageGroup('G1');
+    check('061 权限: member_role 判定保持不变', role.ok === true && role.role === 'admin');
+    const removed = api2.invalidateRoleCache('G1');
+    check(
+      '061 权限: invalidateRoleCache 只删目标群',
+      removed === true && api2.roleCache.has('G1') === false && api2.roleCache.has('G2') === true,
+    );
+    await api2.groupAdminPermissions('G1');
+    check('061 权限: 失效后重新查询', botStateHits === 3, `hits=${botStateHits}`);
+    check('061 权限: 无相关字段时返回 null', (await api2.groupAdminPermissions('')) === null);
+
+    // 群消息 msg_id 私聊回复：真实 QQApi + 打桩 fetch 验证 URL/body/共用 msg_seq
+    fetchCalls.length = 0;
+    const api3 = new QQApi({ tokenManager: { get: async () => 'tok', appId: 'app' }, baseUrl: 'https://api.bot.qq.com' });
+    const msg = buildMessage(
+      'GROUP_AT_MESSAGE_CREATE',
+      {
+        id: 'MSG-1',
+        content: 'hi',
+        group_openid: 'G9',
+        author: { member_openid: 'MEM1', id: 'USER9', user_openid: 'USER9' },
+      },
+      { api: api3, cfg: { commandPrefix: '/' }, outbound: null, session: null, identity: null },
+    );
+    await msg.replyPrivate('私聊回你');
+    check(
+      '061 私聊回复: 发往 /v2/users/{openid}/messages 且带 msg_id',
+      fetchCalls[0]?.url === 'https://api.bot.qq.com/v2/users/USER9/messages' &&
+        fetchCalls[0].body?.msg_id === 'MSG-1' &&
+        fetchCalls[0].body?.msg_seq === 1 &&
+        fetchCalls[0].body?.content === '私聊回你',
+      JSON.stringify(fetchCalls[0]),
+    );
+    await msg.replyPrivate('再回一条');
+    check('061 私聊回复: 同一 msg_id 的 msg_seq 递增', fetchCalls[1]?.body?.msg_seq === 2, JSON.stringify(fetchCalls[1]?.body));
+    await api3.sendGroup('G9', { content: '群里回', msgId: 'MSG-1' });
+    check(
+      '061 私聊回复: 与群内回复共用同一 msg_seq 计数',
+      fetchCalls[2]?.url === 'https://api.bot.qq.com/v2/groups/G9/messages' && fetchCalls[2]?.body?.msg_seq === 3,
+      JSON.stringify(fetchCalls[2]),
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+}
 
 /* ---------- 汇总 ---------- */
 await cleanQuotaLedger();

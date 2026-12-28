@@ -388,6 +388,22 @@ export const BOT_DEFAULTS = {
         /** 断线补拉的环形缓冲：条数与保留时长 */
         historyLimit: 200,
         historyTtlMs: 3_600_000,
+        /** MCP 内建服务：与 /rpc 正交（host.enabled=false 也能只开 MCP），默认 token 继承 host.token、scope read+message */
+        mcp: {
+            enabled: false,
+            token: '',
+            scopes: ['read', 'message'],
+            allowManage: false,
+            allowRemote: false,
+            port: 0,
+            toolMode: 'standard',
+            confirmMode: 'auto',
+            allowExcluded: false,
+            legacyElicitation: false,
+            enabledTools: [],
+            disabledTools: [],
+            allowedOrigins: [],
+        },
     },
     /**
      * 统计：消息量、活跃人数、命令排行。
@@ -689,8 +705,19 @@ export async function loadGlobalConfig() {
         if (Number.isInteger(p) && p > 0 && p < 65536)
             cfg.webui.port = p;
     }
+    /**
+     * 两把钥匙，别混：
+     *   - `ROOST_WEBUI_KEY` → `webui.accessKey`：接口密钥，给机器调用（X-Access-Key /
+     *     ?key=）用；对外暴露时需 ≥16 位随机串。
+     *   - `ROOST_WEBUI_LOGIN_PASSWORD` → `webui.loginPassword`：面板登录页密码，给人用；
+     *     对外暴露时需 ≥8 位且非常见口令。
+     * 两者都只在环境变量**有值**时覆盖；强度/缺失校验仍由 src/web/server.ts 启动期做，
+     * 不在这里放宽。
+     */
     if (env.ROOST_WEBUI_KEY)
         cfg.webui.accessKey = env.ROOST_WEBUI_KEY;
+    if (env.ROOST_WEBUI_LOGIN_PASSWORD)
+        cfg.webui.loginPassword = env.ROOST_WEBUI_LOGIN_PASSWORD;
     // 反代场景常靠环境变量开，省得进容器改配置文件
     if (env.ROOST_WEBUI_TRUST_PROXY) {
         cfg.webui.trustProxy = /^(1|true|yes|on)$/i.test(String(env.ROOST_WEBUI_TRUST_PROXY).trim());
@@ -795,6 +822,37 @@ export async function loadBotConfig(id) {
  * `allowManage` 只认真布尔 true，别人往配置文件里塞字符串 "false"
  * 也不会把管理权限悄悄打开。
  */
+export function normalizeMcpConfig(v) {
+    const d = BOT_DEFAULTS.host.mcp;
+    const o = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    const num = (x, fallback, min, max) => {
+        const n = Number(x);
+        return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.trunc(n))) : fallback;
+    };
+    const strArr = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()) : []);
+    // 一键开 allowManage 时自动补齐 manage scope，避免两道闸只开一道；去重且不破坏 read/message
+    const scopes = [...new Set([
+            ...(Array.isArray(o.scopes)
+                ? o.scopes.filter((s) => ['read', 'message', 'manage'].includes(s))
+                : d.scopes),
+            ...(o.allowManage === true ? ['manage'] : []),
+        ])];
+    return {
+        enabled: o.enabled === true,
+        token: typeof o.token === 'string' ? o.token : '',
+        scopes,
+        allowManage: o.allowManage === true,
+        allowRemote: o.allowRemote === true,
+        port: num(o.port, 0, 0, 65535),
+        toolMode: o.toolMode === 'all' ? 'all' : 'standard',
+        confirmMode: o.confirmMode === 'off' ? 'off' : 'auto',
+        allowExcluded: o.allowExcluded === true,
+        legacyElicitation: o.legacyElicitation === true,
+        enabledTools: strArr(o.enabledTools),
+        disabledTools: strArr(o.disabledTools),
+        allowedOrigins: strArr(o.allowedOrigins),
+    };
+}
 function normalizeHostConfig(v) {
     const d = BOT_DEFAULTS.host;
     const o = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
@@ -816,6 +874,7 @@ function normalizeHostConfig(v) {
         maxConnections: num(o.maxConnections, d.maxConnections, 1, 32),
         historyLimit: num(o.historyLimit, d.historyLimit, 0, 1000),
         historyTtlMs: num(o.historyTtlMs, d.historyTtlMs, 0, 24 * 3600 * 1000),
+        mcp: normalizeMcpConfig(o.mcp),
     };
 }
 export async function saveBotConfig(id, cfg) {

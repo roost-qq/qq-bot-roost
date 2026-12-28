@@ -27,11 +27,11 @@
 
 这三条不是代码 bug，是使用方式的问题，但后果比 bug 严重。
 
-### 1. `config/bot.json` 里的 AppSecret
+### 1. `config/` 里的 AppSecret（`config/bots/<机器人id>.json`）
 
 它等同于机器人账号的密码。一旦泄露，别人可以冒充你的机器人。
 
-- 这个文件已在 `.gitignore` 里，**提交前仍然要 `git status` 确认**
+- `config/` 下的配置已在 `.gitignore` 里，**提交前仍然要 `git status` 确认**
 - 不要贴到 Issue、群聊、截图里
 - 怀疑泄露时，立刻去 <https://q.qq.com> 重置 AppSecret
 
@@ -39,23 +39,31 @@
 
 面板默认只监听 `127.0.0.1`，**这是安全的默认值**。
 
-如果你把它改成 `0.0.0.0` 对外提供访问，**必须同时设置 `webui.accessKey`**：
+如果你把它改成 `0.0.0.0` 对外提供访问，**必须同时设置两把钥匙**：
+
+- `webui.accessKey`：接口密钥，给机器调用（`X-Access-Key` 头 / `?key=`）用，**至少 16 位**随机串；
+- `webui.loginPassword`：面板登录页密码，给人用，**至少 8 位且不能是常见口令**。
+
+任一缺失或强度不足，框架会在**启动期直接报错退出**——这是有意的，
+无钥匙的面板等于把机器人配置交给整个网络（包括改 AppID、启停插件、发消息的能力）。
 
 ```json
 {
   "webui": {
     "host": "0.0.0.0",
-    "accessKey": "一串足够长的随机字符串"
+    "accessKey": "一串至少 16 位的随机字符串",
+    "loginPassword": "至少 8 位、非常见口令的登录密码"
   }
 }
 ```
 
-不带密钥监听非回环地址时，框架会在**启动期直接报错退出**——这是有意的，
-无密钥的面板等于把机器人配置交给整个网络（包括改 AppID、启停插件、发消息的能力）。
+登录方式：
 
-面板的登录方式是：带 `?key=` 的地址打开一次，换成 HttpOnly 会话 Cookie 后跳转，
-密钥不再留在地址栏、历史或反代日志里。会话只在内存里，重启进程后需要重新
-用带 key 的地址进一次。
+- 未登录访问 `/` 会返回 **401 登录页**；在表单输入 `webui.loginPassword`（未设时退回收 `webui.accessKey`），
+  提交到 `/api/login` 校验（优先 `loginPassword || accessKey`），通过后换成 HttpOnly 会话 Cookie。
+- 机器 / 脚本仍可用 `X-Access-Key` 头或 `?key=`；`?key=` 只是兼容首跳，成功后仍会换成 HttpOnly Cookie
+  并跳转到干净地址，密钥不再留在地址栏、历史或反代日志里。
+- 会话只在内存里，重启进程后需要重新登录。
 
 更稳妥的做法是用 Nginx/Caddy 加一层 HTTPS 和 Basic Auth，并在反代上终结 TLS。
 
@@ -86,7 +94,7 @@ iframe 不带 `allow-same-origin`，读不到父页的 Cookie / localStorage / D
 | 面板路径穿越 | 静态文件用 `path.relative` 校验，跑出 `web/` 目录直接 403 |
 | 插件页隔离 | 页面令牌 + 去同源沙箱，插件页读不到父页、也碰不到面板接口 |
 | 面板自动更新 | 强制校验内容指纹（`SHA256SUMS`），对不上或缺失一律拒绝 |
-| 凭证存储 | 明文存在 `config/bot.json`，靠文件系统权限（`0o600`）保护。**没有加密** |
+| 凭证存储 | 明文存在 `config/bots/<机器人id>.json`，靠文件系统权限（`0o600`）保护。**没有加密** |
 | 日志脱敏 | `runtime.sanitizePayload()` 会脱敏事件报文，但插件自己打的日志不保证 |
 
 ---

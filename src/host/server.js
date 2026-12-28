@@ -60,13 +60,18 @@ function sseOf(frame) {
  * @param {(frame:object, ctx:object)=>Promise<object>} p.onRpc
  * @param {()=>object} p.health
  */
-export function createHostServer({ host, port, token, ws: wsMod, maxConnections = 4, attach, onRpc, health = () => ({}), }) {
+export function createHostServer({ host, port, token, ws: wsMod, maxConnections = 4, attach, onRpc, health = () => ({}), mcpHandler = null, }) {
     /** id → {send(obj), close()}；WS 与 SSE 共用一份，broadcast 不区分 */
     const sinks = new Map();
     let nextId = 0;
     const atCapacity = () => sinks.size >= Math.max(1, Number(maxConnections) || 4);
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+        // MCP 自带 token 与 Origin 校验，且支持独立 mcp.token：必须在本协议 token 校验之前分流
+        if (mcpHandler && (url.pathname === '/mcp' || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/.well-known/oauth'))) {
+            await mcpHandler(req, res, url);
+            return;
+        }
         if (req.method === 'GET' && url.pathname === '/health') {
             return sendJson(res, 200, { app: 'roost-host', protocol: 1, ok: true, ...health() });
         }
@@ -118,6 +123,7 @@ export function createHostServer({ host, port, token, ws: wsMod, maxConnections 
                     }
                 },
                 close: () => res.end(),
+                includeOutbound: url.searchParams.get('includeOutbound') === '1',
             };
             /** attach 同步返回：注册 + welcome + 补拉一气呵成，中间不会插进实时事件 */
             const { welcome, frames } = attach(sink, {
@@ -125,8 +131,11 @@ export function createHostServer({ host, port, token, ws: wsMod, maxConnections 
             });
             sinks.set(id, sink);
             sink.send({ type: 'welcome', ...welcome });
-            for (const f of frames)
+            for (const f of frames) {
+                if (f?.event === 'outbound' && url.searchParams.get('includeOutbound') !== '1')
+                    continue;
                 sink.send(f);
+            }
             req.on('close', () => sinks.delete(id));
             return;
         }
@@ -247,6 +256,7 @@ export function createHostServer({ host, port, token, ws: wsMod, maxConnections 
                         /* 忽略 */
                     }
                 },
+                includeOutbound: false,
             };
             ws.on('message', async (raw) => {
                 let f;
@@ -270,8 +280,11 @@ export function createHostServer({ host, port, token, ws: wsMod, maxConnections 
                         attached = got;
                         sinks.set(id, sink);
                         sink.send({ type: 'welcome', ...got.welcome });
-                        for (const frame of got.frames)
+                        for (const frame of got.frames) {
+                            if (frame?.event === 'outbound' && sink.includeOutbound !== true)
+                                continue;
                             sink.send(frame);
+                        }
                     }
                     if (type === 'hello')
                         return;
@@ -322,8 +335,21 @@ export function createHostServer({ host, port, token, ws: wsMod, maxConnections 
             return sinks.size;
         },
         broadcast(frame) {
-            for (const sink of sinks.values())
+            for (const sink of sinks.values()) {
+                if (frame?.event === 'outbound' && sink.includeOutbound !== true)
+                    continue;
+                if (typeof sink.accept === 'function' && !sink.accept(frame))
+                    continue;
                 sink.send(frame);
+            }
+        },
+        setFilter(id, fn, opts = {}) {
+            const sink = sinks.get(Number(id));
+            if (!sink)
+                return false;
+            sink.accept = typeof fn === 'function' ? fn : null;
+            sink.includeOutbound = opts?.includeOutbound === true;
+            return true;
         },
         start() {
             return new Promise((resolve, reject) => {

@@ -568,3 +568,59 @@ test('keyboard: 降级文本里仍有公网图时走 msg_type=2，按钮照挂',
   assert.ok(h.calls[0].body.markdown?.content.includes('https://x/a.png'));
   assert.deepEqual(h.calls[0].body.keyboard, KB);
 });
+
+/* ---------- 9. forceVerifyImageResource（061） ---------- */
+
+test('forceVerifyImageResource: 默认不出现字段，显式 true/false 透传到 markdown 发送', async () => {
+  const h1 = harness();
+  await h1.msg.replyAuto('看 ![](https://x/a.png)');
+  assert.equal('forceVerifyImageResource' in h1.calls[0].body, false, '默认不能多出字段');
+
+  const h2 = harness();
+  await h2.msg.replyAuto('看 ![](https://x/a.png)', { forceVerifyImageResource: true });
+  assert.equal(h2.calls[0].body.forceVerifyImageResource, true);
+
+  const h3 = harness();
+  await h3.msg.replyAuto('看 ![](https://x/a.png)', { forceVerifyImageResource: false });
+  assert.equal(h3.calls[0].body.forceVerifyImageResource, false);
+
+  // 含本地图走预上传后的 markdown 出口也透传
+  const h4 = harness();
+  await h4.msg.replyAuto(`前\n![](${png})\n后`, { forceVerifyImageResource: true });
+  assert.equal(h4.calls[0].body.forceVerifyImageResource, true);
+  assert.equal(h4.calls[0].body.markdown?.content.includes('qqbot-media://'), true);
+});
+
+test('forceVerifyImageResource: 开启时预上传失败不降级纯文本，按失败返回并上报', async () => {
+  const h = harness({
+    uploadMarkdownImage: async () => {
+      const e = new Error('素材图床不可用');
+      e.qqCode = 40035007;
+      throw e;
+    },
+  });
+  const reports = [];
+  const r = await h.msg.replyAuto(`前面\n![](${png})\n后面`, {
+    forceVerifyImageResource: true,
+    onResult: (x) => reports.push(x),
+  });
+  assert.equal(r, null);
+  assert.equal(h.calls.length, 0, '不能静默降级发文本或独立图');
+  assert.deepEqual(h.deleted, [], '没有上传成功过，无素材要删');
+  assert.ok(reports.some((x) => x.phase === 'upload' && x.ok === false && x.reason === 'quota'));
+});
+
+test('forceVerifyImageResource: 默认/false 时预上传失败仍按原样降级（老行为不变）', async () => {
+  for (const extra of [{}, { forceVerifyImageResource: false }]) {
+    const h = harness({
+      uploadMarkdownImage: async () => {
+        const e = new Error('素材图床不可用');
+        e.qqCode = 40035007;
+        throw e;
+      },
+    });
+    await h.msg.replyAuto(`前面\n![](${png})\n后面`, extra);
+    assert.equal(h.calls.length, 2, '文本 + 独立图两条');
+    assert.match(h.calls[0].body.content, /配额不足/);
+  }
+});

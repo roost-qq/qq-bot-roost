@@ -106,3 +106,23 @@ test('脏值规范化：安全开关只认真布尔 true，越界数字被夹住
   assert.equal(raw.host.historyLimit, 1000);
   assert.equal(raw.host.historyTtlMs, 3_600_000);
 });
+
+test('MCP 管理权限两道闸：allowManage=true 自动补齐 manage scope，关闭时第二道闸仍拦截', async () => {
+  const { normalizeMcpConfig } = await import('../src/config.js');
+  const { mcpEffectiveScopes } = await import('../src/host/mcp/policy.js');
+
+  const on = normalizeMcpConfig({ allowManage: true });
+  assert.equal(on.allowManage, true);
+  assert.deepEqual(on.scopes, ['read', 'message', 'manage'], '一键开 allowManage 时自动补齐 manage scope');
+  assert.equal(mcpEffectiveScopes(on).has('manage'), true);
+
+  const partial = normalizeMcpConfig({ scopes: ['read'], allowManage: true });
+  assert.deepEqual(partial.scopes, ['read', 'manage'], '保留已有 scopes 且不破坏 read/message');
+
+  const dup = normalizeMcpConfig({ scopes: ['read', 'message', 'manage', 'manage'], allowManage: true });
+  assert.deepEqual(dup.scopes, ['read', 'message', 'manage'], '已有 manage 不重复');
+
+  const off = normalizeMcpConfig({ scopes: ['read', 'message', 'manage'], allowManage: false });
+  assert.deepEqual(off.scopes, ['read', 'message', 'manage'], '关闭 allowManage 不自动删除 scopes 里的 manage');
+  assert.deepEqual([...mcpEffectiveScopes(off)].sort(), ['message', 'read'], 'allowManage=false 时实际权限仍不含 manage');
+});

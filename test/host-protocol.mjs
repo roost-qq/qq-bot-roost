@@ -429,6 +429,18 @@ test('msg.send 必须经过 outbound：直连 api 会绕开限速/额度/审核/
   assert.equal(ob[3].payload.content, 'hi');
 });
 
+test('MCP 发起的 msg.send 在账本里记 plugin=mcp，与 /rpc 的 host 区分', async () => {
+  const { runtime, methods } = makeMethods();
+  await methods.call('msg.send', { kind: 'group', chatId: 'g-openid', content: 'hi from mcp' }, {
+    scopes: new Set(['read', 'message']),
+    via: 'mcp',
+  });
+  const ob = runtime.calls.find((c) => c[0] === 'outbound.send');
+  assert.ok(ob, '仍要经过 outbound');
+  assert.equal(ob[3].plugin, 'mcp', '账本里要能看出这条是 MCP 发的');
+  assert.equal(ob[3].source, 'host', '传输口子仍是宿主协议');
+});
+
 test('receivedAt：客户端给了就用，没给按 eventId 从账本反查', async () => {
   const { runtime, methods } = makeMethods();
   const scopes = new Set(['read', 'message']);

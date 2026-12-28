@@ -2,7 +2,7 @@
 // 主人与群组、可达性、消息查询、人物反查、投递账本、权限、外接页宿主协议、插件依赖、身份、日志、SSE
 
 import { state } from './state.js';
-import { $, askDialog, confirmDialog, errText, toast } from './dom.js';
+import { $, $$, askDialog, confirmDialog, errText, toast } from './dom.js';
 import { api } from './api.js';
 import { fmtAgo, labelWithAvatar, labelWithId, ledgerAvatar, shortId } from './fmt.js';
 import { safeLoad } from './nav.js';
@@ -278,7 +278,8 @@ export async function loadSearch(reset) {
       .map((x) => {
         const nick = String(x.nickname ?? '').trim();
         const card = String(x.card ?? '').trim();
-        const name = String(x.userName ?? '').trim() || card || nick || String(x.userId ?? '') || '（机器人）';
+        const pluginTag = x.plugin === 'mcp' ? 'MCP' : '';
+        const name = String(x.userName ?? '').trim() || card || nick || String(x.userId ?? '') || pluginTag || '（机器人）';
         const sub = nick && nick !== name ? nick : '';
         const av = ledgerAvatar(x.avatar);
         const chatName = String(x.chatName ?? '').trim();
@@ -1360,6 +1361,20 @@ export function renderHost(d) {
   set('#hostForwardAll', (el) => { el.checked = cfg.forwardAll !== false; });
   set('#hostAllowRemote', (el) => { el.checked = Boolean(cfg.allowRemote); });
   set('#hostAllowManage', (el) => { el.checked = Boolean(cfg.allowManage); });
+  const mc = cfg.mcp ?? {};
+  const ms = d?.mcp ?? {};
+  set('#mcpEnabled', (el) => { el.checked = Boolean(mc.enabled); });
+  set('#mcpToolMode', (el) => { el.value = mc.toolMode || 'standard'; });
+  set('#mcpConfirmMode', (el) => { el.value = mc.confirmMode || 'auto'; });
+  set('#mcpScopeMessage', (el) => { el.checked = Array.isArray(mc.scopes) ? mc.scopes.includes('message') : true; });
+  set('#mcpAllowManage', (el) => { el.checked = Boolean(mc.allowManage); });
+  set('#mcpInheritToken', (el) => { el.checked = !mc.useOwnToken; });
+  syncTokenCopy('#mcpToken', '#btnMcpCopyToken');
+  set('#mcpToken', (el) => {
+    el.value = '';
+    el.placeholder = mc.useOwnToken ? 'MCP 专属 token（已设置，留空=不改）' : 'MCP 专属 token（留空则继承宿主 token）';
+  });
+  set('#mcpUrlHint', (el) => { el.textContent = ms?.running && ms?.url ? `运行中：${ms.url}` : (mc.enabled ? '已启用但未监听（检查 token 或端口占用）' : '未开启'); });
   /**
    * 总闸关着时「申请管理权限」不可勾：勾了也不会生效，
    * 让它可点只会让人以为权限已经开了。两层关系要在控件上看得出来。
@@ -1869,6 +1884,7 @@ export function bindTokenCopy(inputId, btnId, hintId) {
 bindTokenCopy('#onebotToken', '#btnOnebotCopyToken', '#onebotConnHint');
 
 bindTokenCopy('#hostToken', '#btnHostCopyToken', '#hostConnHint');
+bindTokenCopy('#mcpToken', '#btnMcpCopyToken', '#mcpHint');
 
 
 /** 生成 token：48 位十六进制，够长且没有 URL 特殊字符 */
@@ -2003,6 +2019,75 @@ export const hostTokenInput = () => $('#hostToken');
 
 
 /** 同 OneBot：生成时明文显示 + 选中，复制按钮随之出现 */
+$('#btnMcpGenToken')?.addEventListener('click', () => {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const token = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const input: any = $('#mcpToken');
+  const hint: any = $('#mcpHint');
+  const inh: any = $('#mcpInheritToken');
+  if (inh) inh.checked = false;
+  if (input) {
+    input.value = token;
+    input.type = 'text';
+    input.select();
+  }
+  syncTokenCopy('#mcpToken', '#btnMcpCopyToken');
+  if (hint) {
+    hint.innerHTML = '已生成，<b>点「复制」</b>填到客户端，再点「保存并应用 MCP」；旧 token 保存后立即失效。';
+  }
+});
+
+$('#btnMcpSave')?.addEventListener('click', async () => {
+  const hint: any = $('#mcpHint');
+  const scopes: string[] = ['read'];
+  if (($('#mcpScopeMessage') as any)?.checked) scopes.push('message');
+  const mcpBody: any = {
+    enabled: Boolean(($('#mcpEnabled') as any)?.checked),
+    toolMode: ($('#mcpToolMode') as any)?.value || 'standard',
+    confirmMode: ($('#mcpConfirmMode') as any)?.value || 'auto',
+    scopes,
+    allowManage: Boolean(($('#mcpAllowManage') as any)?.checked),
+  };
+  const tok = String(($('#mcpToken') as any)?.value || '').trim();
+  if (tok) mcpBody.token = tok;
+  else if (($('#mcpInheritToken') as any)?.checked) mcpBody.token = null;
+  try {
+    const r = await api('/api/host', { method: 'PUT', body: JSON.stringify({ mcp: mcpBody }) });
+    await loadOnebot();
+    if (hint) hint.textContent = `已生效${r?.mcp?.url ? '：' + r.mcp.url : ''}`;
+  } catch (e: any) {
+    if (hint) hint.textContent = `保存失败：${e.message}`;
+  }
+});
+
+/* ---------------- 外接页子页签：宿主协议 / MCP 服务 / OneBot v11 / 依赖 ---------------- */
+
+/**
+ * 顶部切换外接方式：只切各 pane 的 hidden 与按钮状态，不重新请求后端
+ * （进外接页时 loadOnebot 已一次把宿主协议、MCP、OneBot、依赖状态都拉回来）。
+ * 属性用 data-ext-subtab / data-ext-pane，不用 data-tab —— 后者会被全局 activateTab 当成主导航。
+ */
+export function setExtSubtab(which: string) {
+  const want = ['host', 'mcp', 'onebot', 'deps'].includes(which) ? which : 'host';
+  $$('[data-ext-pane]').forEach((p) => {
+    (p as HTMLElement).hidden = (p as HTMLElement).dataset.extPane !== want;
+  });
+  $$('[data-ext-subtab]').forEach((b) => {
+    const on = (b as HTMLElement).dataset.extSubtab === want;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+}
+
+$$('[data-ext-subtab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setExtSubtab((btn as HTMLElement).dataset.extSubtab || 'host');
+    // 各外接方式内容高度不同：切页签后回到顶部，避免停在半截或浏览器把滚动位置夹到新页底
+    window.scrollTo({ top: 0 });
+  });
+});
+
 $('#btnHostGenToken')?.addEventListener('click', () => {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);

@@ -84,10 +84,10 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:roost-qq/dsh-roost
 
 ## 配置
 
-默认配置就在插件里，一般不用改：
+默认配置就在插件里，一般不用改（下面以你的 profile patch 文件为例）：
 
 ```yaml
-# integrations/dsh-roost/cordis.patch.yml
+# ~/.dsh/profiles/<profile>/cordis.patch.yml
 - insert:
     - id: dsh-roost
       name: dsh-roost
@@ -101,15 +101,9 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:roost-qq/dsh-roost
 | `baseUrl` | Roost 面板端口不是 15207 时。**看启动日志里那行真实端口** |
 | `accessKey` | Roost 配了 `webui.accessKey` 时。默认不校验，留空即可 |
 
-### 改配置的两种方式
+### 改配置
 
-**A. 改插件自己的 patch 文件**（重新 `add` 一次生效）
-
-直接编辑 `integrations/dsh-roost/cordis.patch.yml`，然后重新执行一次 `add`。
-
-**B. 改你的 profile**（不碰插件代码，推荐）
-
-编辑 `~/.dsh/profiles/desktop/cordis.patch.yml`，加一行覆盖：
+编辑 `~/.dsh/profiles/<profile>/cordis.patch.yml`，加一段覆盖（`<profile>` 换成你的 profile 名）：
 
 ```yaml
 - insert:
@@ -121,6 +115,7 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:roost-qq/dsh-roost
 ```
 
 > 注意：配置是**整行替换**，不是深合并。所以两个字段都要写全。
+> 本框架仓库的 `integrations/dsh-roost/` 只是旧版副本，**不要**编辑它或从它重新 `add`——改不到已安装的 npm 包。
 
 ---
 
@@ -180,7 +175,7 @@ DSH 启动日志里也应该有一行：
 测试机器人 · online（已连接网关）
 收 12 条 / 发 7 条 · 重连 2 次
 插件 4 个 · 已运行 1 小时 2 分
-凭证剩余 3600 秒 · 版本 v0.5.5
+凭证剩余 3600 秒 · 版本 v1.2.7
 ```
 
 ---
@@ -226,20 +221,8 @@ AI 看到后者只会瞎猜，看到前者才知道该建议你启动 Roost。
 
 ## 本文档验证到哪一步
 
-说清楚免得你照着做踩坑：
-
-| 环节 | 验证情况 |
-|---|---|
-| 插件代码逻辑 | ✅ 实测：19 项测试全过（工具注册、结构、每个工具执行、错误翻译） |
-| 包结构 | ✅ 实测：`npm pack` 通过，4 文件 8.1 kB |
-| 版本约束 | ✅ 实测：`@deepseek-ai/dsh` 当前 latest 是 `0.2.1-rc.2`，落在 `>=0.2.0` 范围内 |
-| 工具定义格式 | ⚠️ 照 `@perrylink/dsh-github`（同版本框架下能跑的插件）抄的，**未在真机校验** |
-| `dsh plugin add` 安装 | ❌ **未实测**。开发机上 DSH 是纯 Electron GUI，`dsh` 不在 PATH；`npx @deepseek-ai/dsh` 首次要下载整个 CLI，180 秒没跑完 |
-
-所以：**装的时候如果报错，把 DSH 的日志贴出来**，大概率是工具 schema 的细节要调。
-
-`defineTool` 的真实校验只有 DSH 运行时才有，本地测不了——这也是为什么工具
-都写得很保守（字段少、schema 简单、失败返回结构化结果而不是抛异常）。
+插件已拆到独立仓库 `roost-qq/dsh-roost` 并发布到 npm，安装与验证的最新状态以
+[独立仓 README](https://github.com/roost-qq/dsh-roost) 为准；本指南只覆盖在 Roost 侧接入与排错的通用步骤。
 
 ---
 

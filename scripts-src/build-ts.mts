@@ -38,7 +38,7 @@
  * 用法：node scripts/build-ts.mjs [--check]
  */
 import { execFileSync } from 'node:child_process';
-import { readdirSync, statSync, readFileSync, writeFileSync, existsSync, symlinkSync, rmSync, mkdtempSync, cpSync } from 'node:fs';
+import { readdirSync, statSync, readFileSync, writeFileSync, existsSync, symlinkSync, rmSync, mkdtempSync, cpSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -170,6 +170,7 @@ try {
     const outRel = rel.replace(/\.ts$/, '.js');
     const from = path.join(tmp, 'src', outRel);
     if (!existsSync(from)) throw new Error(`编译产物缺失：${outRel}`);
+    mkdirSync(path.dirname(path.join(OUT, outRel)), { recursive: true });
     writeFileSync(path.join(OUT, outRel), readFileSync(from));
     n++;
   }

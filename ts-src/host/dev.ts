@@ -17,8 +17,8 @@
  * **在本机弹出浏览器窗口**并短暂开一个调试端口。远程客户端调它等于让宿主
  * 机器上凭空长出一个 GUI，所以除了 manage 还要求是本人操作（面板同机）。
  *
- * `dev.bot.set` 给 `message`：它改的是平台侧配置，不动框架权限，属于
- * 「对外做事」。但每条都要求显式 appid，并且会写审计日志。
+ * `dev.bot.set` / `dev.scope.set` / `dev.bot.avatar` / `dev.bot.focus` 一律 `manage`：
+ * 改 IP 白名单填错会直接弄断网关，弹本机窗口 / 改登录态也不该给普通 message/read token。
  */
 
 import { createDevPlatform } from '../dev/platform.js';
@@ -71,12 +71,12 @@ export function registerDev(def, { log = (() => {}) as any } = {} as any) {
     return P.getBot(p.appid);
   });
 
-  def('dev.bot.focus', 'read', '把扫码窗口切到该机器人的设置页（管理端是列表→详情两层）', async (p) => {
+  def('dev.bot.focus', 'manage', '把扫码窗口切到该机器人的设置页（管理端是列表→详情两层，需 manage）', async (p) => {
     if (!p?.appid) throw Object.assign(new Error('要给 appid'), { http: 400 });
     return P.focus(p.appid);
   });
 
-  def('dev.bot.set', 'message', '改机器人资料 / 连接方式 / IP 白名单（必须显式 appid）', async (p) => {
+  def('dev.bot.set', 'manage', '改机器人资料 / 连接方式 / IP 白名单（必须显式 appid，需 manage）', async (p) => {
     if (!p?.appid) throw Object.assign(new Error('要给 appid'), { http: 400 });
     return P.setBot(p.appid, p.patch ?? {});
   });
@@ -92,12 +92,12 @@ export function registerDev(def, { log = (() => {}) as any } = {} as any) {
    * scope 定成 `message` 而不是 `read`：这条会改平台上的真实配置，和
    * 「改昵称」「改 IP 白名单」同级。只读插件不该能调它。
    */
-  def('dev.scope.set', 'message', '加/删测试用户（QQ 号）或白名单群（群号），action 1 加 / 2 删', async (p) => {
+  def('dev.scope.set', 'manage', '加/删测试用户（QQ 号）或白名单群（群号），action 1 加 / 2 删（需 manage）', async (p) => {
     if (!p?.appid) throw Object.assign(new Error('要给 appid'), { http: 400 });
     return P.setScope(p.appid, { kind: p.kind, action: p.action, ids: p.ids });
   });
 
-  def('dev.bot.avatar', 'message', '换机器人头像（appid + 图片 dataURL / 地址 / 已有 avatarId）', async (p) => {
+  def('dev.bot.avatar', 'manage', '换机器人头像（appid + src，需 manage）', async (p) => {
     if (!p?.appid) throw Object.assign(new Error('要给 appid'), { http: 400 });
     return P.setAvatar(p.appid, p.src ?? {});
   });

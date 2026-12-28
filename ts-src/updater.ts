@@ -178,7 +178,7 @@ async function fetchSums(version) {
       const res = await fetchViaMirror(g.sums, {
         headers: { 'User-Agent': 'qq-bot-roost-updater' },
         signal: AbortSignal.timeout(8000),
-      });
+      }, { race: true });
       if (!res.ok) continue;
       const text = await res.text();
       const map = new Map();
@@ -209,7 +209,7 @@ async function fetchSums(version) {
         const sres = await fetchViaMirror(g.sig, {
           headers: { 'User-Agent': 'qq-bot-roost-updater' },
           signal: AbortSignal.timeout(8000),
-        });
+        }, { race: true });
         if (sres.ok) sigText = await sres.text();
       } catch {
         // 拿不到签名文件不是网络错误，继续按「未签名」处理
@@ -342,10 +342,11 @@ async function githubBetaTarball(fetchText: any) {
 
 /** 读某个镜像的 beta 分支 package.json 并组装更新提示。 */
 async function checkBetaFromUrl(cur: string, fetchText: any, url: string, source: string) {
+  /** `package.json` 是小 JSON：主源慢就并发打后备，别让「检查更新」卡在等超时 */
   const res = await fetchText(url, {
     headers: { 'User-Agent': 'qq-bot-roost-updater' },
     signal: AbortSignal.timeout(10000),
-  }) as any;
+  }, { race: true }) as any;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const pkg = await res.json().catch(() => null) as any;
   const v = String(pkg?.version ?? '').trim();

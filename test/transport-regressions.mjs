@@ -41,6 +41,162 @@ function makeApi() {
   });
 }
 
+/**
+ * 重试退避用假时钟：记录 `#request` 的等待毫秒，但立刻放行（不真实等 1s/2s/4s）。
+ * 同时固定 Math.random 让抖动可预期；只拦截 ≥1s 的调用，其它 setTimeout 走真实实现。
+ */
+function stubRetryClock(t, { random = 0.5 } = {}) {
+  const delays = [];
+  const realSetTimeout = globalThis.setTimeout;
+  const realRandom = Math.random;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms >= 1000) {
+      delays.push(ms);
+      return realSetTimeout(fn, 0, ...args);
+    }
+    return realSetTimeout(fn, ms, ...args);
+  };
+  Math.random = () => random;
+  t.after(() => {
+    globalThis.setTimeout = realSetTimeout;
+    Math.random = realRandom;
+  });
+  return delays;
+}
+
+test('重试：5xx 业务码（HTTP 200 + err_code）最多重试 3 次，退避递增且复用原 body', async (t) => {
+  const delays = stubRetryClock(t, { random: 0.5 });
+  const calls = [];
+  stubFetch(t, async (url, init) => {
+    calls.push({ url: String(url), init, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ err_code: 50000001, message: '服务端繁忙' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+
+  const api = makeApi();
+  await assert.rejects(
+    () => api.sendGroup('g1', { content: 'hi', msgId: 'm-1' }),
+    (e) => e.qqCode === 50000001 && e.status === 200,
+  );
+
+  assert.equal(calls.length, 4, '首次 + 最多 3 次重试');
+  assert.deepEqual(delays, [1150, 2150, 4150], '1s/2s/4s + 150ms 抖动');
+  for (const c of calls) {
+    assert.equal(c.body.msg_id, 'm-1');
+    assert.equal(c.body.msg_seq, 1, '重试必须复用原 msg_id + msg_seq');
+  }
+  const seqEntry = api.seqMap.get('m-1');
+  assert.equal(typeof seqEntry === 'object' ? seqEntry?.seq : seqEntry, 1, '重试不能重新分配 msg_seq');
+});
+
+test('重试：HTTP 5xx + 业务码同样重试，重试成功返回结果', async (t) => {
+  const delays = stubRetryClock(t, { random: 0 });
+  let n = 0;
+  stubFetch(t, async () => {
+    n += 1;
+    if (n === 1) return new Response(JSON.stringify({ err_code: 50000002, message: 'boom' }), { status: 500 });
+    return new Response(JSON.stringify({ id: 'ok-1' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+
+  const r = await makeApi().sendGroup('g1', { content: 'hi' });
+  assert.equal(r.id, 'ok-1');
+  assert.equal(n, 2);
+  assert.deepEqual(delays, [1000]);
+});
+
+test('重试：不可重试错误码 0 次重试', async (t) => {
+  const delays = stubRetryClock(t, { random: 0 });
+  for (const code of [40011028, 40054004, 40034101, 40011036, 40034105, 40034145, 40034146, 40054013]) {
+    let n = 0;
+    stubFetch(t, async () => {
+      n += 1;
+      return new Response(JSON.stringify({ err_code: code, message: 'x' }), { status: 200 });
+    });
+    await assert.rejects(
+      () => makeApi().sendGroup('g1', { content: 'hi' }),
+      (e) => e.qqCode === code,
+      `${code} 应原样抛出`,
+    );
+    assert.equal(n, 1, `${code} 不能重试`);
+  }
+  assert.equal(delays.length, 0, '不可重试码不应等待');
+});
+
+test('重试：40011027 刷新凭证后重试一次（写请求也允许），不重复刷新', async (t) => {
+  stubRetryClock(t, { random: 0 });
+  const refreshes = [];
+  const calls = [];
+  const tokens = {
+    token: 'old',
+    appId: 'app',
+    get: async () => tokens.token,
+    refresh: async (stale) => {
+      refreshes.push(stale);
+      tokens.token = 'new';
+    },
+  };
+  stubFetch(t, async (url, init) => {
+    calls.push({ auth: init.headers.Authorization, body: init.body });
+    if (calls.length === 1) {
+      return new Response(JSON.stringify({ err_code: 40011027, message: '凭证失效' }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ id: 'm-ok' }), { status: 200 });
+  });
+
+  const api = new QQApi({ tokenManager: tokens, baseUrl: 'http://api.test' });
+  const r = await api.sendGroup('g1', { content: 'hi', msgId: 'm-2' });
+  assert.equal(r.id, 'm-ok');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(refreshes, ['old'], '刷新一次且带的是旧 token');
+  assert.equal(calls[0].auth, 'QQBot old');
+  assert.equal(calls[1].auth, 'QQBot new');
+  assert.equal(JSON.parse(calls[1].body).msg_seq, 1, '刷新重试也复用原 body');
+});
+
+test('重试：连续 40011027 只刷新一次，不死循环', async (t) => {
+  stubRetryClock(t, { random: 0 });
+  let n = 0;
+  let refreshCount = 0;
+  const tokens = {
+    token: 'old',
+    appId: 'app',
+    get: async () => tokens.token,
+    refresh: async () => {
+      refreshCount += 1;
+      tokens.token = 'new';
+    },
+  };
+  stubFetch(t, async () => {
+    n += 1;
+    return new Response(JSON.stringify({ err_code: 40011027, message: '凭证失效' }), { status: 200 });
+  });
+
+  await assert.rejects(
+    () => new QQApi({ tokenManager: tokens, baseUrl: 'http://api.test' }).sendGroup('g1', { content: 'x' }),
+    (e) => e.qqCode === 40011027,
+  );
+  assert.equal(n, 2, '刷新后只重试一次');
+  assert.equal(refreshCount, 1, '不能重复刷新');
+});
+
+test('重试：退避与抖动范围（1s/2s/4s + 0~300ms）', () => {
+  assert.equal(QQApi.isRetryableServerCode(50000000), true);
+  assert.equal(QQApi.isRetryableServerCode(59999999), true);
+  assert.equal(QQApi.isRetryableServerCode(49999999), false);
+  assert.equal(QQApi.isRetryableServerCode(60000000), false);
+  assert.equal(QQApi.isRetryableServerCode(40011027), false);
+  assert.equal(QQApi.retryDelayMs(0, () => 0), 1000);
+  assert.equal(QQApi.retryDelayMs(1, () => 0), 2000);
+  assert.equal(QQApi.retryDelayMs(2, () => 0), 4000);
+  assert.equal(QQApi.retryDelayMs(0, () => 1), 1300);
+  assert.equal(QQApi.retryDelayMs(2, () => 0.999999), 4300);
+});
+
 test('multipart：连接没建起来的重试仍走 FormData，不降级成 JSON', async (t) => {
   const calls = [];
   stubFetch(t, async (url, init) => {

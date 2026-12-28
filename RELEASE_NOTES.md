@@ -1,3 +1,122 @@
+## v1.3.0-beta.1：框架内建 MCP 服务（AI 助手直连）
+
+> 从 **1.2.9** 升到 **1.3.0-beta.1**（minor，beta 测试版）。**兼容性**：现有配置、数据与宿主协议方法保持兼容；`package.json` 新增 `bin` 入口 `roost-mcp` 与 `docs/MCP*` 文档；`host` 配置新增可选 `mcp` 子配置（默认关闭）；`dev.bot.focus`、`dev.bot.set`、`dev.scope.set`、`dev.bot.avatar` 四个宿主导出方法的 scope 收紧为 `manage`（见升级注意）；`msg.reply` 与 `events.subscribe` 的 `includeOutbound` 为新增可选能力。**升级后需重启 Roost 框架**加载新方法与 MCP / 面板改动。beta 版仅通过 `beta` 分支发布（不建 tag / Release / npm）。
+
+一句话：Roost 现在自带 MCP 服务——AI 助手可通过 `/mcp` 或本地 `roost-mcp` 桥直接读账本、收发消息、管群与插件，并按随包安装指南在 20+ 客户端一键接入。
+
+### 新增：内建 MCP 服务（P0）
+
+- **`/mcp` Streamable HTTP 端点**：纯 Node 零依赖实现，同时兼容 `2026-07-28` 无状态代与 `2025-11-25` 及更早的 `initialize` 握手代；会话 / SSE / Resources / Prompts / `server/discover` 齐备；401 不带 `WWW-Authenticate` 且 `/.well-known/oauth-*` 回 404，避免客户端误入 OAuth 流程。MCP 与宿主协议 `/rpc` 相互独立，可只开 MCP（不开 `/rpc`、不需要 `ws`），也可与 `/rpc` 共用端口。
+- **全量能力投影与安全边界**：宿主协议内置方法（116 个）与动态插件工具投影为 MCP 工具；14 个内部回执 / 本机桌面登录 / 开放平台高危写 / SVG 方法默认黑名单双向拦截；`scopes`（`read` / `message` / `manage`）与 `allowManage` 总闸；高危操作走协议级 MRTR 真人确认（HMAC 绑定参数与一次性 nonce）或 `CONFIRM_REQUIRED` + 预览 + `confirm` 二次确认。
+- **工具模式与特殊工具**：`toolMode: standard`（约 40 个高频工具 + 动态插件 `tool.*`）或 `all`；特殊工具 `roost_verify`（8 项自检）、`roost_tools_search`、`roost_describe`、`roost_rpc` 兜底、`roost_batch`、`roost_job`（`async: true` 长任务）、`roost_events_wait`（长轮询收消息，可选 `includeOutbound`）、`roost_media_upload`。
+- **一键开启与面板**：`--enable-mcp` 热开启，`--allow-manage` 一键补齐 `manage` scope；面板「外接 → MCP 服务」可启用、生成与宿主 token 隔离的专属密钥、选工具模式 / 确认模式 / 权限；`--mcp-only`（`--no-web --mcp`）不开面板只跑机器人 + MCP。
+- **远程插件开发链路**：`plugin.dev.read` / `plugin.dev.write` 经 MCP 读写插件源码（`manage` + 高危确认；批量写入前校验路径 / JSON / ESM 语法 / `id` 一致性，自动备份、热加载并返回注册工具）。
+
+### 新增：`roost-mcp` CLI 与安装指南（P0）
+
+- 随包零依赖入口 `src/mcp-stdio.js`：L2 本地 stdio 桥（自动发现端口、读本机 token、配置零明文；上游重启 404 自动重握手）、L3 独立 HTTP 桥（`--http --port`，默认只监听 `127.0.0.1`；桥自身无鉴权、缺 `Authorization` 时自动代填本机 token，禁止直接暴露局域网 / 公网）、`--print` / `--install` / `--uninstall` 覆盖 20+ 客户端（WorkBuddy、Claude Code / Desktop、DSH、Codex、Cursor、VS Code、Gemini CLI、Qwen Code、OpenCode、Kimi、Roo、Cline、Trae、Zed、Windsurf、Cherry Studio、Goose 等）；`--check` 预检、`--discover` 查看本机端点。
+- **Node 解析与引导**：实跑验证 ≥22.13（排除 Bun / Electron），`--ensure-node` 下载官方 Node 22 LTS 便携版到 `<Roost>/node` 并校验 SHA256；未传 `--dir` 时按脚本所在 Roost 根兜底（修复外部工作目录拉起时「没找到本机 Roost 目录」）；`--probe` / `--start-roost` / `--qr-start` / `--qr-poll` / `--apply-credentials` 覆盖从安装到扫码登录全流程。
+- **文档**：新增 `docs/MCP安装指南.md`（场景 A 已装框架 AI 全自动 / 场景 B 未装框架到扫码登录；实时收发适配章节；远程访问与密钥处理）、`docs/MCP接入.md`、两份随包 `SKILL.md` 与 `docs/agent/AGENTS-roost.md`。
+
+### 面板、账本与宿主协议改进（P1）
+
+- **「外接」页顶部子页签**：宿主协议 / MCP 服务 / OneBot v11 / 依赖四个分区（与插件页同款样式）；MCP 卡片下拉框不再被挤成竖排，勾选「允许 manage」一键生效；依赖表移除通用分组 / 批量 / 导出工具并固定列宽；根元素常驻滚动条槽位修复切换页签时背景图缩放与整页位移。
+- **账本与出站归因**：`ledger.recent` 修复不传 `chatId` 返回空的问题（支持跨会话最新记录、`kind` 过滤与 `beforeSeq` / `offset` / `withPeople` 透传）；经 MCP 发出的消息在账本 `plugin` 记为 `mcp`（`source` 仍为 `host`），面板账本 / 搜索页「发言人」显示为 `MCP`。
+- **宿主协议补充**：新增 `msg.reply`（按 `msgId` / `eventId` 一键被动回复，自动定位会话、防串群）；`msg.send` 支持只传 `eventId` / `msgId` 时从账本定位会话；`events.subscribe` 支持 `includeOutbound`。
+
+### 升级注意
+
+1. **Node 运行时**：继续要求 Node.js ≥22.13；修复 `ts-src/proxy.ts` 在 Node 26 下 TLS `servername` 不能为 IP 的问题（HTTPS 代理 / 隧道在 Node 26 上恢复可用）。
+2. **scope 收紧**：`dev.bot.focus` 由 `read` 升为 `manage`，`dev.bot.set` / `dev.scope.set` / `dev.bot.avatar` 由 `message` 升为 `manage`；只读诊断不受影响，曾依赖这些写方法的宿主客户端请改用 `manage` token。
+3. **MCP 默认关闭**：升级后按需在面板「外接 → MCP 服务」开启，或执行 `node src/mcp-stdio.js --enable-mcp --dir <Roost目录>`；`host.mcp.*` 不在 `config.set` 白名单内，只能由管理员在面板 / `PUT /api/host` / CLI 修改。
+4. **beta 渠道**：本节为测试版说明，正式版 `1.3.0` 将在 beta 验证后进 master 发布（建 tag / Release / npm）。
+
+## v1.2.9：QQ 官方接口 2026-12 更新对齐、重试策略与新增 API 能力
+
+> 从 **1.2.8** 升到 **1.2.9**，patch。**兼容性**：产物路径与扩展名、`package.json` 的 `exports` 与 `files` 白名单、既有配置项与宿主协议均与 1.2.8 一致；官方已下线的 7 个频道接口不再登记与开放，子频道公告接口保留底层方法但不再对外可调，群可达性档案新增 `recvScope` 列（旧数据自动补 `null`），`bot_state` 不再要求内邀白名单。**升级后需重启 Roost 框架以加载新事件订阅与端点清单**。
+>
+一句话：本次更新对齐 QQ 官方 2026-12 的群机器人状态事件与下线接口，按官方指南收敛错误重试与关系链失效处理，放宽群信息限频，并新增自动建议、群公告查询、管理员权限解析、图片转存校验与群消息私聊回复出口。
+
+### 升级注意
+
+1. **群消息接收开关事件已下线**：`GROUP_MSG_RECEIVE` / `GROUP_MSG_REJECT` 自 20261218 下线，合并为 `GROUP_BOT_RECV_SCOPE_CHANGE`；主动消息开关改由 `GROUP_BOT_PROACTIVE_MSG_CHANGE` 单独表示。`reach` 群档案拆分为 `push`（主动消息开关）与 `recvScope`（接收消息范围，`all` / `only_mention` / `mention_and_context` / `null` 未知）两列，旧数据自动补 `null`，`canGroupPush()` 仍只依据 `push` 判定；`event_id` 被动回复支持列表同步调整为 `INTERACTION_CREATE`、`GROUP_ADD_ROBOT`、`GROUP_BOT_RECV_SCOPE_CHANGE`。
+2. **下线接口不可再调用**：频道日程 5 接口与频道全局公告 2 接口已从 `OFFICIAL_ENDPOINTS` 与 `QQApi` 中删除；子频道公告 2 接口标为 `deprecated`，仍保留底层方法与端点登记以维持覆盖度校验，但已从 `CALLABLE_METHODS`、`capabilityList()` 与宿主 `/api/qq/call` 拦截名单中排除，应改用精华消息。
+3. **群信息限频与内邀口径变更**：`GET /v2/groups/{openid}/info` 与 `bot_state` 官方限频均为 30 次/秒（按 appid），原 30 次/分的全局节奏闸调整为 40 毫秒间隔、并发 8、默认等待 1.5 秒；`bot_state` 已公开，不再要求内邀白名单，其余群成员列表、踢人与黑名单接口仍保持内邀 11253 闸门。
+4. **错误重试与关系链失效处理**：按官方《API 调用指南：错误处理与重试策略》，仅 `50000000~59999999`（最多 3 次指数退避加随机抖动）与 `40011027`（刷新凭证后重试一次）可重试，发送消息重试复用原请求的 `msg_id` 与 `msg_seq`；关系链失效码清本地关系链并停止发送，主动消息日上限、用户拒收与群主动开关未开等一律不重试。
+
+### 事件迁移与可达性语义拆分（P0）
+
+- **事件表更新**：`ts-src/events.ts` 删除 `GROUP_MSG_REJECT` 与 `GROUP_MSG_RECEIVE`，新增 `GROUP_BOT_RECV_SCOPE_CHANGE`、`GROUP_BOT_PROACTIVE_MSG_CHANGE`、`GROUP_MEMBER_ROLE_CHANGE`、`GROUP_BOT_PERMISSION_CHANGE` 四条事件，均归属 `GROUP_AND_C2C_EVENT`（`1<<25`），未新增订阅位。
+- **事件分发与缓存失效**：`BotRuntime.#noteReach` 按新事件分别更新群 `push` 与 `recvScope`（`allow_proactive_msg` 兼容布尔与 `0/1/'1'`），权限与成员角色变更事件在携带 `group_openid` 时即时失效角色缓存；旧事件不再处理。
+- **群档案两列归一**：`reach.ts` 抽出 `applyGroupUpdate` 公共流程，旧数据无 `recvScope` 时补 `null`，非法取值归一为 `null`，`noteGroupPush`、`noteGroupRecvScope` 与人工标注互不覆盖；`docs/官方接口限制.md` 同步事件与 `event_id` 口径。
+
+### 下线接口清理与撤回错误码（P0）
+
+- **接口清单与实现同步**：`endpoints.ts` 删除频道日程 5 条与频道全局公告 2 条登记，子频道公告 2 条标记 `deprecated: true` 并注明官方 2022-03-15 后废弃；`api.ts` 同步删除 7 个方法与 `event_id` 注释更新；`isOpenEndpoint()` 统一过滤 `internal` 与 `deprecated`，`host/methods.ts` 将废弃子频道公告方法加入 `QQ_BLOCKED_APIS`，防止绕过白名单。
+- **撤回失败提示**：`POST /api/ledger/recall` 新增 `40064009`（消息已被其他成员撤回）与 `40064010`（消息已被机器人自己撤回）的可读错误文案，保留既有 `40062003` 与 `40064004` 提示。
+
+### 错误处理、重试策略与关系链失效（P1）
+
+- **按业务码判定与有限重试**：`#request` 统一处理 HTTP 非 2xx 与 HTTP 2xx 携带 `err_code` 的失败；`50000000~59999999` 最多重试 3 次，退避为 `1s/2s/4s` 加 `0~300ms` 抖动，递归调用复用原 `body`（`msg_id + msg_seq` 保持不变）；`40011027` 刷新凭证后重试一次且防循环；其它业务码一律不重试。保留连接未建立时网络错误重试一次、HTTP 401 写请求不自动重试与 429 带 `retryAfter` 的行为。
+- **发送失败状态迁移**：`reach.noteSendError` 扩展用户与群两维度，新增 `40011028`、`40034101`、`40011036` 关系链失效与 `40034105` 群主动开关未开的停发处理；`40034145` / `40034146` 日上限仅记录失败码、不置永久不可达；调用方 `host/ops.ts` 透传 `kind` 以区分群维度。
+- **错误码人话表**：`ERR_HINTS` 新增 13 条重点错误码说明，明确标注不可重试及可操作建议。
+
+### 群信息限频放宽与公开接口（P1）
+
+- **群名预载节奏**：`bot.ts` 将 `groupInfoGapMs` 由 `2200ms` 调整为 `40ms`（25 次/秒，相对 30 QPS 留约 17% 余量），全局并发由 `4` 提升至 `8`，`fetchGroupNames` 与面板等待默认超时由 `2500ms` 调整为 `1500ms`；实测 30 个群名可在 1.5 秒内补完。
+- **bot_state 公开**：`getBotGroupState` 移除 `#needInvite()` 闸门，`endpoints.ts`、`onebot/capability.ts` 与 `web/server.ts` 注释同步 30 QPS 口径。
+
+### 新增 API 能力（P2）
+
+- **自动建议 `suggest_prompt`**：`buildSendPayload` 支持 `suggestPrompt`（仅保留字符串 `text`、最多 3 条、每条按 20 个字符截断，仅文本与 Markdown 消息输出）；`sendC2C` 显式放行、群聊剥离，`sendStreamMessage` 仅在 `input_state=20` 结束片携带；默认不传时请求体与旧版逐字节一致。
+- **群公告列表查询**：新增 `GET /v2/groups/{group_openid}/announces` 端点与 `getGroupAnnounces()` 方法，`limit` 默认 10、夹取 1–50，支持 `cursor` 分页，自动进入可调白名单与能力清单。
+- **管理员权限解析**：`roleCache` 条目新增 `permissions` 字段，提供 `groupAdminPermissions()` 返回 `removeMember`、`recallOthersMessage`、`atAllMembers` 与 `groupAuthorized`，与 `canManageGroup()` 共用同一份 60 秒缓存；新增 `invalidateRoleCache(groupOpenid)` 供权限与成员角色事件即时失效目标群缓存。
+- **图片转存校验**：`markdown` 对象与 `msg.replyAuto` 支持显式布尔 `forceVerifyImageResource`，开启后图片预上传失败即中断发送并上报失败，不再静默降级纯文本；默认保持原行为。
+- **群消息私聊回复出口**：新增 `replyPrivateByGroupMsg()` 并接入 `msg.replyPrivate`，以群消息 `msg_id` 经 `POST /v2/users/{user_openid}/messages` 私聊回复发送者，`msg_seq` 与群内回复共用同一计数，不新增自动触发路径。
+
+### 测试与验证
+
+- 事件表、端点清单、可调白名单、能力清单、可达性两列、重试矩阵、状态迁移、错误码提示、群公告参数、权限缓存与私聊回复均新增回归测试；`test/selftest.mjs` 780/780 通过、定向 196/196 通过，`check:ts-sync` 与 `typecheck` 通过，`analyze_change_set(origin/master)` 门禁通过。
+
+## v1.2.8：插件过滤器、命令表只读快照 RPC 与面板测试会话
+
+> 从 **1.2.7** 升到 **1.2.8**，minor。**兼容性**：产物路径与扩展名（`web/*.js`、`scripts/*.mjs`）、`package.json` 的 `exports` 与 `files` 白名单、既有配置项与宿主协议均与 1.2.7 一致；新增 `pluginFilters` 配置项与 `commands.list` 只读方法，运行时仍为零依赖，`engines` 仍为 `>=22`。**升级不需要任何迁移动作**。
+>
+> 一句话：本次更新新增按会话条件限制插件执行的过滤器（U55）、宿主协议命令表只读快照 `commands.list`（U56b-1）与 mock 模式下的消息页测试会话，并改进镜像取回竞速、版本徽章正则、品牌资源、文档与深色模式面板截图。
+
+### 一、插件过滤器（U55，批 1 与批 2）
+
+- 新增 `ts-src/plugin-filter-expr.ts` 及产物 `src/plugin-filter-expr.js`：提供受限布尔表达式的解析、求值、中文解释与归一化，支持 13 个会话字段、比较与逻辑运算、字面量数组 `.includes`、字符串 `includes/startsWith/endsWith`；设定表达式长度、AST 节点数、数组项数、嵌套深度、token 数与编译缓存 LRU ≤ 200 等上限；零运行时依赖，不包含动态代码求值、动态正则构造与依赖 locale 的比较。
+- `BOT_DEFAULTS` 新增 `pluginFilters: {}`，按机器人独立深拷贝；`saveBotConfig` 白名单显式写入归一化后的 `pluginFilters`（空对象亦落盘为 `{}`），修复面板保存一次即静默抹掉过滤器的问题；`loadBotConfig` 仅将合法项置入内存，非法项保留在内存字段 `_pluginFilterErrors` 供提示、不回写文件；恢复默认设置后回到 `{}`。
+- 新增 `pluginGateOf(cfg, { cache, roles })` 并在中间件管线、命令分支与监听循环三处接入判门：空配置或空表达式零开销放行；空插件 id、`__core` 与 `ext:*` 豁免；表达式非法、类型错误或求值异常一律 fail-closed 返回 false 并写限流告警；同一消息同一插件只求值一次，`level` 按需懒算并缓存；过滤器热更新后下一条消息即生效。被过滤的中间件不标记 halted、不计入 errors，被过滤的命令与监听静默跳过且不污染 `claimedBy`。
+- 新增过滤器 HTTP 接口：`GET /api/plugins` 每行追加 `filter` 状态；`GET /api/plugins/:id/filter`、`PUT /api/plugins/:id/filter`、`DELETE /api/plugins/:id/filter` 分别读取、校验后原子更新并落盘、删除单个插件的过滤规则；`POST /api/plugin-filters/check` 不读运行期状态、不落盘，返回归一化结果与中文解释，并支持最多 50 条 `samples` 逐条求值。插件 id 统一经 `isSafeId` 校验，写操作受统一鉴权与同源校验保护。按既定方案，框架面板不新增过滤器卡片。
+
+### 二、宿主协议命令表只读快照（U56b-1）
+
+- 新增协议方法 `commands.list`（scope `read`，与 `plugin.list` 同档）：参数 `{ includeHidden?: boolean }`，默认 `false`，非对象参数按空对象处理，无必填参数，不新增审计与配额。
+- 数据源为 `R.registry.commands` 的只读快照，返回 `{ ok: true, total, commands: [...] }`，每条含 `name` / `pluginId` / `plugin` / `source` / `desc` / `usage` / `pattern` / `section` / `admin` / `globalAdmin` / `ownerOnly` / `hidden` / `aliasOf` 十三个字段，不暴露 `handler`；`source` 由 `pluginId` 派生为 `core` / `ext` / `plugin`。
+- 文本字段按上限截断（`name` / `pattern` / `usage` / `aliasOf` ≤ 120，`desc` ≤ 160，`plugin` / `pluginId` / `section` ≤ 60），布尔字段严格取 `=== true`；`includeHidden` 不为 `true` 时过滤隐藏条目，结果按 `name` 码点序升序固定排序，最多 500 条并附 `truncated: true`；注册表未就绪时返回 `503 NOT_READY`（「命令注册表未就绪」）。
+- `metaOf` 为别名与重名改名条目记录 `aliasOf`（主名与历史条目输出 `null`），仅补充元数据，不改变命令执行与权限语义；`docs/宿主协议v1.md` §4 方法表与 §8 说明同步补齐，并注明 dsh-roost 面板「指令管理」只读展示的对应关系。
+
+### 三、消息页测试会话（仅 mock 模式）
+
+- 消息页在 mock 模式显示「＋ 测试会话」入口与新建弹窗，支持创建测试群聊（`roost-social`）与测试私聊（`roost-private`）；在测试会话内发言即模拟 QQ 用户入站发言，走 `rt.dispatch` 完整管线、插件与宿主链路，机器人回复计入账本，不触碰真实 QQ 会话。
+- 新增 `/api/mock/session`、`/api/mock/sessions`；`/api/mock/message` 支持 `kind: 'c2c'` 并生成唯一 `msgId`；mock 出站消息 id 改为唯一值，修复此前固定为 `mock` 导致账本去重吞掉第二条及之后回复的问题。
+
+### 四、竞速取回、构建、品牌与文档
+
+- `fetchViaMirror` 新增 `opts.race` / `opts.raceMs`（默认关、1500 ms）：主源先发，窗口内未返回时并发请求后备源，先成功者胜出并中止在途请求；仅对 `plugin/market.ts` 的 `index.json` 与 `updater.ts` 的 `package.json` / tree sha256 开启，依赖镜像与整包 tar.gz 保持串行；串行路径的请求顺序、4xx 语义与 `rememberPick` 行为不变，被丢弃的 Promise 不产生 unhandled rejection。
+- 版本徽章正则对 `-beta.N` 后缀的支持补进源码层 `scripts-src/release-prepare.mts`，避免重编译 `scripts/` 产物时静默回退。
+- 修正 Windows CRLF 工作区导致的产物清单哈希漂移（按 LF 重建并重算指纹）。
+- 面板图标换用 Roost-Nest 新巢资源，并去掉口号「倦飞之鸟，终有一栖」。
+- README 面板截图（概览、机器人切换器、事件、日志）按深色模式重新截取；补充 Docker 登录密码环境变量说明，修正 README 导航、截图与安全/贡献流程；修复 `docs/` 文档体检发现的 P1–P3 问题（两把钥匙、导航、章节、配置参考等）。
+- beta 版本号按既定规则更正为 `1.2.8-beta.1`（正式版版本号 +0.0.1 且后缀 `-beta.1`）；本版为正式发版，去除预发布后缀。
+
+### 五、测试与门禁
+
+- 新增 `test/plugin-filter-expr.test.mjs`（70 用例）、`test/plugin-filter-gate.test.mjs`（20 用例）、`test/host-commands-list.mjs`（9 用例）、`test/mirror-race.test.mjs`（7 用例），并入 `scripts.test` / `scripts.test:all`；`test/webui-login-env.mjs` 的登录 env 夹具改用扫描白名单假值（`test-` 前缀）。
+- `npm test` 共 **1,959 项通过**（脚本自检 758 条 `PASS` + `node:test` 1,201 项，其中 8 项跳过、0 失败）；`npm run check:ts-sync`（服务端 133、前端 16、脚本 16）、三域 `tsc --noEmit`、`check-lifecycle`、`check:secrets`、`sums:check` / `sums:verify` 与换行符检查均通过。
+
 ## v1.2.8-beta.1：插件过滤器（U55）与框架命令表只读快照 RPC（commands.list）
 
 > 本节记录与正式版 v1.2.7 的全部差异：包含插件过滤器 U55（批 1 表达式纯逻辑与批 2 配置/三处门禁/HTTP 接口，完整条目见下节 v1.2.7-beta.4）与新增宿主协议只读方法 `commands.list`（供外接宿主面板枚举框架内核、插件与外接命令）；
@@ -36,6 +155,80 @@
 - 门禁：`build:ts`、`check:ts-sync`、`typecheck`、`check-types`、`check-lifecycle`、`check:secrets`、`sums:check`、
   `sums:verify` 均通过。
 - 版本号由 1.2.7-beta.5 更正为 1.2.8-beta.1（规则：beta 版本号 = 正式版版本号 + 0.0.1 且后缀 `-beta.1`，即 v1.2.7 → 1.2.8-beta.1），按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
+## v1.2.7：前端与脚本源码迁 TypeScript，两道静态门禁进 CI
+
+> 从 **1.2.6** 升到 **1.2.7**，minor。**兼容性**：产物的路径与扩展名（`web/*.js`、`scripts/*.mjs`）、`package.json` 的 `exports` 与 `files` 白名单、配置项与协议出口均与 1.2.6 一致；运行时仍为零依赖，`engines` 仍为 `>=22`。**升级不需要任何迁移动作**。
+>
+> 一句话：本次更新把面板前端与构建脚本的源码迁到 TypeScript（产物仍是浏览器与 Node 直接可用的 `.js` / `.mjs`），并把「生命周期」与「三域类型检查」两道静态门禁接进 CI；运行期行为不变。
+
+### 一、前端源码模块化（Phase 0-A）
+
+- `web/app.js`（单文件约 15.8k 行）拆分为 **16 个 `web-src/*.ts` 模块**，编译产物仍落在 `web/`，文件路径不变。
+- 页面入口的加载方式改为 `type="module"`（ESM），模块间依赖显式化；`index.html` 同步调整。
+- 这是**纯结构拆分**：拆分前后逐项对照，界面行为、事件绑定与网络请求序列不变；既有契约测试改为读取 `web-src/*.ts` 源码，断言未放宽。
+
+### 二、脚本源码迁 TypeScript（Phase 0-B）
+
+- `scripts/` 下 15 个既有 `.mjs` 的源码迁到 `scripts-src/*.mts`，加上本版新增的生命周期门禁脚本，共 16 个；由 `tsc` 编译回 `scripts/*.mjs`，产物路径、扩展名与 ESM 形态不变，`package.json` 的 scripts 与 CI workflow 的调用路径一行未改。
+- 新增 `tsconfig.scripts.json`（`target ES2022`、`module NodeNext`、`types: ["node"]`），与既有的服务端 / 前端两套编译口径保持一致。
+- 类型清零后无 `@ts-nocheck`、无 `@ts-ignore`。
+
+### 三、生命周期静态门禁进 CI
+
+- 新增 `scripts-src/check-lifecycle.mts`（产物 `scripts/check-lifecycle.mjs`）：扫描 `ts-src/**/*.ts`，拦截**裸注册、不随模块卸载回收**的 `setInterval` 与 `process.on`；命中即退出码 1。
+- 豁免方式：命中行或上一行写 `// lifecycle-safe: 原因` 或 `// timer-ok: 原因`，**冒号后必须有实质说明**，空说明仍然报错。
+- 故意不扫描 `web-src/`（浏览器端定时器为跨函数配对，行级正则会把成对清理误报为泄漏）、`src/` 与 `scripts/`（编译产物）、`scripts-src/` 与 `test/`（不在插件生命周期内）。
+- 存量定性：132 个文件命中 20 处（14 处 `setInterval`、6 处 `process.on`），逐处核实句柄与清理路径后**全部为与进程或对象同生命周期**，未发现需要补清理的泄漏点，因此未改任何运行期代码。
+
+### 四、三域类型门禁进 CI
+
+- 在原有「源码与产物同步」之外，新增 **`tsc --noEmit` 三个域**：服务端 `tsconfig.build.json`、前端 `tsconfig.web.json`、脚本 `tsconfig.scripts.json`；此前这三域从未在 CI 中做过类型检查。
+- CI 中以 `npm install --no-save --no-package-lock --no-bin-links` 临时安装类型工具、以 `node node_modules/typescript/bin/tsc` 执行：不建 `.bin` 链接（保持「CI 里没有 devDependencies」这一前提，避免依赖该前提的测试从跳过变为真跑）、且与 shell 无关（runner 默认 shell 不一定是 bash）。
+- README 补充「源码结构与 TypeScript」一节：说明 `*-src/` 与产物目录的对应关系、`build:ts` 与 `check:ts-sync` 的用途、发布包只含产物，以及「直接改产物会被下次构建覆盖、且同步校验不会报错」这一容易踩的坑。
+
+### 五、验证
+
+- `npm test`：**1,837 项通过**（框架自检 758 条 `PASS` + `node:test` 1,079 项）、0 失败；`node test/selftest.mjs` 719/719；`node test/e2e.mjs` 228 项。
+- `npm run check:ts-sync` 三段同步通过（服务端 132、前端 16、脚本 16）；`node scripts/check-lifecycle.mjs` 退出码 0；三域 `tsc --noEmit` 均 0 错误。
+- 生命周期门禁经隔离目录黑盒验证：裸注册命中、有效豁免放行、空说明豁免仍报错、子目录递归生效。
+- 三域类型门禁经「故意写错一行 → 三域各自变红 → 还原 → 回绿」验证，确认门禁确实能拦住。
+
+### 六、行为不变性
+
+- 前端：拆分后的 16 个模块编译产物与拆分前的 `web/app.js` 行为一致，界面与请求序列未变；入口仅从普通脚本改为 ESM。
+- 脚本：`scripts/*.mjs` 的导出与命令行行为不变，仅源码位置迁移。
+- 服务端：本版**未改动**任何 `ts-src/` 业务逻辑，唯一的源码变化是存量 20 处定时器/事件注册补了定性注释。
+- 发布物：`files` 白名单仍为 `src` / `web` / `sdk` / `types` / `docs` / `config/*.example.json` 等，`*-src` 一律不进包；`scripts/` 本就不随包发布（仅开发与 CI 使用）；安装与运行都不需要 TypeScript。
+
+
+
+> 本节记录与 v1.2.7-beta.2 的差异，只有一件事：新增一道静态检查，拦截**裸注册、不随模块卸载回收**的
+> `setInterval` 与 `process.on`。**零运行期行为变更**——未改动任何业务逻辑分支，存量 20 处仅补定性注释。
+
+### 一、新增门禁
+
+- 新增源码 `scripts-src/check-lifecycle.mts` 与编译产物 `scripts/check-lifecycle.mjs`，按既有口径分离源码与产物。
+- 检查范围仅服务端源码 `ts-src/**/*.ts`（递归含子目录）。**故意不扫描** `web-src/`（浏览器端定时器为跨函数配对，
+  行级正则会把成对清理误报为泄漏）、`src/`、`scripts/`（编译产物，重复计数且行号对不上源码）、
+  `scripts-src/` 与 `test/`（构建脚本与测试不在插件生命周期内）。
+- 豁免方式：在命中行同行或上一行写 `// lifecycle-safe: 原因` 或 `// timer-ok: 原因`；冒号后必须有实质说明，
+  空说明仍然报错，避免豁免退化为橡皮图章。
+- 命中即退出码 1。CI 在「TS 源码与产物同步」之后新增「生命周期门禁」一步。
+
+### 二、存量定性
+
+- 扫描 `ts-src/` 共 132 个文件，命中 20 处（14 处 `setInterval`、6 处 `process.on`）。
+- 逐处核实句柄是否被保存、清理路径是否真的可达：**20 处均为与进程或对象同生命周期的注册，全部标注豁免**，
+  未发现需要补 `clearInterval` / `off` 的泄漏点。
+- 由于句柄与清理路径均成立，本次**未新增或修改任何清理代码**；`src/` 侧的差异仅为与 `ts-src/` 对应的注释行。
+
+### 三、验证
+
+- `node scripts/check-lifecycle.mjs` 退出码 0；`check:ts-sync` 三段同步（服务端 132、前端 16、脚本 16）通过。
+- 门禁行为经隔离目录黑盒验证：裸注册命中、有效豁免放行、空说明豁免仍报错、子目录递归生效。
+- `npm test` 全绿（1,092 项通过、0 失败）；`node test/selftest.mjs` 719/719 通过（1 项跳过）。
+- 版本号由 1.2.7-beta.2 升为 1.2.7-beta.3，按预发布分支发布：不建 tag、不建 Release、不发 npm。
 
 ## v1.2.7-beta.4：插件过滤器配置与三处门禁接入
 
@@ -196,6 +389,47 @@
   首屏无白闪，主题切换后刷新仍保持；与上一版同一环境逐页对照，文本一致（差异仅来自数据目录与日志历史）。
 
 - 版本号由 1.2.6-beta.4 升为 1.2.7-beta.1，按预发布分支发布：不建 tag、不建 Release、不发 npm。
+
+## v1.2.6：群管协议出口补齐、账本图片可再发
+
+> 本节汇总与 v1.2.5 的全部差异，覆盖 v1.2.6-beta.1 至 v1.2.6-beta.4 四个预发布版本。协议层新增七条群管方法与账本图片的绝对路径字段，账本邻文开始带图，配置参考补入账本一节。消息收发的报文形态不变，既有插件与宿主无需改动即可升级；宿主若要使用新能力，需按方法表申请对应 scope。
+
+一句话：本次更新补齐群管协议出口（成员名单、禁言状态、群黑名单、入群自动审批策略与全员禁言），把账本图片补成可直接重发的绝对路径并让邻文也带图，配置参考补入账本一节。
+
+### 一、群管协议出口
+
+- 新增 `group.mute_status`（read）：返回全员禁言规则与当前在禁成员。`global_rule.mode` 归一为 `none` / `always` / `schedule`，定时与周期规则原样带出；在禁名单含昵称与到期时间，宿主无需另行保存状态。响应新增 `supported` 字段，区分「确实未开启」与「接口未返回该字段」。
+- 新增 `group.ban_all`（manage）：全员禁言开关。写入接口属官方文档未声明的范围，故按探针处理：读取基线、写入、回读复核。回读一致返回 `verified: true`；请求被接受但状态未变返回 `reason: 'unsupported'` 并附基线；请求报错返回 `reason: 'write_failed'` 并附原始原因。三种结果不合并，避免把未生效报告为成功。
+- 新增 `group.members` / `group.member`（read）：群成员列表与单个成员信息，属内邀接口。列表参数 `startIndex`，每页上限 30，下一页起点取响应的 `nextIndex`。
+- 新增 `group.blacklist`（message）：群黑名单查询与增删，参数为 `memberOpenids`。
+- 新增 `group.strategy`（read）/ `group.strategy_admin`（manage）：入群自动审批策略的只读查询与写操作。官方不提供按群查询参数，只读方法在本地按 `groupOpenids` / `groupIds` 过滤；写方法以 `action` 分发 create / update / delete / execute / whitelist，`execute` 为异步（官方约十分钟），白名单填 QQ 号而非 openid。
+- `api.ts` 新增 `setGroupMuteRule(groupOpenid, { mode })`，与 `getMuteStatus` 共用 `restrict_chat_setting` 路径；`endpoints.ts` 将其登记为 `internal: true`，只允许协议层 `group.ban_all` 调用，不进入 `/api/qq/call` 白名单与对外能力清单。
+- 接口清单去重口径由 `method + path` 调整为 `method + path + api`：同一路径的两条 POST 是两种请求体形态，原口径会误判为重复登记。
+- 权限：`group.ban_all` 与 `group.strategy_admin` 归 `manage`（影响面与持续时间大），其余群管写操作仍为 `message`。宿主侧 `manage` 需 `host.scopes` 含 `manage` 且 `host.allowManage` 为真，未满足时应在界面置灰并提示。
+
+### 二、账本图片
+
+- `ledger.search` 与 `ledger.around` 的返回新增 `mediaDir`（图片根目录）；每个 `media` 项新增 `abs`（按根目录解析出的绝对路径），可直接用于 `media.send` 或 `<<image:>>` 重发同一张图。
+- 越界路径（含 `../`、绝对路径、解析后跑出根目录）一律不补 `abs`，只保留相对 `file`。
+- 新增 `ledger.mediaPaths`（read）：返回 `mediaDir` 与留档开关 `saveImages`，供宿主向用户说明图片落在何处。留档关着时 `mediaDir` 照样返回——目录位置由布局固定，开关只决定是否下载。
+- `config.set` 的白名单新增 `ledger`，接受 `saveImages`、`imageMaxKb`、`enabled`；单张上限 64–51200 KB，校验口径与面板 `PUT /api/ledger/images` 一致。改完立即热换媒体存储，无需重启机器人。写入按字段合并，只传 `imageMaxKb` 时不会把 `saveImages` 重置为关闭。
+
+### 三、邻文带图
+
+- `timeline()` 的查询列加入 `media`，`ledger.around` / `ledger.context` / `ledger.timeline` 的条目在有图时带 `media` 数组，并统一经 `withMediaPaths()` 补 `abs`；**没有图的条目不带该字段**（邻文每轮都要拼进 prompt，`media: []` 是白付的 token）。
+- 补路径逻辑从 `host/methods.ts` 抽到 `host/media-path.ts`，四处调用共用一份，「越界不补」的规则不再各写一遍。
+
+### 四、文档
+
+- 《宿主协议 v1》方法总表补入群管三行（read / message / manage 分档）与账本检索、邻文、`ledger.mediaPaths`；新增「账本里的图片」一节，说明 `file` 与 `abs` 的区别、越界不补的规则，以及 `mediaDir` 与留档开关的独立性；`config.set` 白名单同步补 `ledger`。
+- 《官方接口限制》补充 `global_rule` 的读取结构、写入的灰区性质与三种结果口径，说明定时与周期规则本版只读；封装表补入 `setGroupMuteRule`，`createJoinStrategy` 补 `groupIds` 参数。群管接口口径修正为「相关接口 21 条，其中纯群管动作 17 条」。
+- 《配置参考》新增「账本 `ledger`」小节，说明 `enabled` / `retentionDays` / `saveImages` / `imageMaxKb` 四项的默认值与行为。
+
+### 五、测试
+
+- `test/group-manage.mjs` 由 18 项增至 35 项，覆盖禁言状态归一化、`supported` 分支、全员禁言三态结果、成员列表分页、黑名单去重、策略过滤与写操作参数转换。
+- `test/host-protocol.mjs` 新增七条方法在方法表上的断言；`test/host-ledger.mjs`、`test/host-ledger-media-paths.mjs`、`test/host-ledger-media-config.mjs`、`test/ledger-media.mjs` 覆盖图片绝对路径、邻文带图、留档开关白名单与越界路径。
+- 全量测试 1079 项（含 757 项脚本自检），README 徽章口径 1836。
 
 ## v1.2.6-beta.4：配置参考补账本一节
 

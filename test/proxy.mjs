@@ -301,10 +301,15 @@ test('HTTPS 目标：CONNECT 隧道 + 隧道内 TLS', async (t) => {
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   try {
     configureProxy({ network: { proxy: `http://127.0.0.1:${proxy.port}` } });
+    // IP 目标不得设置 TLS SNI（Node 26 起会抛 ERR_INVALID_ARG_VALUE）
     const res = await netFetch(`https://127.0.0.1:${targetPort}/x?y=1`);
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { ok: true, path: '/x?y=1' });
-    assert.deepEqual(proxy.seen.connects, [`127.0.0.1:${targetPort}`], 'https 必须走 CONNECT');
+    // 域名目标仍应正常发送 SNI
+    const sniRes = await netFetch(`https://localhost:${targetPort}/sni`);
+    assert.equal(sniRes.status, 200);
+    assert.deepEqual(await sniRes.json(), { ok: true, path: '/sni' });
+    assert.deepEqual(proxy.seen.connects, [`127.0.0.1:${targetPort}`, `localhost:${targetPort}`], 'https 必须走 CONNECT');
     assert.equal(proxy.seen.requests.length, 0, '隧道内的请求不该被代理当普通请求解析');
   } finally {
     if (oldReject === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;

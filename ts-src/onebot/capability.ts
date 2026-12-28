@@ -21,7 +21,7 @@ export const CAPABILITY = [
 
   /* 查询 */
   { name: 'get_login_info', level: 'support', note: '用配置里的机器人 QQ 号' },
-  { name: 'get_group_info', level: 'support', note: '30 QPM，带缓存' },
+  { name: 'get_group_info', level: 'support', note: '30 QPS，带缓存' },
   { name: 'get_group_list', level: 'degrade', why: '官方无查询接口，靠事件发现的群档案' },
   { name: 'get_group_member_info', level: 'degrade', why: '内邀接口；没白名单时只给号码和已知昵称' },
   { name: 'get_group_member_list', level: 'degrade', why: '内邀接口；否则只列「在群里说过话的人」' },

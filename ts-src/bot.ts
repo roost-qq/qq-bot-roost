@@ -143,7 +143,7 @@ export class BotRuntime {
     /** 同群并发补名时复用同一个请求，避免一条消息打两次接口 */
     this.groupNameInflight = new Map();
     /**
-     * 群名接口的**全局**并发闸（`getGroupInfo` 是 30 QPM）。
+     * 群名接口的**全局**并发闸（`getGroupInfo` 是 30 QPS，按 appid）。
      *
      * 原来只在 `fetchGroupNames` 里限流，那是「每次调用」的上限：
      * 面板批量拉一次、消息链路每条群消息又拉一次，两条并发就翻倍。
@@ -151,14 +151,15 @@ export class BotRuntime {
     this.groupNameActive = 0;
     this.groupNameWaiters = [];
     /**
-     * 群信息接口的节奏控制：`getGroupInfo` 是 **30 QPM**。
+     * 群信息接口的节奏控制：`getGroupInfo` 是 **30 QPS（按 appid）**
+     * （官方 20261211 由 30 次/分放宽到 30 次/秒）。
      *
-     * 并发上限（4）只防「同一瞬间打太多」，防不住「一分钟打了 40 次」——
-     * 面板一次补 20 个群就能撞上去。所以另存一个「下一个请求最早什么时候发」，
-     * 默认 2.2 秒一个（27 次/分钟，留 10% 余量）。
+     * 并发上限（8）只防「同一瞬间打太多」，防不住持续打满 30 QPS——
+     * 所以另存一个「下一个请求最早什么时候发」，默认 40ms 一个
+     * （25 次/秒，相对 30 QPS 留约 17% 余量；30 个群约 1.2 秒补完）。
      */
     this.groupInfoNextAt = 0;
-    this.groupInfoGapMs = 2200;
+    this.groupInfoGapMs = 40;
     /**
      * 启动预载：档案里存过群名的，直接灌进缓存。
      *
@@ -184,7 +185,7 @@ export class BotRuntime {
           /**
            * 群名 TTL：10 分钟 → 24 小时。
            * 群名几个月不变一次，10 分钟一过期就导致「每次打开面板都重拉」，
-           * 30 QPM 下 20 个群要 40 多秒。真要改名，收到消息时也会顺手更新。
+           * 30 QPS 下 30 个群也要约 1.2 秒。真要改名，收到消息时也会顺手更新。
            */
           ttl: 24 * 60 * 60_000,
         });
@@ -194,8 +195,9 @@ export class BotRuntime {
     /**
      * 可达性：谁能私聊、哪个群能主动推。
      *
-     * 官方没有查好友的接口，只能靠 6 个事件维护（FRIEND_ADD/DEL、
-     * C2C_MSG_REJECT/RECEIVE、GROUP_MSG_REJECT/RECEIVE）。
+     * 官方没有查好友的接口，只能靠事件维护（FRIEND_ADD/DEL、
+     * C2C_MSG_REJECT/RECEIVE、GROUP_BOT_PROACTIVE_MSG_CHANGE、
+     * GROUP_BOT_RECV_SCOPE_CHANGE；权限/角色事件顺带失效角色缓存）。
      * 插件可以通过 `bot.reach` 直接问，不用自己监听一遍。
      */
     this.reach = createReach({ file: this.paths.reach });
@@ -665,11 +667,12 @@ export class BotRuntime {
   }
 
   /**
-   * 用 6 个事件维护可达性。
+   * 用事件维护可达性。
    *
    * 官方**没有查好友列表的接口**（sitemap 里 `friend` 只有两个事件页），
    * 所以「接入之前就存在的关系」永远是未知的，只能维护「接入之后的变化」。
    * 三态语义与判定顺序见 `src/reach.js` 头注释。
+   * 群权限/成员角色变更事件只用来即时失效角色缓存。
    */
   async #noteReach(eventName, d) {
     const openid = d?.openid ?? '';
@@ -690,20 +693,33 @@ export class BotRuntime {
       case 'C2C_MSG_RECEIVE':
         await this.reach.noteC2cPush({ openid, on: true });
         break;
-      case 'GROUP_MSG_REJECT':
+      case 'GROUP_BOT_PROACTIVE_MSG_CHANGE': {
+        // 官方取值可能是布尔或 0/1，宽松判定
+        const v = d?.allow_proactive_msg;
         await this.reach.noteGroupPush({
           groupOpenid: d?.group_openid,
-          on: false,
+          on: v === true || v === 1 || v === '1',
           by: d?.op_member_openid,
         });
         break;
-      case 'GROUP_MSG_RECEIVE':
-        await this.reach.noteGroupPush({
+      }
+      case 'GROUP_BOT_RECV_SCOPE_CHANGE':
+        await this.reach.noteGroupRecvScope({
           groupOpenid: d?.group_openid,
-          on: true,
-          by: d?.op_member_openid,
+          setting: d?.recv_msg_setting,
+          previous: d?.previous_recv_msg_setting,
         });
         break;
+      case 'GROUP_BOT_PERMISSION_CHANGE':
+      case 'GROUP_MEMBER_ROLE_CHANGE': {
+        const gid = String(d?.group_openid ?? '');
+        if (!gid) break;
+        const api = this.api;
+        if (typeof api?.invalidateRoleCache === 'function') api.invalidateRoleCache(gid);
+        else if (api?.roleCache && typeof api.roleCache.delete === 'function') api.roleCache.delete(gid);
+        else api?.clearRoleCache?.();
+        break;
+      }
       default:
         break;
     }
@@ -724,16 +740,15 @@ export class BotRuntime {
    * 再自己刷新一次很别扭；但也不能为了几个群名把面板卡住（接口有频控，
    * 群多了还会串行超时）。所以给一个总超时，到点有多少用多少。
    *
-   * **并发要限**：`getGroupInfo` 是 30 QPM。以前这里是 `allSettled` 全并行，
-   * 群多的用户一次打开面板就打 30+ 个请求，正好撞在限频上——
-   * 结果是**一个群名都拿不到**，面板继续显示一串 openid。
+   * **并发要限**：`getGroupInfo` 是 30 QPS（按 appid）。群多时一次全并行会瞬时
+   * 打满限频，仍要限并发（默认 8）并配合全局时间闸（默认 40ms/次）。
    *
    * @param {string[]} ids
    * @param {{timeoutMs?:number, concurrency?:number}} [opts]
    */
-  async fetchGroupNames(ids = [], { timeoutMs = 2500, concurrency = 4 } = {} as any) {
+  async fetchGroupNames(ids = [], { timeoutMs = 1500, concurrency = 8 } = {} as any) {
     /** NaN / 0 / 负数都退回默认值：`Math.min(NaN, n)` 是 NaN，`Array.from({length:NaN})` 是空数组，一个群都不拉 */
-    const limit = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 4;
+    const limit = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 8;
     /**
      * 不能只拉「还没有名字」的群：那样群改名后缓存永远不刷新。
      * 统一交给 #ensureGroupName 按 10 分钟 TTL 判断——缓存新的时候它直接返回，不打接口。
@@ -767,12 +782,12 @@ export class BotRuntime {
   }
 
   /**
-   * 批量补群名：排进后台，按 30 QPM 慢慢拉，**不等结果**。
+   * 批量补群名：排进后台，按 30 QPS 节奏慢慢拉，**不等结果**。
    *
-   * 为什么需要它：`getGroupInfo` 是 30 QPM，补 20 个群要 40 多秒。面板请求
-   * 不可能等那么久（`fetchGroupNames` 自带 2.5 秒超时，到点就不再派活，
+   * 为什么需要它：`getGroupInfo` 是 30 QPS，面板一次可能补几十个群。面板请求
+   * 不可能等那么久（`fetchGroupNames` 自带 1.5 秒超时，到点就不再派活，
    * 没派出去的会丢）。所以面板那边「先显示能显示的」，剩下的交给这里：
-   * 全部丢进 `#ensureGroupName`（并发 4 + 时间闸），它自己排队、自己落盘，
+   * 全部丢进 `#ensureGroupName`（并发 8 + 时间闸），它自己排队、自己落盘，
    * 下次打开面板就都是名字了。
    *
    * 重复调用安全：`#ensureGroupName` 有 in-flight 去重，缓存未过期时直接返回。
@@ -841,7 +856,7 @@ export class BotRuntime {
     if (flying) return flying;
 
     const job = (async () => {
-      /** 全局闸：不管从哪条链路进来，同时在飞的群名请求不超过 4 个 */
+      /** 全局闸：不管从哪条链路进来，同时在飞的群名请求不超过 8 个 */
       await this.#groupNameSlot();
       try {
         const info = await this.api.getGroupInfo(groupOpenid);
@@ -886,20 +901,19 @@ export class BotRuntime {
     return job;
   }
 
-  /** 拿一个群名请求的名额（最多 4 个同时在飞），再按 30 QPM 放行时间点 */
+  /** 拿一个群名请求的名额（最多 8 个同时在飞），再按 30 QPS 放行时间点 */
   async #groupNameSlot() {
-    if (this.groupNameActive < 4) {
+    if (this.groupNameActive < 8) {
       this.groupNameActive += 1;
     } else {
       await new Promise((resolve) => this.groupNameWaiters.push(resolve));
     }
     /**
-     * 并发上限只管「同时在飞几个」，不管「一分钟打了多少次」。
+     * 并发上限只管「同时在飞几个」，不管「持续每秒打了多少次」。
      *
-     * 一次刷新面板拉 20 个群，4 并发几秒钟就能打满 30 次，然后整批 429。
-     * 所以拿到名额后还要过一道**时间闸**：默认 2.2 秒一个（27 次/分钟，
-     * 留 10% 余量）。代价是 20 个群要补 40 多秒——但这是显示用的，
-     * 面板等不到就先显示 openid，后台继续补，下次打开就是名字了。
+     * 一次刷新面板拉 30 个群，瞬时全发会打满官方 30 QPS 限频。所以拿到名额后
+     * 还要过一道**时间闸**：默认 40ms 一个（25 次/秒，相对 30 QPS 留约 17% 余量）。
+     * 30 个群约 1.2 秒补完，面板等不到就先显示 openid，后台继续补，下次打开就是名字了。
      *
      * `groupInfoGapMs` 可以调（测试里设小值），0 = 不限制。
      */
@@ -1162,7 +1176,7 @@ export class BotRuntime {
         await groups.onRemoved(d?.group_openid);
       }
 
-      // 可达性：官方没有查询接口，只能靠这 6 个事件维护（见 src/reach.js）
+      // 可达性：官方没有查询接口，只能靠事件维护（见 src/reach.js）
       // 放在插件监听器之前，插件读到的就是最新状态
       await this.#noteReach(eventName, d).catch((e) => {
         this.log.warn(`可达性更新失败: ${e.message}`);

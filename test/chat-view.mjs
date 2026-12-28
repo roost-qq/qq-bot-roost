@@ -50,6 +50,8 @@ test('撤回：调官方 retract 方法，撤别人无权限回官方错误码',
   assert.match(cut, /retractC2CMessage/);
   assert.match(cut, /40062003/, '普通成员只能撤自己的，要给句人话');
   assert.match(cut, /40064004/, '超过 2 分钟要给句人话');
+  assert.match(cut, /40064009/, '已被其他成员撤回要给句人话');
+  assert.match(cut, /40064010/, '已被机器人自己撤回要给句人话');
   assert.doesNotMatch(cut, /isOwner|permission.*check/i, '不做本地权限预检，直接把官方错误回出去');
 });
 
