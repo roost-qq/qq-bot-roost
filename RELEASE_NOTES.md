@@ -1,3 +1,36 @@
+## v1.3.0-beta.1：框架内建 MCP 服务（AI 助手直连）
+
+> 从 **1.2.9** 升到 **1.3.0-beta.1**（minor，beta 测试版）。**兼容性**：现有配置、数据与宿主协议方法保持兼容；`package.json` 新增 `bin` 入口 `roost-mcp` 与 `docs/MCP*` 文档；`host` 配置新增可选 `mcp` 子配置（默认关闭）；`dev.bot.focus`、`dev.bot.set`、`dev.scope.set`、`dev.bot.avatar` 四个宿主导出方法的 scope 收紧为 `manage`（见升级注意）；`msg.reply` 与 `events.subscribe` 的 `includeOutbound` 为新增可选能力。**升级后需重启 Roost 框架**加载新方法与 MCP / 面板改动。beta 版仅通过 `beta` 分支发布（不建 tag / Release / npm）。
+
+一句话：Roost 现在自带 MCP 服务——AI 助手可通过 `/mcp` 或本地 `roost-mcp` 桥直接读账本、收发消息、管群与插件，并按随包安装指南在 20+ 客户端一键接入。
+
+### 新增：内建 MCP 服务（P0）
+
+- **`/mcp` Streamable HTTP 端点**：纯 Node 零依赖实现，同时兼容 `2026-07-28` 无状态代与 `2025-11-25` 及更早的 `initialize` 握手代；会话 / SSE / Resources / Prompts / `server/discover` 齐备；401 不带 `WWW-Authenticate` 且 `/.well-known/oauth-*` 回 404，避免客户端误入 OAuth 流程。MCP 与宿主协议 `/rpc` 相互独立，可只开 MCP（不开 `/rpc`、不需要 `ws`），也可与 `/rpc` 共用端口。
+- **全量能力投影与安全边界**：宿主协议内置方法（116 个）与动态插件工具投影为 MCP 工具；14 个内部回执 / 本机桌面登录 / 开放平台高危写 / SVG 方法默认黑名单双向拦截；`scopes`（`read` / `message` / `manage`）与 `allowManage` 总闸；高危操作走协议级 MRTR 真人确认（HMAC 绑定参数与一次性 nonce）或 `CONFIRM_REQUIRED` + 预览 + `confirm` 二次确认。
+- **工具模式与特殊工具**：`toolMode: standard`（约 40 个高频工具 + 动态插件 `tool.*`）或 `all`；特殊工具 `roost_verify`（8 项自检）、`roost_tools_search`、`roost_describe`、`roost_rpc` 兜底、`roost_batch`、`roost_job`（`async: true` 长任务）、`roost_events_wait`（长轮询收消息，可选 `includeOutbound`）、`roost_media_upload`。
+- **一键开启与面板**：`--enable-mcp` 热开启，`--allow-manage` 一键补齐 `manage` scope；面板「外接 → MCP 服务」可启用、生成与宿主 token 隔离的专属密钥、选工具模式 / 确认模式 / 权限；`--mcp-only`（`--no-web --mcp`）不开面板只跑机器人 + MCP。
+- **远程插件开发链路**：`plugin.dev.read` / `plugin.dev.write` 经 MCP 读写插件源码（`manage` + 高危确认；批量写入前校验路径 / JSON / ESM 语法 / `id` 一致性，自动备份、热加载并返回注册工具）。
+
+### 新增：`roost-mcp` CLI 与安装指南（P0）
+
+- 随包零依赖入口 `src/mcp-stdio.js`：L2 本地 stdio 桥（自动发现端口、读本机 token、配置零明文；上游重启 404 自动重握手）、L3 独立 HTTP 桥（`--http --port`，默认只监听 `127.0.0.1`；桥自身无鉴权、缺 `Authorization` 时自动代填本机 token，禁止直接暴露局域网 / 公网）、`--print` / `--install` / `--uninstall` 覆盖 20+ 客户端（WorkBuddy、Claude Code / Desktop、DSH、Codex、Cursor、VS Code、Gemini CLI、Qwen Code、OpenCode、Kimi、Roo、Cline、Trae、Zed、Windsurf、Cherry Studio、Goose 等）；`--check` 预检、`--discover` 查看本机端点。
+- **Node 解析与引导**：实跑验证 ≥22.13（排除 Bun / Electron），`--ensure-node` 下载官方 Node 22 LTS 便携版到 `<Roost>/node` 并校验 SHA256；未传 `--dir` 时按脚本所在 Roost 根兜底（修复外部工作目录拉起时「没找到本机 Roost 目录」）；`--probe` / `--start-roost` / `--qr-start` / `--qr-poll` / `--apply-credentials` 覆盖从安装到扫码登录全流程。
+- **文档**：新增 `docs/MCP安装指南.md`（场景 A 已装框架 AI 全自动 / 场景 B 未装框架到扫码登录；实时收发适配章节；远程访问与密钥处理）、`docs/MCP接入.md`、两份随包 `SKILL.md` 与 `docs/agent/AGENTS-roost.md`。
+
+### 面板、账本与宿主协议改进（P1）
+
+- **「外接」页顶部子页签**：宿主协议 / MCP 服务 / OneBot v11 / 依赖四个分区（与插件页同款样式）；MCP 卡片下拉框不再被挤成竖排，勾选「允许 manage」一键生效；依赖表移除通用分组 / 批量 / 导出工具并固定列宽；根元素常驻滚动条槽位修复切换页签时背景图缩放与整页位移。
+- **账本与出站归因**：`ledger.recent` 修复不传 `chatId` 返回空的问题（支持跨会话最新记录、`kind` 过滤与 `beforeSeq` / `offset` / `withPeople` 透传）；经 MCP 发出的消息在账本 `plugin` 记为 `mcp`（`source` 仍为 `host`），面板账本 / 搜索页「发言人」显示为 `MCP`。
+- **宿主协议补充**：新增 `msg.reply`（按 `msgId` / `eventId` 一键被动回复，自动定位会话、防串群）；`msg.send` 支持只传 `eventId` / `msgId` 时从账本定位会话；`events.subscribe` 支持 `includeOutbound`。
+
+### 升级注意
+
+1. **Node 运行时**：继续要求 Node.js ≥22.13；修复 `ts-src/proxy.ts` 在 Node 26 下 TLS `servername` 不能为 IP 的问题（HTTPS 代理 / 隧道在 Node 26 上恢复可用）。
+2. **scope 收紧**：`dev.bot.focus` 由 `read` 升为 `manage`，`dev.bot.set` / `dev.scope.set` / `dev.bot.avatar` 由 `message` 升为 `manage`；只读诊断不受影响，曾依赖这些写方法的宿主客户端请改用 `manage` token。
+3. **MCP 默认关闭**：升级后按需在面板「外接 → MCP 服务」开启，或执行 `node src/mcp-stdio.js --enable-mcp --dir <Roost目录>`；`host.mcp.*` 不在 `config.set` 白名单内，只能由管理员在面板 / `PUT /api/host` / CLI 修改。
+4. **beta 渠道**：本节为测试版说明，正式版 `1.3.0` 将在 beta 验证后进 master 发布（建 tag / Release / npm）。
+
 ## v1.2.9：QQ 官方接口 2026-12 更新对齐、重试策略与新增 API 能力
 
 > 从 **1.2.8** 升到 **1.2.9**，patch。**兼容性**：产物路径与扩展名、`package.json` 的 `exports` 与 `files` 白名单、既有配置项与宿主协议均与 1.2.8 一致；官方已下线的 7 个频道接口不再登记与开放，子频道公告接口保留底层方法但不再对外可调，群可达性档案新增 `recvScope` 列（旧数据自动补 `null`），`bot_state` 不再要求内邀白名单。**升级后需重启 Roost 框架以加载新事件订阅与端点清单**。
