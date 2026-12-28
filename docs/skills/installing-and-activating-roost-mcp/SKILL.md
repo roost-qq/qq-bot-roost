@@ -12,7 +12,7 @@ Roost（栖）在框架本体内建 MCP 服务（Streamable HTTP `/mcp`，零依
 你的工作分两大主线之一（先探测再选，不要一上来就问用户一堆问题）：
 
 - **场景 A（本机已装 Roost）**：开启 MCP → 预检通过 → 注册到目标 AI 客户端 → 在客户端内验证激活（可选拷入使用纪律）。
-- **场景 B（本机未装 Roost）**：准备 Node ≥22.13 并下载 Roost（确认含内建 MCP 的版本）→ 后台拉起框架 → 手机 QQ 扫码或 AppID/AppSecret 手填完成登录上线 → 开启 MCP → 预检、注册、验证（引导认领主人）。
+- **场景 B（本机未装 Roost）**：准备 Node ≥22.13 并下载 Roost **`1.3.0-beta.1` 及以上**（版本基线；当前测试版在 GitHub `beta` 分支 <https://github.com/roost-qq/qq-bot-roost/tree/beta>，正式版发布后从 <https://github.com/roost-qq/qq-bot-roost/releases> 取）→ 后台拉起框架 → 手机 QQ 扫码或 AppID/AppSecret 手填完成登录上线 → 开启 MCP → 预检、注册、验证（引导认领主人）。
 
 本地 stdio 桥相比其他 MCP 的三个优势：
 
@@ -75,10 +75,10 @@ Roost（栖）在框架本体内建 MCP 服务（Streamable HTTP `/mcp`，零依
 
 #### 1.1 检查版本是否包含 MCP、预检开启
 
-1. 看候选的 `hasMcpBridgeFile` 与 `hasMcpCode`（或检查 `<ROOST_DIR>/src/mcp-stdio.js` 是否存在）：
-   - 已存在 → 直接用。
-   - 不存在但源码仓库有 `ts-src/mcp-stdio.ts` → 征得同意后在仓库跑 `npm run build:ts` 生成 `src/mcp-stdio.js`。
-   - 源码也没有（框架版本太老）→ **不要手动下载文件覆盖用户目录**；引导用户在面板用官方「在线升级」升到含 MCP 的正式版：走面板 `POST /api/update/apply` 官方升级流程（只替换代码目录并备份，**不会自动重启**）；完成后需再征得用户同意重启程序（`--stop-roost` 后 `--start-roost`，或请用户手动重启）才生效，先告知用户。
+1. 先确认版本基线：内建 MCP 需要框架 **`1.3.0-beta.1` 及以上**（看候选 `version`；低于此基线旧版没有 `/mcp` 与 `src/mcp-stdio.js`）。再看候选的 `hasMcpBridgeFile` 与 `hasMcpCode`（或检查 `<ROOST_DIR>/src/mcp-stdio.js` 是否存在）：
+   - 已存在且满足基线 → 直接用。
+   - 不存在但源码仓库有 `ts-src/mcp-stdio.ts`（且版本满足基线）→ 征得同意后在仓库跑 `npm run build:ts` 生成 `src/mcp-stdio.js`。
+   - 版本低于基线或源码也没有 → **不要手动下载文件覆盖用户目录**；引导用户在面板用官方「在线升级」升到 **`1.3.0-beta.1` 及以上**（当前测试版在 GitHub `beta` 分支 <https://github.com/roost-qq/qq-bot-roost/tree/beta>；正式版 `1.3.0` 发布后从 <https://github.com/roost-qq/qq-bot-roost/releases> 取）：走面板 `POST /api/update/apply` 官方升级流程（只替换代码目录并备份，**不会自动重启**）；完成后需再征得用户同意重启程序（`--stop-roost` 后 `--start-roost`，或请用户手动重启）才生效，先告知用户。
 2. 用 `--probe` 结果看面板是否在运行（`panelHealth.reachable` 且 `dirHashMatch`）：
    - 面板在跑（推荐）→ 执行 `--enable-mcp --dir <ROOST_DIR> --bot main` 热开启（不重启机器人进程）。若面板设了 `accessKey` 或 `loginPassword`，CLI 会自动从 `<ROOST_DIR>/config/bot.json` 读取鉴权，无需手填。
    - 面板没在跑但 Roost 进程在跑（`webui.enabled=false` 关了面板）→ 询问用户是否临时打开面板接口，或经用户同意后重启一次框架（带 `--mcp` 启动本次强制开启 MCP；无任何密钥时会生成并落盘专属 token；若已有密钥而配置里 `enabled` 仍为 false，则只在本次生效（不写盘），需同时用面板保存或改配置持久化）。
@@ -162,11 +162,11 @@ Roost（栖）在框架本体内建 MCP 服务（Streamable HTTP `/mcp`，零依
 #### B1. 下载 Roost 与 Node（先定目录 `<ROOST_DIR>`）
 
 1. 默认安装目录建议 `<用户主目录>/roost`（Windows `C:/Users/<用户名>/roost`，Linux/macOS `~/roost`）。**路径尽量不含空格**。先征得用户同意安装位置。
-2. 获取含内建 MCP 的 Roost 版本：
-   - 先确认最新正式版版本号与 Release 说明包含内建 MCP（查 GitHub `roost-qq/qq-bot-roost` Releases；或问用户指定版本）。
-   - **GitHub 正式版 tar 包**：下载 `https://github.com/roost-qq/qq-bot-roost/archive/refs/tags/<tag>.tar.gz` 到临时目录解压，把内层 `qq-bot-roost-<版本>/` 里的内容复制到 `<ROOST_DIR>`（保证 `<ROOST_DIR>/package.json` 和 `<ROOST_DIR>/src/main.js` 直接存在）。若代理导致下载失败，可临时取消 `HTTP_PROXY`/`HTTPS_PROXY` 后直连重试。
-   - **npm 包备选**：`npm pack qq-bot-roost@<版本> --pack-destination <临时目录>`（国内可加 `--registry=https://registry.npmmirror.com`），解压 `.tgz`，把 `package/` 目录内容复制到 `<ROOST_DIR>`。
-   - 下载后校验 `<ROOST_DIR>/src/mcp-stdio.js` 存在（没有则说明版本不对，停下来报告用户，别硬跑）。
+2. 获取 **`1.3.0-beta.1` 及以上**的 Roost 版本（低于此基线没有内建 MCP 与 `src/mcp-stdio.js`）：
+   - 先查版本：GitHub Releases <https://github.com/roost-qq/qq-bot-roost/releases>；当前测试版 `1.3.0-beta.1` 在 `beta` 分支 <https://github.com/roost-qq/qq-bot-roost/tree/beta>（或问用户指定版本）；**版本号须 ≥ `1.3.0-beta.1`**。
+   - **GitHub 压缩包**：beta 测试版下载 <https://github.com/roost-qq/qq-bot-roost/archive/refs/heads/beta.tar.gz>；正式版下载 `https://github.com/roost-qq/qq-bot-roost/archive/refs/tags/<tag>.tar.gz`（例如 <https://github.com/roost-qq/qq-bot-roost/archive/refs/tags/v1.3.0.tar.gz>）。到临时目录解压，把内层 `qq-bot-roost-<版本>/`（beta 包为 `qq-bot-roost-beta/`）里的内容复制到 `<ROOST_DIR>`（保证 `<ROOST_DIR>/package.json` 和 `<ROOST_DIR>/src/main.js` 直接存在）。若代理导致下载失败，可临时取消 `HTTP_PROXY`/`HTTPS_PROXY` 后直连重试。
+   - **npm 包备选（仅正式版 `1.3.0` 起；beta 不走 npm）**：`npm pack qq-bot-roost@<版本> --pack-destination <临时目录>`（国内可加 `--registry=https://registry.npmmirror.com`），解压 `.tgz`，把 `package/` 目录内容复制到 `<ROOST_DIR>`。
+   - 下载后校验 `<ROOST_DIR>/package.json` 的 `version` ≥ `1.3.0-beta.1` 且 `<ROOST_DIR>/src/mcp-stdio.js` 存在（任一不满足说明版本不对，停下来报告用户，别硬跑）。
 3. 准备 Node ≥22.13：
    - 系统 `node -v` 达标 → 用系统 `node` 绝对路径。
    - 系统 Node 低于 22.13 或没有 Node → 借用本机其他 harness 自带的 `node.exe`（如 `~/.workbuddy/binaries/node/versions/*/node.exe`、`~/.dsh/dsh-runtimes/*/dependencies/node/bin/node.exe`）或直接用这些临时 Node 跑 `node <ROOST_DIR>/src/mcp-stdio.js --ensure-node --dir <ROOST_DIR>` 下载官方便携 Node 22 LTS 到 `<ROOST_DIR>/node`（校验 `SHASUMS256.txt` sha256）。**不要用 Bun 代替标准 Node**（Cherry Studio 的 `~/.cherrystudio/bin` 里是 Bun）。

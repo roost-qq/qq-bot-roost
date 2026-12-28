@@ -373,7 +373,7 @@ node src/main.js --mock --serve
 
 ## MCP：让任意 AI 直接操作框架
 
-框架内建 **MCP（Model Context Protocol）Streamable HTTP 服务**（端点 `/mcp`，运行时零依赖、不需要 `ws`），并随包提供零依赖独立启动与安装引导工具 `src/mcp-stdio.js`（`roost-mcp` bin）。支持 WorkBuddy、Claude Code / Claude Desktop、DeepSeek Harness（DSH）、Codex、Cursor、VS Code、Gemini CLI、Qwen Code、OpenCode、Kimi、Roo、Cline 等 20+ 客户端。
+框架内建 **MCP（Model Context Protocol）Streamable HTTP 服务**（端点 `/mcp`，运行时零依赖、不需要 `ws`；**需要框架 `1.3.0-beta.1` 及以上**），并随包提供零依赖独立启动与安装引导工具 `src/mcp-stdio.js`（`roost-mcp` bin）。支持 WorkBuddy、Claude Code / Claude Desktop、DeepSeek Harness（DSH）、Codex、Cursor、VS Code、Gemini CLI、Qwen Code、OpenCode、Kimi、Roo、Cline 等 20+ 客户端。
 
 - **能力全量**：宿主协议内置方法（消息收发/一键回复、账本、群管、配置白名单、插件全生命周期、身份、`qq.call` 官方接口透传）与动态插件工具全部投影为 MCP 工具，另有 `roost_verify` 自检、搜索/描述/批量/兜底调用、`roost_events_wait` 长轮询收消息、`async` + `roost_job` 长任务、MRTR 弹窗 / `confirm` 双轨真人确认（14 个内部回执与本机弹窗类方法默认安全黑名单拦截）。
 - **三种形态**：与 `/rpc` 同端口的 `/mcp`（也可只开 MCP 不开 `/rpc`，端点互不影响）；本地 stdio 桥（`node <Roost目录>/src/mcp-stdio.js`，配置零明文 token、不怕端口顺延、重启自动重握手）；独立 HTTP 桥（`--http --port`）。

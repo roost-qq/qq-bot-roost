@@ -29,6 +29,8 @@ Roost（栖）在框架本体内建 MCP（Model Context Protocol）服务，端�
 - **场景 A：本机已装 Roost** —— AI 全程完成「开启 MCP → 预检 → 注册到 AI 客户端 → 自检激活」，默认**不重启**正在运行的 Roost 机器人。跳到 [第 2 节](#2-场景-a本机已安装-roost)。
 - **场景 B：本机没有安装 Roost** —— AI 辅助下载框架、装便携 Node（如缺）、后台拉起、手机 QQ 扫码或手填凭证登录上线，再开启 MCP 接入客户端。跳到 [第 3 节](#3-场景-b本机未安装-roost-从框架安装到登录上线)。
 
+> **版本基线：内建 MCP 需要 Roost `1.3.0-beta.1` 及以上**（`package.json` 的 `version` 需满足）。当前测试版发布在 GitHub 仓库 `roost-qq/qq-bot-roost` 的 [`beta` 分支](https://github.com/roost-qq/qq-bot-roost/tree/beta)，正式版 `1.3.0` 发布后在 [Releases](https://github.com/roost-qq/qq-bot-roost/releases) 取 tag；低于基线的版本没有 `src/mcp-stdio.js` 与 `/mcp` 端点，请先升级（面板「在线升级」或重新下载）。
+
 ### 关于 Node.js（各客户端怎么填 `command`）
 
 Roost 要求 **Node.js ≥ 22.13**（与 `package.json` `engines` 一致）。
@@ -207,13 +209,16 @@ node <Roost目录>/src/mcp-stdio.js --uninstall --client workbuddy
    - 系统已有合格 Node：直接用其绝对路径。
    - 没有合格 Node 时：先用本机任意可用 Node（如 WorkBuddy/DSH 自带 `node.exe` 的绝对路径）执行 `<任意可用node绝对路径> <目标目录>/src/mcp-stdio.js --ensure-node --dir <目标目录>`（需先取得框架目录，见第 3 步）；若机器上连这类 Node 都没有，先用系统 `curl`/`tar` 从 `https://nodejs.org/dist/` 下载 Node 22 LTS 官方便携包（Windows 下载 `win-x64.zip`，用系统 `tar -xf` 解压到 `<目标目录>/node` 并去掉顶层版本目录，使 `<目标目录>/node/node.exe` 直接存在；Linux/macOS 下载 `tar.gz` 解压），核对同目录 `SHASUMS256.txt` 的 sha256 后再继续 B1。
 3. 获取 Roost 代码（零 `npm install`、运行时零依赖）：
-   - **方式一：GitHub 正式版 tag 压缩包（推荐）**
-     - 在 GitHub 仓库 `roost-qq/qq-bot-roost` 的 Releases 找到最新正式版 tag（例如 `v1.2.9` 或更新版本，以 Releases 实际最新正式版为准；**确认该版本 Release 说明包含「内建 MCP」**，低于内建 MCP 的版本没有 `src/mcp-stdio.js`）。
-     - 下载 `https://github.com/roost-qq/qq-bot-roost/archive/refs/tags/<tag>.tar.gz` 并解压到目标目录（GitHub 压缩包顶层多一层 `qq-bot-roost-<ver>`，把里面的内容放进 `<目标目录>`，使 `<目标目录>/package.json` 与 `<目标目录>/src/main.js` 存在）。
-   - **方式二：npm 官方包（自带 `src/`、`web/`、`docs/`）**
-     - `npm pack qq-bot-roost@<精确版本> --pack-destination <临时目录>`（国内可临时 `--registry=https://registry.npmmirror.com`），核对 npm 元数据 `dist.integrity`（sha512）后解包，把 `package/` 目录内容放到 `<目标目录>`。`src/mcp-stdio.js` 与 `docs/` 都在包内。
+   - **版本基线：`1.3.0-beta.1` 及以上**（低于该版本没有内建 MCP，也没有 `src/mcp-stdio.js`）。当前测试版发布在 GitHub [`beta` 分支](https://github.com/roost-qq/qq-bot-roost/tree/beta)；正式版 `1.3.0` 发布后从 [Releases](https://github.com/roost-qq/qq-bot-roost/releases) 取。
+   - **方式一：GitHub 压缩包（推荐）**
+     - 仓库：<https://github.com/roost-qq/qq-bot-roost> · Releases：<https://github.com/roost-qq/qq-bot-roost/releases> · `beta` 分支：<https://github.com/roost-qq/qq-bot-roost/tree/beta>
+     - **当前测试版（`1.3.0-beta.1`）**直接下载 beta 分支压缩包：<https://github.com/roost-qq/qq-bot-roost/archive/refs/heads/beta.tar.gz>
+     - **正式版（`v1.3.0` 起）**：在 Releases 选 `v1.3.0` 或更高 tag，下载 `https://github.com/roost-qq/qq-bot-roost/archive/refs/tags/<tag>.tar.gz`（例：<https://github.com/roost-qq/qq-bot-roost/archive/refs/tags/v1.3.0.tar.gz>）。
+     - 解压到目标目录（GitHub 压缩包顶层多一层 `qq-bot-roost-<ver>` 或 `qq-bot-roost-beta`，把里面的内容放进 `<目标目录>`，使 `<目标目录>/package.json` 与 `<目标目录>/src/main.js` 存在）。
+   - **方式二：npm 官方包（`1.3.0` 正式版起，自带 `src/`、`web/`、`docs/`）**
+     - `npm pack qq-bot-roost@<精确版本> --pack-destination <临时目录>`（国内可临时 `--registry=https://registry.npmmirror.com`；**beta 测试版不走 npm，请用方式一**），核对 npm 元数据 `dist.integrity`（sha512）后解包，把 `package/` 目录内容放到 `<目标目录>`。`src/mcp-stdio.js` 与 `docs/` 都在包内。
      - 比对命令：`npm view qq-bot-roost@<精确版本> dist.integrity`，再对本机 `.tgz` 运行 `openssl dgst -sha512 -binary <tgz> | openssl base64 -A`，结果应为 `sha512-` 后的那串值。
-   - 注意：选择**已包含内建 MCP 的版本**（源码里存在 `src/mcp-stdio.js` 或 `ts-src/host/mcp/server.ts` 即包含）。
+   - 注意：下载后核对 `<目标目录>/package.json` 的 `version` 为 **`1.3.0-beta.1` 或更高**，且存在 `src/mcp-stdio.js` 与 `ts-src/host/mcp/server.ts`；缺任一说明版本不对，停下来换版本。
 
 ### B2. 首次后台拉起框架（先保留面板用于扫码）
 
