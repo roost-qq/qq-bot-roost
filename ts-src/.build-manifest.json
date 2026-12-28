@@ -65,7 +65,7 @@
     "mcp-stdio/bridge.ts": "6a78bd86d089f0e219073a49d7503d5fa8bc88f3a3bf7d49b05a1419b4894672",
     "mcp-stdio/clients.ts": "0bbc0ad9ce1884985c259e136b3d0cd200c5c5f9275d7de6e1fdd052a714c6fb",
     "mcp-stdio/local.ts": "8a70d62a7539d7e57525b145173b21d96fb73b07d49e7abe0f2202a4e51df528",
-    "mcp-stdio/node-resolver.ts": "51b4c114b0b4d04996e1edf84b155a46fa7827daedff66237649168e0ffd492c",
+    "mcp-stdio/node-resolver.ts": "87c27b2029c04fea40ec70ced00c3e0423648f0c974c66b093b75612a0258cb4",
     "md-image.ts": "a1d9293c123cdf6937d77c8f18ff61dac649232738849bc45b2e0c7b9ca68961",
     "media-store.ts": "ecf0f1028cf98bc236dcbedf84436d3d76d826fc58642812aa50cd09e673050d",
     "message-bus.ts": "cdf3a73db27b55dfdc84c03d3e0c0dcb81a4e358fe6ad3a9b72127ea3e66f196",

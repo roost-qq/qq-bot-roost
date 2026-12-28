@@ -43,8 +43,15 @@ function commonNodeCandidates(dir, platform, env) {
     const push = (p) => { if (p && !list.includes(p))
         list.push(p); };
     // 1. Roost 自带便携 Node（优先：不随 AI 客户端升级被清理，在线升级也不覆盖 node/ 目录）
-    push(path.join(dir, 'node', exeName));
-    push(path.join(dir, 'node', 'bin', exeName));
+    //    官方包解压后的布局：Windows zip 是 node/node.exe；Linux/macOS tar.gz 是 node/bin/node
+    if (platform === 'win32') {
+        push(path.join(dir, 'node', exeName));
+        push(path.join(dir, 'node', 'bin', exeName));
+    }
+    else {
+        push(path.join(dir, 'node', 'bin', exeName));
+        push(path.join(dir, 'node', exeName));
+    }
     try {
         const ptr = String(fs.readFileSync(path.join(dir, 'node-path.txt'), 'utf8')).trim();
         if (ptr)
