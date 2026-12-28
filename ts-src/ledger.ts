@@ -799,18 +799,19 @@ export class EventLedger {
   }
 
   /**
-   * 某会话最近的若干条，按时间正序返回。
+   * 某会话（或跨会话）最近的若干条，按时间正序返回。
    *
    * @param {object} p
-   * @param {string} p.chatId
+   * @param {string} [p.chatId] 不给则跨会话取最新记录（MCP `ledger_recent` 等场景用）
+   * @param {string} [p.kind] 只取某种会话（group / c2c / guild / dm）
    * @param {number} [p.limit]
    * @param {number} [p.beforeSeq]
    * @param {number} [p.offset] 跳过最新的多少条（分页「第 N 页」用，与 beforeSeq 互斥）
    * @param {boolean} [p.withPeople] 带上发言人的头像 / QQ 昵称 / 群昵称
    *        （面板账本要显示「谁说的」，只有 `user_name` 分不出群名片和 QQ 昵称）
    */
-  recent({ chatId, limit = 50, beforeSeq, offset = 0, withPeople = false } = {} as any) {
-    if (!this.available || this.closed || !chatId) return [];
+  recent({ chatId, kind, limit = 50, beforeSeq, offset = 0, withPeople = false } = {} as any) {
+    if (!this.available || this.closed) return [];
     const lim = Math.min(Math.max(Number(limit) || 50, 1), 500);
     const off = Math.max(Number(offset) || 0, 0);
     const people = withPeople ? AUTHOR_COLS : '';
@@ -820,17 +821,19 @@ export class EventLedger {
      *   · `offset` 是分页（第 N 页），面板要显示「第 X / Y 页」就得能整页跳。
      * 都从最新往回取，最后统一 reverse 成正序（老的在前）。
      */
+    const where = ['bot_id = ?'];
+    const args: any[] = [this.botId];
+    if (chatId) { where.push('chat_id = ?'); args.push(String(chatId)); }
+    const k = String(kind ?? '').trim();
+    if (k) { where.push('kind = ?'); args.push(k); }
+    if (beforeSeq) { where.push('seq < ?'); args.push(Number(beforeSeq)); }
     const rows = this.db
       .prepare(
         `SELECT ${EVENT_COLS}${people}
-           FROM events WHERE bot_id = ? AND chat_id = ?${beforeSeq ? ' AND seq < ?' : ''}
+           FROM events WHERE ${where.join(' AND ')}
           ORDER BY seq DESC LIMIT ? OFFSET ?`,
       )
-      .all(
-        ...(beforeSeq
-          ? [this.botId, String(chatId), Number(beforeSeq), lim, off]
-          : [this.botId, String(chatId), lim, off]),
-      );
+      .all(...args, lim, off);
 
     return rows.reverse().map((r) => {
       const row = mapRow(r);

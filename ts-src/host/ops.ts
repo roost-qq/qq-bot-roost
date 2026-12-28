@@ -31,6 +31,7 @@ import { suspendPluginWatch } from '../services/plugin-watch.js';
 import { toggleGroupPlugin } from '../plugin/groupscope.js';
 import { scopeOf, levelName, NO_PERM } from '../roles.js';
 import { isChatKind } from './dispatch.js';
+import { registerPluginDev } from './plugin-dev.js';
 
 const str = (v, d = '') => (v === undefined || v === null ? d : String(v));
 const clamp = (v, d, max) => Math.min(max, Math.max(0, Number(v ?? d) || 0));
@@ -491,4 +492,7 @@ export function registerOps(def, { R, err, log = (() => {}) as any }) {
   def('plugin.forget', 'manage', '清掉插件状态里的残留开关记录', async (p) => ({
     ok: true, result: await plugins().forget(safeId(p.id, err)),
   }));
+
+  /** 远程插件源码读写与热加载开发闭环（plugin.dev.read / plugin.dev.write） */
+  registerPluginDev(def, { R, err, log, ensureInList: ensurePluginInList });
 }

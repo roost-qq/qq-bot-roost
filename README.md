@@ -371,6 +371,20 @@ node src/main.js --mock --serve
 
 ---
 
+## MCP：让任意 AI 直接操作框架
+
+框架内建 **MCP（Model Context Protocol）Streamable HTTP 服务**（端点 `/mcp`，运行时零依赖、不需要 `ws`），并随包提供零依赖独立启动与安装引导工具 `src/mcp-stdio.js`（`roost-mcp` bin）。支持 WorkBuddy、Claude Code / Claude Desktop、DeepSeek Harness（DSH）、Codex、Cursor、VS Code、Gemini CLI、Qwen Code、OpenCode、Kimi、Roo、Cline 等 20+ 客户端。
+
+- **能力全量**：宿主协议内置方法（消息收发/一键回复、账本、群管、配置白名单、插件全生命周期、身份、`qq.call` 官方接口透传）与动态插件工具全部投影为 MCP 工具，另有 `roost_verify` 自检、搜索/描述/批量/兜底调用、`roost_events_wait` 长轮询收消息、`async` + `roost_job` 长任务、MRTR 弹窗 / `confirm` 双轨真人确认（14 个内部回执与本机弹窗类方法默认安全黑名单拦截）。
+- **三种形态**：与 `/rpc` 同端口的 `/mcp`（也可只开 MCP 不开 `/rpc`，端点互不影响）；本地 stdio 桥（`node <Roost目录>/src/mcp-stdio.js`，配置零明文 token、不怕端口顺延、重启自动重握手）；独立 HTTP 桥（`--http --port`）。
+- **单独启动**：`node src/main.js --mcp-only`（等价 `--no-web --mcp`，不开网页可视化面板只跑机器人 + MCP）；或全局配置 `webui.enabled: false` 关面板。
+- **AI 一键安装**：把下面这句话发给 AI 助手，它会自动分流「本机已装 Roost（热开 MCP → 预检 → 注册客户端 → 验证）」与「本机未装 Roost（下载框架与便携 Node → 后台拉起 → 手机 QQ 扫码或凭证登录上线 → 开 MCP → 注册验证）」两条全流程：
+  > 请阅读 `<Roost目录>/docs/skills/installing-and-activating-roost-mcp/SKILL.md`，按里面的步骤帮我安装、注册并验证 Roost MCP。如果本机还没装 Roost，也请一并辅助我完成框架安装与扫码登录。
+
+详见 [MCP 安装指南](docs/MCP安装指南.md) 与 [MCP 接入参考](docs/MCP接入.md)。
+
+---
+
 ## 命令速查
 
 | 命令 | 说明 |
@@ -548,6 +562,8 @@ openid 完全不同。共享 `roles.json` 等于所有权限记录全部对不�
 | [DSH 接入指南](docs/DSH接入.md) | 装进 DeepSeek Harness，用 AI 管机器人：安装、配置、验证、排查 |
 | [AI 宿主接入](docs/AI宿主接入.md) | 外部 AI 驱动 Roost：SSE 消息下行、通用能力上行、能力清单 |
 | [宿主协议 v1](docs/宿主协议v1.md) | 框架自有外接协议全文：传输、握手、方法表、scope、补拉与鉴权 |
+| [MCP 安装指南](docs/MCP安装指南.md) | 内建 MCP 安装：场景 A（已装框架 AI 全自动开配）/ 场景 B（未装框架到扫码登录全流程）、20+ 客户端精确配置与排障 |
+| [MCP 接入参考](docs/MCP接入.md) | MCP 协议版本与协商、配置字段、`roost_*` 工具、黑名单与确认模型、Harness 兼容矩阵 |
 
 ### 相关仓库
 

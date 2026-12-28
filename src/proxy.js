@@ -537,8 +537,13 @@ function connectTunnel(proxy, host, port, signal) {
          * （解析器、`_httpMessage`），后面谁再往这条 socket 上发请求都要么被卡住、
          * 要么数据被旧解析器吞掉。手写三十行，省掉一整类诡异问题。
          */
+        // Node 26 起禁止把 IP 当 TLS ServerName（ERR_INVALID_ARG_VALUE）：仅域名才发 SNI
         const sock = proxy.secure
-            ? tls.connect({ host: proxy.host, port: proxy.port, servername: proxy.host })
+            ? tls.connect({
+                host: proxy.host,
+                port: proxy.port,
+                servername: net.isIP(proxy.host) === 0 ? proxy.host : undefined,
+            })
             : net.connect({ port: proxy.port, host: proxy.host });
         let settled = false;
         const finish = (fn, arg) => {
@@ -603,10 +608,14 @@ function connectTunnel(proxy, host, port, signal) {
         }
     });
 }
-/** 在隧道上做 TLS，并对齐 SNI（不然 CDN 会回错证书） */
+/** 在隧道上做 TLS，并对齐 SNI（不然 CDN 会回错证书；IP 目标不发 SNI） */
 function startTls(socket, host) {
     return new Promise((resolve, reject) => {
-        const s = tls.connect({ socket, servername: host, ALPNProtocols: ['http/1.1'] });
+        const s = tls.connect({
+            socket,
+            servername: net.isIP(host) === 0 ? host : undefined,
+            ALPNProtocols: ['http/1.1'],
+        });
         const onErr = (e) => reject(new Error(`与 ${host} 建立 TLS 失败：${e.message}`));
         s.once('secureConnect', () => {
             s.removeListener('error', onErr);

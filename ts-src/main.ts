@@ -64,6 +64,8 @@ const args = new Set(process.argv.slice(2));
 const MOCK = args.has('--mock');
 const CHECK_ONLY = args.has('--check');
 const SERVE = args.has('--serve');
+const NO_WEB = args.has('--no-web') || args.has('--mcp-only');
+const MCP_FORCE = args.has('--mcp') || args.has('--mcp-only');
 
 if (args.has('--help') || args.has('-h')) {
   console.log(`
@@ -72,6 +74,9 @@ qq-bot-roost（栖 Roost）· QQ 机器人框架
 用法:
   node src/main.js              连接 QQ，正常跑（会自动打开面板）
   node src/main.js --no-open    同上，但不自动开浏览器
+  node src/main.js --no-web     不启动网页可视化面板（机器人照常连 QQ；宿主协议/MCP 照常可用）
+  node src/main.js --mcp        本次运行强制开启内建 MCP（无密钥时自动生成并写入本机 host.mcp.token）
+  node src/main.js --mcp-only   --no-web --mcp 的简写：只跑「QQ 机器人 + MCP」，不开网页面板
   node src/main.js --check      只体检：凭证 / 网关 / intents / 面板暴露面，不启动机器人
   node src/main.js --mock       不连 QQ，用本地假消息开发插件
   node src/main.js --mock --serve   只启动可视化面板，不读标准输入（调界面用）
@@ -1315,6 +1320,14 @@ async function main() {
       // 用户明明输了 AppID 却报「缺少 AppID / AppSecret」。
       Object.assign(cfg, await ensureBotCredentials(cfg.id));
     }
+    if (MCP_FORCE) {
+      cfg.host = { ...(cfg.host || {}), mcp: { ...(cfg.host?.mcp || {}), enabled: true } };
+      if (!cfg.host.mcp.token && !cfg.host.token) {
+        cfg.host.mcp.token = randomBytes(16).toString('hex');
+        await saveBotConfig(cfg.id, cfg).catch((e) => log.warn(`[${cfg.id}] 保存 --mcp 自动生成的 token 失败：${e.message}`));
+        log.info(`[${cfg.id}] --mcp 已自动生成并保存本机 MCP 专属 token（面板 GET /api/host 不回明文）`);
+      }
+    }
     const rt = new BotRuntime({
       cfg,
       globalCfg,
@@ -1428,7 +1441,7 @@ async function main() {
     log.info(`面板可切换的机器人: ${runtimes.map((r) => r.id).join('、')}`);
   }
 
-  web = await startWebServer({
+  web = NO_WEB ? null : await startWebServer({
     globalCfg,
     runtimes,
     mock: MOCK,

@@ -382,6 +382,8 @@ export class Outbound {
          * 只在 mock 模式挂，生产路径是 null，判断成本可忽略。
          */
         this.onSent = null;
+        /** 出站多观察者集合（如宿主协议按需订阅），与 onSent 单槽位并存互不影响 */
+        this.sentListeners = new Set();
         const o = cfg.outbound ?? {};
         // 官方没有「每会话每秒 N 条」这条限制（那只适用于文字子频道），接口级是 100 QPS；
         // 这里压到 4 条/秒纯属自家的保守策略，给其他来源留一点余量
@@ -589,6 +591,13 @@ export class Outbound {
             replyTo,
         }, { id: String(id ?? '') });
     }
+    /** 订阅出站成功事件；返回退订函数（供宿主协议 outbound 只读流按需挂载） */
+    addSentListener(fn) {
+        if (typeof fn !== 'function')
+            return () => { };
+        this.sentListeners.add(fn);
+        return () => { this.sentListeners.delete(fn); };
+    }
     #recordOutbound(opts, r) {
         /**
          * 沙盒观察者。放在 ledger 判断**之前**：mock 模式下没有事件账本，
@@ -608,6 +617,30 @@ export class Outbound {
                 });
             }
             catch { /* 观察者出错不影响发送 */ }
+        }
+        if (this.sentListeners.size) {
+            const info = {
+                kind: String(opts.kind ?? ''),
+                chatId: String(opts.target ?? ''),
+                target: String(opts.target ?? ''),
+                content: digestTextOf({
+                    ...opts.payload,
+                    ...(opts.fileType != null ? { fileType: opts.fileType } : {}),
+                }),
+                id: String(r?.id ?? ''),
+                msgId: String(r?.id ?? ''),
+                plugin: String(opts.plugin ?? ''),
+                source: sourceOf(opts),
+                traceId: String(opts.traceId ?? ''),
+                replyTo: String(opts.replyTo || opts.payload?.msgId || ''),
+                at: Date.now(),
+            };
+            for (const fn of [...this.sentListeners]) {
+                try {
+                    fn(info);
+                }
+                catch { /* 单个订阅者异常不影响发送 */ }
+            }
         }
         if (!this.ledger?.append)
             return;

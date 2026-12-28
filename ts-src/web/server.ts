@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { ROOT } from '../config.js';
+import { ROOT, normalizeMcpConfig } from '../config.js';
 import { RESET_CONFIRM, resetFrameworkConfigs } from '../config-reset.js';
 import { redactText } from '../runtime.js';
 import { DIRS, botPaths, listBotIds, pluginDir, pnpmStoreDir, npmCacheDir, pipCacheDir, depsHealthFile, rel } from '../paths.js';
@@ -58,6 +58,7 @@ import { onMessage as onBusMessage } from '../message-bus.js';
 import { handleQqCall, capabilityPayload } from './qq-call.js';
 import { handleMediaList, handleMediaUpload, handleMediaDelete } from './media.js';
 import { getDevPlatform } from '../host/dev.js';
+import { handleQrApply } from './qr-apply.js';
 import { requireBoundAppid } from '../dev/platform.js';
 import { buildPageTheme } from './page-theme.js';
 import { devErrorPayload, devErrorTable } from '../dev/errors.js';
@@ -2401,6 +2402,24 @@ async function startWebServerInstance({
           }
         }
 
+        /**
+         * 扫码后由服务端直接保存并上线（不回传 appSecret 明文，防密钥进入 AI 上下文）。
+         * 旧 /api/bots/qr/poll 保留给原面板流程使用。
+         */
+        if (pathname === '/api/bots/qr/apply' && req.method === 'POST') {
+          const body = await readBody(req).catch(() => ({}));
+          const out = await handleQrApply({
+            qrTasks,
+            pollBindResult,
+            runtimes,
+            onBotAdd,
+            listBotIds,
+            readBotFile: async (id) => JSON.parse(await fs.readFile(botPaths(id).config, 'utf8')),
+            saveBotConfig: async (id, c) => { await saveBotConfig(id, c); },
+          }, body);
+          return json(res, out.http, out.body);
+        }
+
         if (pathname === '/api/bots' && req.method === 'POST') {
           if (!onBotAdd) return json(res, 501, { error: '当前模式不支持新建机器人' });
           const body = await readBody(req);
@@ -3810,11 +3829,25 @@ async function startWebServerInstance({
               maxConnections: Number(c.maxConnections) || 4,
               historyLimit: Number(c.historyLimit ?? 200),
               historyTtlMs: Number(c.historyTtlMs ?? 3_600_000),
+              mcp: (() => {
+                const m = normalizeMcpConfig(c.mcp);
+                const { token, ...rest } = m;
+                void token;
+                return { ...rest, tokenSet: Boolean(m.token), useOwnToken: Boolean(m.token) };
+              })(),
             },
             deps: {
               dir: st.dir, packages: st.packages, missing: st.missing,
               ready: st.required.every((n) => st.packages[n]?.resolvable),
             },
+            mcp: (() => {
+              const snap = rt?.host?.snapshot?.();
+              const mSnap = snap?.mcp ?? {};
+              const h = String(c.host || '127.0.0.1');
+              const shownHost = h === '0.0.0.0' || h === '::' ? '127.0.0.1' : h;
+              const port = Number(snap?.mcpPort) || 0;
+              return { ...mSnap, url: mSnap?.running && port ? `http://${shownHost}:${port}/mcp` : '' };
+            })(),
             state: rt?.host?.snapshot?.() ?? null,
             capability: rt?.host?.capability?.() ?? null,
           });
@@ -3904,6 +3937,51 @@ async function startWebServerInstance({
             c.enabled = want;
           }
 
+          /** MCP 子配置热更新：与 host.enabled 正交，无需装 ws，无需重启进程 */
+          let issuedMcpToken = '';
+          if (body.mcp !== undefined) {
+            if (!body.mcp || typeof body.mcp !== 'object' || Array.isArray(body.mcp)) {
+              return json(res, 400, { error: 'mcp 必须是对象' });
+            }
+            const bm = body.mcp;
+            if (bm.port !== undefined) {
+              const mp = Number(bm.port);
+              if (!Number.isInteger(mp) || mp < 0 || mp > 65535) return json(res, 400, { error: 'mcp.port 要是 0–65535 的整数' });
+            }
+            if (bm.scopes !== undefined && (!Array.isArray(bm.scopes) || bm.scopes.some((s: string) => !['read', 'message', 'manage'].includes(s)))) {
+              return json(res, 400, { error: 'mcp.scopes 只能包含 read / message / manage' });
+            }
+            if (bm.toolMode !== undefined && !['standard', 'all'].includes(bm.toolMode)) {
+              return json(res, 400, { error: 'mcp.toolMode 只能是 standard 或 all' });
+            }
+            if (bm.confirmMode !== undefined && !['auto', 'off'].includes(bm.confirmMode)) {
+              return json(res, 400, { error: 'mcp.confirmMode 只能是 auto 或 off' });
+            }
+            for (const ak of ['enabledTools', 'disabledTools', 'allowedOrigins']) {
+              if (bm[ak] !== undefined && (!Array.isArray(bm[ak]) || bm[ak].some((s: any) => typeof s !== 'string'))) {
+                return json(res, 400, { error: `mcp.${ak} 必须是字符串数组` });
+              }
+            }
+            const mergedM = { ...(c.mcp || {}), ...bm };
+            if (bm.token !== undefined) {
+              if (bm.token === 'auto') {
+                mergedM.token = crypto.randomUUID().replace(/-/g, '');
+                issuedMcpToken = mergedM.token;
+              } else if (bm.token === null || bm.token === '') {
+                mergedM.token = '';
+              } else if (String(bm.token).trim().length < 16) {
+                return json(res, 400, { error: 'mcp.token 至少 16 个字符（或用 "auto" 自动生成）' });
+              } else {
+                mergedM.token = String(bm.token).trim();
+              }
+            }
+            const nextM = normalizeMcpConfig(mergedM);
+            if (nextM.enabled && !nextM.token && !String(c.token || '').trim()) {
+              return json(res, 400, { error: '开启 MCP 需要设置 mcp.token（或外层 host.token），拒绝无密钥裸奔监听' });
+            }
+            c.mcp = nextM;
+          }
+
           await saveBotConfig(rt.id, rt.cfg);
           /** 端口 / 开关 / scope 改完立刻生效，不要求重启进程 */
           let warning = '';
@@ -3912,9 +3990,15 @@ async function startWebServerInstance({
           } catch (e: any) {
             warning = `配置已保存，但宿主协议没起来：${e.message}`;
           }
+          const mSnap = rt.host?.snapshot?.()?.mcp ?? {};
+          const mh = String(c.host || '127.0.0.1');
+          const msh = mh === '0.0.0.0' || mh === '::' ? '127.0.0.1' : mh;
+          const mp = Number(rt.host?.mcpPort) || 0;
           return json(res, 200, {
             ok: true,
             ...(warning ? { warning } : {}),
+            mcp: { ...mSnap, url: mSnap?.running && mp ? `http://${msh}:${mp}/mcp` : '' },
+            ...(issuedMcpToken ? { issuedMcpToken } : {}),
             state: rt.host?.snapshot?.() ?? null,
             /**
              * **只在这次是服务端生成的时候才回传明文。**
@@ -6282,11 +6366,17 @@ async function startWebServerInstance({
           }
         }
 
-        // 关闭程序（前端已做二次确认）
-        if (pathname === '/api/shutdown' && req.method === 'POST') {
-          log.info('面板请求关闭程序');
+        // 关闭程序（前端已做二次确认）；/api/system/shutdown 给本机 CLI 优雅停机用，强制仅回环来源
+        if ((pathname === '/api/shutdown' || pathname === '/api/system/shutdown') && req.method === 'POST') {
+          if (pathname === '/api/system/shutdown') {
+            const peer = String(req.socket?.remoteAddress || '');
+            const isLoop = peer === '::1' || peer === '127.0.0.1' || peer.startsWith('::ffff:127.') || peer.startsWith('127.');
+            if (!isLoop) return json(res, 403, { ok: false, error: '该停机接口只允许本机回环调用' });
+          }
+          log.info('面板/本机请求关闭程序');
           // 先把响应发出去，再退出，否则前端只会看到连接中断
           json(res, 200, { ok: true, message: '正在关闭' });
+          // timer-ok: 停机前给响应留 200ms 写出时间的单次延迟，进程随即退出
           setTimeout(() => {
             try {
               if (onShutdown) onShutdown();

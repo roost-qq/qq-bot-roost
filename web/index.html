@@ -1861,6 +1861,19 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
 
   <!-- 外接页：上=自有宿主协议（主推），下=OneBot v11（第三方客户端） -->
   <section id="tab-onebot" class="panel" hidden>
+    <!--
+      外接方式子页签：宿主协议 / MCP 服务 / OneBot v11 / 依赖。
+      与插件页顶部切换同一套样式；属性用 data-ext-subtab 而不是 data-tab ——
+      后者会被全局 activateTab() 当成主导航。
+    -->
+    <div class="plugin-subtabs" role="tablist" aria-label="外接方式">
+      <button type="button" class="plugin-subtab active" data-ext-subtab="host" role="tab" aria-selected="true">宿主协议</button>
+      <button type="button" class="plugin-subtab" data-ext-subtab="mcp" role="tab" aria-selected="false">MCP 服务</button>
+      <button type="button" class="plugin-subtab" data-ext-subtab="onebot" role="tab" aria-selected="false">OneBot v11</button>
+      <button type="button" class="plugin-subtab" data-ext-subtab="deps" role="tab" aria-selected="false">依赖</button>
+    </div>
+
+    <div class="ext-pane" data-ext-pane="host">
     <div class="box">
       <div class="box-hd">
         <h3>宿主协议 roost-host/1</h3>
@@ -1939,13 +1952,74 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </div>
       </div>
       <div class="table-wrap" id="hostCapWrap" style="margin-top:10px" hidden>
-        <table>
+        <table data-no-table-tools>
           <thead><tr><th>方法</th><th>所需权限</th><th>说明</th></tr></thead>
           <tbody id="hostCapBody"><tr><td colspan="3" class="empty">正在读取…</td></tr></tbody>
         </table>
       </div>
     </div>
+    </div>
 
+    <div class="ext-pane" data-ext-pane="mcp" hidden>
+    <div class="box">
+      <div class="box-hd">
+        <h3>MCP 服务（AI 助手直连）</h3>
+        <span class="hint" id="mcpUrlHint">未开启</span>
+      </div>
+      <div class="hint" style="margin-top:6px">
+        内建 Model Context Protocol（Streamable HTTP），地址 <code>http://127.0.0.1:&lt;端口&gt;/mcp</code>。可与「宿主协议」独立开关（不开 <code>/rpc</code> 也能只开 MCP），不需要 ws 依赖。AI 接入指引见 <code>docs/MCP安装指南.md</code> 或用本地桥 <code>src/mcp-stdio.js</code>。
+      </div>
+      <div class="form-inline" style="margin-top:12px">
+        <label class="switch-slider">
+          <input type="checkbox" id="mcpEnabled">
+          <span class="track"></span>
+          <span class="label">启用 MCP 服务</span>
+        </label>
+      </div>
+      <div class="mcp-options">
+        <label class="mcp-option">
+          <span class="mcp-option-label">工具模式</span>
+          <select id="mcpToolMode">
+            <option value="standard">standard（推荐，省上下文）</option>
+            <option value="all">all（铺开全部方法）</option>
+          </select>
+          <span class="mcp-option-tip">standard 约 40 个高频工具 + 搜索/兜底；all 铺开全部非黑名单方法。</span>
+        </label>
+        <label class="mcp-option">
+          <span class="mcp-option-label">高危确认</span>
+          <select id="mcpConfirmMode">
+            <option value="auto">auto（弹窗或 confirm 核实）</option>
+            <option value="off">off（关闭额外确认层）</option>
+          </select>
+          <span class="mcp-option-tip">auto 对高危操作弹真人确认或要求 confirm 核实；off 跳过 MCP 额外确认层（底层硬性确认仍在）。</span>
+        </label>
+      </div>
+      <div class="form-inline" style="margin-top:12px">
+        <input id="mcpToken" type="password" placeholder="MCP 专属 token（留空=不改，至少 16 位）" style="width:260px">
+        <button class="btn small" id="btnMcpGenToken">生成专属密钥</button>
+        <button class="btn small" id="btnMcpCopyToken" hidden>复制</button>
+        <label class="mcp-check">
+          <input type="checkbox" id="mcpInheritToken"> 继承宿主协议 token
+        </label>
+      </div>
+      <div class="form-inline" style="margin-top:12px">
+        <label class="mcp-check">
+          <input type="checkbox" id="mcpScopeMessage" checked> 允许发消息（message）
+        </label>
+        <label class="mcp-check">
+          <input type="checkbox" id="mcpAllowManage">
+          <b style="color:var(--err)">允许 manage（改设置/插件/配置）</b>
+        </label>
+      </div>
+      <div class="hint" style="margin-top:6px">勾选「允许 manage」会自动授予 manage 权限，高危操作仍需确认。</div>
+      <div class="form-inline" style="margin-top:12px">
+        <button class="btn primary" id="btnMcpSave">保存并应用 MCP</button>
+        <span class="hint" id="mcpHint" style="margin-left:8px"></span>
+      </div>
+    </div>
+    </div>
+
+    <div class="ext-pane" data-ext-pane="deps" hidden>
     <!-- 两条出口共用一份 ws：这张卡放在中间，谁都不用重复装 -->
     <div class="box">
       <div class="box-hd">
@@ -1977,7 +2051,14 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </div>
       </div>
       <div class="table-wrap">
-        <table>
+        <table class="deps-table" data-no-table-tools>
+          <colgroup>
+            <col style="width:210px">
+            <col>
+            <col style="width:130px">
+            <col style="width:80px">
+            <col style="width:120px">
+          </colgroup>
           <thead>
             <tr><th>包</th><th>用途</th><th>状态</th><th>版本</th><th>操作</th></tr>
           </thead>
@@ -2005,7 +2086,14 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
       </div>
       <div class="hint" id="pluginDepsSummary" style="margin-bottom:8px">正在读取…</div>
       <div class="table-wrap">
-        <table>
+        <table class="deps-table" data-no-table-tools>
+          <colgroup>
+            <col style="width:170px">
+            <col style="width:190px">
+            <col style="width:120px">
+            <col>
+            <col style="width:120px">
+          </colgroup>
           <thead>
             <tr><th>插件</th><th>依赖</th><th>状态</th><th>说明</th><th>操作</th></tr>
           </thead>
@@ -2015,7 +2103,9 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </table>
       </div>
     </div>
+    </div>
 
+    <div class="ext-pane" data-ext-pane="onebot" hidden>
     <div class="box" style="border-style:dashed">
       <div class="box-hd">
         <h3>下面这一段是 OneBot v11 兼容层</h3>
@@ -2085,7 +2175,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
         </div>
       </div>
       <div class="table-wrap" id="onebotCapWrap" style="margin-top:10px" hidden>
-        <table>
+        <table data-no-table-tools>
           <thead>
             <tr><th>动作</th><th>状态</th><th>说明</th></tr>
           </thead>
@@ -2094,6 +2184,7 @@ curl 'https://bot.q.qq.com/cgi-bin/v2/info/list_bots' \
           </tbody>
         </table>
       </div>
+    </div>
     </div>
   </section>
 

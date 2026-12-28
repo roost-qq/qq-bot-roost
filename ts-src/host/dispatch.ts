@@ -80,6 +80,7 @@ export function receivedAtOf(R, p) {
  * @param {number} [p.receivedAt] 这条消息的接收时间，用于被动窗口判断
  * @param {string} [p.requestId]  投递账本幂等键（跨重启有效，比 clientMsgId 强）
  * @param {number} [p.fileType]   1 图 / 2 视频 / 3 语音 / 4 文件，只用于账本占位
+ * @param {string} [p.via]        服务端内部调用来源（ctx.via）：`mcp` 时账本归属记 `mcp`，方便区分 MCP 与 /rpc
  * @returns {Promise<{id:string, pending:boolean, requestId:string, reused:boolean, raw:any}>}
  */
 export async function sendOut({
@@ -91,12 +92,18 @@ export async function sendOut({
   receivedAt = 0,
   requestId = '',
   fileType = null,
+  via = '',
 }) {
   if (!isChatKind(kind)) throw new Error(`不支持的会话类型: ${kind}`);
   const k = kind;
   const target = String(chatId ?? '');
   const body = payload && typeof payload === 'object' ? payload : {};
   const rid = String(requestId ?? '').trim();
+  /**
+   * 账本归属：/rpc、/events 等宿主协议入口记 `host`；内建 MCP 服务发起的那批记 `mcp`。
+   * 只认服务端 ctx.via，协议参数改不了（避免调用方伪造发送方）。
+   */
+  const plugin = via === 'mcp' ? 'mcp' : HOST_PLUGIN;
 
   const ob = R?.outbound;
   if (ob && typeof ob.send === 'function') {
@@ -109,10 +116,10 @@ export async function sendOut({
       ...(receivedAt ? { receivedAt: Number(receivedAt) } : {}),
       ...(rid ? { requestId: rid } : {}),
       ...(fileType != null ? { fileType: Number(fileType) } : {}),
-      plugin: HOST_PLUGIN,
+      plugin,
       /**
        * 来源标记（账本 v4）：自有宿主协议发起的，和 OneBot / 框架插件区分开。
-       * `plugin='host'` 只说明「署名是宿主」，`source` 才是「从哪个口子出去的」。
+       * `plugin` 只说明「署名是谁」（host / mcp），`source` 才是「从哪个口子出去的」。
        */
       source: 'host',
     });

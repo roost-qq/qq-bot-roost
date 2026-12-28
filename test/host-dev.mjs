@@ -220,7 +220,7 @@ test('协议：dev.* 都进能力表，且 scope 分级正确', () => {
   assert.equal(map.get('dev.status'), 'read');
   assert.equal(map.get('dev.bots'), 'read');
   assert.equal(map.get('dev.bot.get'), 'read');
-  assert.equal(map.get('dev.bot.set'), 'message');
+  assert.equal(map.get('dev.bot.set'), 'manage');
   // 登录相关一律 manage：票据等于该开发者全部机器人的管理权
   assert.equal(map.get('dev.login.scan'), 'manage');
   assert.equal(map.get('dev.login.scan.cancel'), 'manage');
@@ -330,5 +330,5 @@ test('换头像：既没图也没 id 时给出明确错误', async () => {
 test('协议：换头像进能力表，和改配置同级', () => {
   const m = createMethods({ runtime: {}, getState: () => ({}) });
   const map = new Map(m.describe().map((x) => [x.name, x.scope]));
-  assert.equal(map.get('dev.bot.avatar'), 'message');
+  assert.equal(map.get('dev.bot.avatar'), 'manage');
 });

@@ -20,11 +20,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { ROOT } from '../paths.js';
+import { ROOT, DIRS } from '../paths.js';
 import { createLogger } from '../logger.js';
 import * as deps from '../ext-deps.js';
+import { normalizeMcpConfig } from '../config.js';
 import { createHostServer } from './server.js';
 import { createMethods, effectiveScopes, HostError, HOST_PROTOCOL } from './methods.js';
+import { McpEndpoint } from './mcp/server.js';
+import { upsertMcpDiscovery, removeMcpDiscovery } from './mcp/discovery.js';
 import { createExtBridge } from './ext-bridge.js';
 import { serializeMessage, serializeNotice } from './serialize.js';
 const log = createLogger('host');
@@ -105,11 +108,16 @@ export class HostBridge {
      * @param {string} p.botId
      * @param {Function} [p.createServer] 可注入的监听工厂，只为把端口失败路径钉进单测
      */
-    constructor({ runtime, cfg, botId, createServer = createHostServer }) {
+    constructor({ runtime, cfg, botId, createServer = createHostServer, mcpDiscoveryFile = '' }) {
         this.runtime = runtime;
         this.cfg = cfg ?? {};
         this.botId = botId;
         this.createServer = createServer;
+        this.mcpDiscoveryFile = mcpDiscoveryFile || path.join(DIRS.data, 'mcp-endpoints.json');
+        this.mcp = null;
+        this.mcpPort = 0;
+        this.mcpError = '';
+        this.eventListeners = new Set();
         this.server = null;
         this.methods = null;
         this.state = 'stopped';
@@ -151,6 +159,7 @@ export class HostBridge {
             getState: () => this.#state(),
             log: (m) => log.info(m),
             extBridge: this.extBridge,
+            onSubscribeEvents: (connId, filter) => this.#applyConnectionFilter(connId, filter),
         });
         /** 插件工具集签名：变了就往事件流推一条 capabilities.changed */
         this.toolSig = this.methods?.toolSignature?.() ?? '';
@@ -162,6 +171,32 @@ export class HostBridge {
         const run = this.chain.then(fn, fn);
         this.chain = run.then(() => undefined, () => undefined);
         return run;
+    }
+    /** 订阅桥内事件（MCP 的 roost_events_wait 据此即时唤醒；返回退订函数） */
+    onEventItem(fn) {
+        if (typeof fn !== 'function')
+            return () => { };
+        this.eventListeners.add(fn);
+        return () => { this.eventListeners.delete(fn); };
+    }
+    #applyConnectionFilter(connId, compiled) {
+        const id = Number(connId) || 0;
+        if (!id || !this.server?.setFilter)
+            return false;
+        return this.server.setFilter(id, compiled?.frameFilter || null, {
+            includeOutbound: Boolean(compiled?.includeOutbound),
+        });
+    }
+    /** 挂载出站多观察者（随 #stopNow 退订、#startNow 重挂，热重配不叠加） */
+    #attachOutboundListener() {
+        if (this.unsubSent || typeof this.runtime?.outbound?.addSentListener !== 'function')
+            return;
+        this.unsubSent = this.runtime.outbound.addSentListener((info) => {
+            try {
+                this.#push('outbound', info);
+            }
+            catch { /* 出站事件异常不影响发送 */ }
+        });
     }
     /**
      * 把外接客户端上报的命令装进 registry。
@@ -311,11 +346,34 @@ export class HostBridge {
     stop() {
         return this.#enqueue(() => this.#stopNow());
     }
-    /** 配置热更新：先停再起（端口 / 开关 / scope 都可能变） */
+    /**
+     * 配置热更新：
+     * - 监听地址/端口/token/开关与 MCP 监听归属（共享还是独立）都没变时，只更新内存配置与 scopes，
+     *   **不拆现有 HTTP 监听**（改 toolMode / allowManage / confirmMode 不会把在线 AI 的长连接掐断）；
+     * - 监听参数或开关归属确实变化时才先停再起。
+     */
     reconfigure(next) {
-        this.cfg = next ?? {};
-        this.scopes = effectiveScopes(this.cfg);
-        return this.#enqueue(() => this.#startNow());
+        const prev = this.cfg;
+        const n = next ?? {};
+        return this.#enqueue(async () => {
+            const pm = normalizeMcpConfig(prev?.mcp);
+            const nm = normalizeMcpConfig(n.mcp);
+            const listenerKeys = ['enabled', 'host', 'port', 'token', 'allowRemote', 'maxConnections'];
+            const sameListener = listenerKeys.every((k) => (prev?.[k] ?? (k === 'maxConnections' ? 4 : '')) === (n[k] ?? (k === 'maxConnections' ? 4 : '')));
+            const prevStandalone = pm.enabled && !prev?.enabled;
+            const nextStandalone = nm.enabled && !n.enabled;
+            const hostOk = n.enabled ? Boolean(this.server && this.state === 'running') : true;
+            const mcpOk = nm.enabled ? Boolean(this.mcp && this.mcp.running) : true;
+            if (sameListener && pm.enabled === nm.enabled && prevStandalone === nextStandalone && hostOk && mcpOk) {
+                this.cfg = n;
+                this.scopes = effectiveScopes(n);
+                this.mcpError = '';
+                return this;
+            }
+            this.cfg = n;
+            this.scopes = effectiveScopes(this.cfg);
+            return await this.#startNow();
+        });
     }
     async #version() {
         if (this.version)
@@ -331,10 +389,15 @@ export class HostBridge {
     }
     async #startNow() {
         await this.#stopNow();
+        this.#attachOutboundListener();
         this.error = '';
+        this.mcpError = '';
         /** 每轮重置：上一轮有 ws 不代表这一轮还加载得到 */
         this.wsMissing = true;
         this.scopes = effectiveScopes(this.cfg);
+        const mcpCfg = normalizeMcpConfig(this.cfg.mcp);
+        if (mcpCfg.enabled)
+            return await this.#startWithMcp(mcpCfg);
         if (!this.cfg.enabled) {
             this.state = 'disabled';
             return this;
@@ -427,7 +490,135 @@ export class HostBridge {
             `（roost-host/1，scope: ${[...this.scopes].join('+')}）`);
         return this;
     }
+    #newMcpEndpoint() {
+        return new McpEndpoint({
+            bridge: this, runtime: this.runtime, getHostCfg: () => this.cfg, version: this.version,
+        });
+    }
+    /** 候选端口逐个试绑（EADDRINUSE / EACCES 换下一个），返回首个成功实例或最后一个错误 */
+    async #tryBindFirst(make, wanted, auto) {
+        let lastErr = null;
+        let lastPort = wanted;
+        for (const p of candidatePorts(wanted, auto)) {
+            lastPort = p;
+            const attempt = make(p);
+            try {
+                const boundPort = await attempt.start();
+                return { server: attempt, port: boundPort, error: '' };
+            }
+            catch (e) {
+                lastErr = e;
+                await attempt.stop().catch(() => { });
+                if (!shouldRetryBind(e))
+                    break;
+            }
+        }
+        return { server: null, port: 0, error: describeBindError(lastErr, lastPort) };
+    }
+    async #bindHostListenerWithMcp(listenHost, remoteOk) {
+        if (!String(this.cfg.token || '').trim())
+            return '没设 access token（面板「外接」页点『生成』）';
+        if (!remoteOk)
+            return `监听 ${listenHost} 需要显式打开 allowRemote`;
+        const m = await deps.load('ws');
+        const wsMod = m?.WebSocketServer ? m : null;
+        this.wsMissing = !wsMod;
+        this.wsLoadError = wsMod ? '' : deps.loadError('ws');
+        this.mcp = this.#newMcpEndpoint();
+        const make = (p) => this.createServer({
+            host: listenHost, port: p, token: String(this.cfg.token ?? ''), ws: wsMod,
+            maxConnections: Number(this.cfg.maxConnections) || 4,
+            attach: (_sink, info) => this.#attach(info),
+            onRpc: (frame, ctx) => this.#rpc(frame, ctx),
+            mcpHandler: (req, res, url) => (this.mcp ? this.mcp.handleHttp(req, res, url) : undefined),
+            health: () => ({ state: this.state, connections: this.server?.connections ?? 0, seq: this.seq }),
+        });
+        const wanted = Number(this.cfg.port) || portOf(this.botId);
+        const res = await this.#tryBindFirst(make, wanted, !Number(this.cfg.port));
+        if (!res.server)
+            return res.error;
+        this.server = res.server;
+        this.port = res.port;
+        return '';
+    }
+    async #startMcpListener(mcpCfg, listenHost, remoteOk, mcpToken) {
+        if (!mcpToken) {
+            this.mcpError = 'MCP 未监听：请设置 host.mcp.token 或 host.token';
+            return;
+        }
+        if (!remoteOk && !this.server) {
+            this.mcpError = `监听 ${listenHost} 需要显式打开 allowRemote`;
+            return;
+        }
+        if (!this.mcp)
+            this.mcp = this.#newMcpEndpoint();
+        try {
+            if (this.server) {
+                await this.mcp.start({ standalone: false, port: this.port });
+                this.mcpPort = this.port;
+            }
+            else {
+                const wanted = Number(mcpCfg.port) || Number(this.cfg.port) || portOf(this.botId);
+                const auto = !(Number(mcpCfg.port) || Number(this.cfg.port));
+                await this.mcp.start({ standalone: true, host: listenHost, candidatePorts: [...candidatePorts(wanted, auto)] });
+                this.mcpPort = this.mcp.httpPort;
+            }
+            await upsertMcpDiscovery(this.mcpDiscoveryFile, this.botId, {
+                url: `http://${listenHost}:${this.mcpPort}/mcp`,
+                port: this.mcpPort, host: listenHost,
+                scopes: [...this.mcp.effectiveScopes()],
+                hasOwnToken: Boolean(mcpCfg.token),
+            }).catch((e) => log.warn(`写 MCP 端口发现文件失败：${e.message}`));
+        }
+        catch (e) {
+            this.mcpError = describeBindError(e, this.mcpPort || Number(mcpCfg.port) || 0);
+            await this.mcp?.stop().catch(() => { });
+            this.mcp = null;
+        }
+    }
+    /** MCP 开启时的统一启动路径：可与 /rpc 同端口，也可 host.enabled=false 单独监听 /mcp（不需要 ws） */
+    async #startWithMcp(mcpCfg) {
+        await this.#version();
+        const listenHost = String(this.cfg.host || '127.0.0.1');
+        const loop = ['127.0.0.1', 'localhost', '::1'].includes(listenHost.toLowerCase());
+        const remoteOk = loop || this.cfg.allowRemote || mcpCfg.allowRemote;
+        const mcpToken = String(mcpCfg.token || this.cfg.token || '').trim();
+        const hostError = this.cfg.enabled ? await this.#bindHostListenerWithMcp(listenHost, remoteOk) : '';
+        await this.#startMcpListener(mcpCfg, listenHost, remoteOk, mcpToken);
+        if (this.server || (this.mcp && this.mcp.running)) {
+            this.state = 'running';
+            this.startedAt = Date.now();
+            if (this.server) {
+                // lifecycle-safe: 句柄存于 this.heartbeat，stop() → #stopNow() 里 clearInterval
+                this.heartbeat = setInterval(() => {
+                    this.server?.broadcast({ type: 'heartbeat', at: Date.now(), seq: this.seq });
+                }, HEARTBEAT_MS);
+                this.heartbeat.unref?.();
+            }
+        }
+        else {
+            this.state = 'error';
+        }
+        this.error = [hostError && `宿主协议未监听：${hostError}`, this.mcpError].filter(Boolean).join('；')
+            || (this.wsMissing && this.server ? `WS 通道未启用（仅 HTTP + SSE）：${this.wsLoadError}` : '');
+        const scopes = this.mcp ? [...this.mcp.effectiveScopes()] : [...this.scopes];
+        log.info(`Roost 外接/MCP 状态：host=${this.server ? this.port : 'off'} mcp=${this.mcpPort || 'off'} scope=${scopes.join('+')}`);
+        return this;
+    }
     async #stopNow() {
+        if (this.unsubSent) {
+            try {
+                this.unsubSent();
+            }
+            catch { /* ignore */ }
+            this.unsubSent = null;
+        }
+        if (this.mcp) {
+            await this.mcp.stop().catch((e) => log.warn(`关 MCP 失败：${e.message}`));
+            this.mcp = null;
+        }
+        this.mcpPort = 0;
+        await removeMcpDiscovery(this.mcpDiscoveryFile, this.botId).catch(() => { });
         if (this.heartbeat) {
             clearInterval(this.heartbeat);
             this.heartbeat = null;
@@ -502,12 +693,13 @@ export class HostBridge {
     async #rpc(frame, ctx) {
         const id = frame?.id ?? '';
         try {
-            if (this.state !== 'running' || !this.methods) {
-                throw new HostError('NOT_READY', '宿主协议还没就绪', 503);
+            if (!this.cfg.enabled || this.state !== 'running' || !this.methods) {
+                throw new HostError('NOT_READY', '宿主协议还没就绪或未开启', 503);
             }
             const data = await this.methods.call(frame.method, frame.params ?? {}, {
                 scopes: this.scopes,
                 client: ctx?.via ?? '',
+                connectionId: Number(ctx?.clientId) || 0,
             });
             this.counters.ok += 1;
             /**
@@ -541,6 +733,12 @@ export class HostBridge {
         }
         this.buffer.push(item);
         this.server?.broadcast({ type: 'event', ...item });
+        for (const fn of this.eventListeners) {
+            try {
+                fn({ type: 'event', ...item });
+            }
+            catch { /* 监听器异常不影响事件入缓冲 */ }
+        }
         this.lastEventAt = item.at;
     }
     /* ---------------- 内核回调 ---------------- */
@@ -599,6 +797,9 @@ export class HostBridge {
             buffered: this.buffer.length,
             lastEventAt: this.lastEventAt,
             actions: { ...this.counters },
+            hostEnabled: Boolean(this.cfg.enabled),
+            mcpPort: this.mcpPort || 0,
+            mcp: this.mcp?.snapshot() ?? { enabled: normalizeMcpConfig(this.cfg.mcp).enabled, running: false },
             scopes: [...this.scopes],
             online: Boolean(this.runtime.online),
             mode: 'parallel',

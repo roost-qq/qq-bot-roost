@@ -87,6 +87,16 @@ test('offset 负数 / 非数字一律当 0（不能拼进 SQL 变成全表）', 
   assert.deepEqual(ledger.recent({ chatId: 'G1', limit: 2, offset: 'abc' }).map((r) => r.content), base);
 });
 
+test('不带 chatId 时跨会话取最新记录；kind 过滤只留指定类型', (t) => {
+  const { ledger } = rig(t);
+  add(ledger, 1, 'G1');
+  ledger.append({ id: 'c1', kind: 'c2c', chatId: 'C1', userId: 'U9', userName: '乙', content: '私聊1', raw: { timestamp: Date.now() } });
+  add(ledger, 2, 'G1');
+  assert.deepEqual(ledger.recent({ limit: 10 }).map((r) => r.content), ['第1条', '私聊1', '第2条'], '跨会话按 seq 正序返回');
+  assert.deepEqual(ledger.recent({ kind: 'c2c', limit: 10 }).map((r) => r.content), ['私聊1']);
+  assert.deepEqual(ledger.recent({ chatId: 'G1', limit: 10 }).map((r) => r.content), ['第1条', '第2条']);
+});
+
 test('分页条 UI 接的是 page，不是旧的追加式 more（源码级，挡住回退）', () => {
   const src = readWebApp();
   assert.match(src, /page: String\((?:state\.)?ledgerView\.page\)/, '请求必须带 page');

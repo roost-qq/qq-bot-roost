@@ -275,7 +275,7 @@ export function registerMedia(def, { R, err, log = (() => {}) as any }) {
     });
   });
 
-  def('media.send', 'message', '上传并直接发出一条富媒体消息（被动/主动都支持）', async (p) => {
+  def('media.send', 'message', '上传并直接发出一条富媒体消息（被动/主动都支持）', async (p, ctx) => {
     const { scene, target } = sceneOf(p, err);
     const up = await uploadInput(p, {
       scene, target,
@@ -297,6 +297,7 @@ export function registerMedia(def, { R, err, log = (() => {}) as any }) {
       receivedAt: receivedAtOf(R, p),
       requestId: str(p.requestId).slice(0, 120),
       fileType: fileTypeOf(p, err),
+      via: ctx?.via,
     });
     return { id: data.id, msgId: data.id, ...(data.pending ? { pending: true } : {}), ...(data.requestId ? { requestId: data.requestId } : {}), upload: { via: up.via, size: up.size } };
   });
@@ -376,7 +377,7 @@ export function registerMedia(def, { R, err, log = (() => {}) as any }) {
     return { ok: true, imageId: id, fileName: hit.fileName };
   });
 
-  def('media.image.send', 'message', '上传图片并以 Markdown 发出，默认发完即删（retain:true 可保留）', async (p) => {
+  def('media.image.send', 'message', '上传图片并以 Markdown 发出，默认发完即删（retain:true 可保留）', async (p, ctx) => {
     const { scene, target } = sceneOf(p, err);
     const retain = p.retain === true;
     const up = await uploadInput(p, {
@@ -404,6 +405,7 @@ export function registerMedia(def, { R, err, log = (() => {}) as any }) {
         receivedAt: receivedAtOf(R, p),
         requestId: str(p.requestId).slice(0, 120),
         fileType: FILE_TYPE.IMAGE,
+        via: ctx?.via,
       });
       return { id: data.id, msgId: data.id, ...(data.pending ? { pending: true } : {}), ...(data.requestId ? { requestId: data.requestId } : {}), image: up };
     } finally {

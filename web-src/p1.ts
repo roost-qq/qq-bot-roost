@@ -336,6 +336,7 @@ export function initCommandPalette() {
 /* ---- 宽表的列显隐（默认全显示，行内操作列永远保留） ---- */
 export function initColumnToggle() {
   const tables = $$('main table').filter((t) => {
+    if (t.hasAttribute('data-no-table-tools')) return false;
     const n = t.querySelectorAll('thead th').length;
     return n >= 5 && n <= 12;
   });
@@ -630,7 +631,7 @@ export function initScrollBottom() {
 /* ---- 表格：分组折叠 / 行点选批量 / 表尾计数 / 导出所选 ---- */
 export function initTableTools() {
   const tables = $$('main table').filter(
-    (t) => t.tBodies[0] && t.querySelectorAll('thead th').length >= 3,
+    (t) => t.tBodies[0] && t.querySelectorAll('thead th').length >= 3 && !t.hasAttribute('data-no-table-tools'),
   );
   tables.forEach((table) => {
     const heads = [...table.querySelectorAll('thead th')];
