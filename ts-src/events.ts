@@ -121,8 +121,26 @@ export const EVENTS = {
   },
   GROUP_ADD_ROBOT: { intent: 'GROUP_AND_C2C_EVENT', group: '群聊', desc: '机器人被添加到群' },
   GROUP_DEL_ROBOT: { intent: 'GROUP_AND_C2C_EVENT', group: '群聊', desc: '机器人被移出群' },
-  GROUP_MSG_REJECT: { intent: 'GROUP_AND_C2C_EVENT', group: '群聊', desc: '群管理员关闭主动消息推送' },
-  GROUP_MSG_RECEIVE: { intent: 'GROUP_AND_C2C_EVENT', group: '群聊', desc: '群管理员开启主动消息推送' },
+  // 20261218 起 GROUP_MSG_REJECT / GROUP_MSG_RECEIVE 下线，接收范围与主动消息开关拆成下面两个事件
+  GROUP_BOT_RECV_SCOPE_CHANGE: {
+    intent: 'GROUP_AND_C2C_EVENT',
+    group: '群聊',
+    // 事件体含 recv_msg_setting / previous_recv_msg_setting，取值 all / only_mention / mention_and_context
+    desc: '机器人接收消息范围变更',
+  },
+  GROUP_BOT_PROACTIVE_MSG_CHANGE: {
+    intent: 'GROUP_AND_C2C_EVENT',
+    group: '群聊',
+    // 事件体含 allow_proactive_msg / previous_allow_proactive_msg
+    desc: '机器人主动消息开关变更',
+  },
+  GROUP_MEMBER_ROLE_CHANGE: { intent: 'GROUP_AND_C2C_EVENT', group: '群聊', desc: '群成员角色变更' },
+  GROUP_BOT_PERMISSION_CHANGE: {
+    intent: 'GROUP_AND_C2C_EVENT',
+    group: '群聊',
+    // 事件体含 changes[].permission / enabled
+    desc: '机器人管理员权限变更',
+  },
   FRIEND_ADD: { intent: 'GROUP_AND_C2C_EVENT', group: '私聊', desc: '用户添加机器人' },
   FRIEND_DEL: { intent: 'GROUP_AND_C2C_EVENT', group: '私聊', desc: '用户删除机器人' },
   C2C_MSG_REJECT: { intent: 'GROUP_AND_C2C_EVENT', group: '私聊', desc: '用户关闭主动消息推送' },

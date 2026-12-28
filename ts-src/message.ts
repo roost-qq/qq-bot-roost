@@ -19,6 +19,103 @@ import { newTraceId } from './trace.js';
 const log = createLogger('message');
 
 /**
+ * 用群消息的 `msg_id` 私聊回复该群消息的发送者（官方 2026-11-17 新增能力）。
+ *
+ * 走单聊接口 `POST /v2/users/{user_openid}/messages`，报文带群消息的 `msg_id`
+ * 与共用的 `msg_seq`（由 api 的 seqMap 按 msg_id 递增）；要求用户与机器人为好友，
+ * 有效期与回复次数按群消息规则计算（60 分钟 / 50 次，与群内回复共用上限）。
+ * 失败由官方错误码体现，不在此拦截。
+ *
+ * @param {object} opts
+ * @param {object} opts.api QQApi 实例（无 outbound 时直接调 sendC2C）
+ * @param {object|null} [opts.outbound] Outbound 调度器（有则走排队/账本）
+ * @param {string} opts.userOpenid 群消息发送者的 user_openid
+ * @param {string} opts.msgId 群消息的 msg_id
+ * @param {string} opts.content 正文
+ */
+export function replyPrivateByGroupMsg(opts = {} as any) {
+  const {
+    api,
+    outbound = null,
+    userOpenid,
+    msgId,
+    content,
+    requestId,
+    plugin,
+    fileType,
+    mediaSrc,
+    traceId,
+    receivedAt,
+    ...rest
+  } = opts ?? {};
+  if (!content) return Promise.resolve(null);
+  if (!userOpenid || !msgId) {
+    return Promise.reject(new Error('replyPrivateByGroupMsg 需要 userOpenid 与 msgId'));
+  }
+  const body = { msgId, content: String(content), ...rest };
+  if (!outbound) {
+    if (typeof api?.sendC2C !== 'function') {
+      return Promise.reject(new Error('replyPrivateByGroupMsg 缺少可用的 api 或 outbound'));
+    }
+    return api.sendC2C(userOpenid, body);
+  }
+  return outbound.send({
+    kind: 'c2c',
+    target: userOpenid,
+    chatKey: `c2c:${userOpenid}`,
+    payload: body,
+    receivedAt,
+    ...outboundExtraFields({ requestId, plugin, fileType, mediaSrc, traceId }),
+  });
+}
+
+/** 出站附加字段：只带上非空项，不把 undefined 传进 Outbound */
+function outboundExtraFields({ requestId, plugin, fileType, mediaSrc, traceId }: any = {}) {
+  const out: any = {};
+  if (requestId) out.requestId = String(requestId);
+  if (plugin) out.plugin = String(plugin);
+  if (fileType) out.fileType = Number(fileType);
+  if (Array.isArray(mediaSrc) && mediaSrc.length) out.mediaSrc = mediaSrc;
+  if (traceId) out.traceId = String(traceId);
+  return out;
+}
+
+/** forceVerifyImageResource：只接受显式布尔值，未传不产生字段 */
+function forceVerifyFieldOf(forceVerifyImageResource) {
+  if (typeof forceVerifyImageResource !== 'boolean') return {};
+  return { forceVerifyImageResource };
+}
+
+/** replyAuto markdown 出口的本地图预上传：返回替换表、已上传素材与失败信息 */
+async function uploadLocalReplyImages(api, valid) {
+  const replacements = new Map();
+  const uploads = [];
+  const byPath = new Map(); // 同一条消息里同图复用一个上传结果
+  let failure = null;
+  for (const n of valid) {
+    if (byPath.has(n.resolvedPath)) {
+      replacements.set(n.src, byPath.get(n.resolvedPath));
+      continue;
+    }
+    try {
+      const up = await api.uploadMarkdownImage(n.resolvedPath);
+      uploads.push(up);
+      byPath.set(n.resolvedPath, up.url);
+      replacements.set(n.src, up.url);
+    } catch (e) {
+      failure = { reason: classifyUploadFailure(e), error: e, path: n.resolvedPath };
+      log.warn(`replyAuto 预上传失败（${failure.reason}），整条降级：${e.message}`);
+      break;
+    }
+  }
+  // 一条消息不能混 msg_type：只要有一张本地图没换成引用，就会明文漏出路径
+  if (!failure && valid.some((n) => !replacements.has(n.src))) {
+    failure = { reason: 'internal' };
+  }
+  return { replacements, uploads, failure };
+}
+
+/**
  * 事件 → 会话类型 的映射来自 src/events.js 的登记表，
  * 那里维护了官方全部 42 个事件，只有标了 message 的才会规范化成 Message。
  */
@@ -798,21 +895,21 @@ export function buildMessage(eventName, d, { api, cfg, outbound, session, traceI
      */
     const { requestId, plugin, fileType, mediaSrc, ...rest } = opts ?? {};
     const sender = String(plugin ?? msg.pluginId ?? '');
-    const body = { msgId: msg.id, content: String(text), ...rest };
     msg.replied = true;
 
-    if (!outbound) return api.sendC2C(userOpenid, body);
-    return outbound.send({
-      kind: 'c2c',
-      target: userOpenid,
-      chatKey: `c2c:${userOpenid}`,
-      payload: body,
-      receivedAt,
-      ...(requestId ? { requestId: String(requestId) } : {}),
-      ...(sender ? { plugin: sender } : {}),
-      ...(fileType ? { fileType: Number(fileType) } : {}),
-      /** 同 `reply()`：同一轮的所有出站共用一个 traceId */
+    return replyPrivateByGroupMsg({
+      api,
+      outbound,
+      userOpenid,
+      msgId: msg.id,
+      content: String(text),
+      requestId,
+      plugin: sender,
+      fileType,
+      mediaSrc,
       traceId: msg.traceId,
+      receivedAt,
+      ...rest,
     });
   };
 
@@ -1303,6 +1400,12 @@ export function buildMessage(eventName, d, { api, cfg, outbound, session, traceI
     const keyboard = opts.keyboard ?? null;
     const hints = opts.hints ?? {};
     const maxMedia = Math.max(1, Number(opts.maxMedia) || 3);
+    /**
+     * 图片转存校验（官方 2026-08-10）：`true` 时图片转存失败即中断发送。
+     * 默认不传，保持原行为；显式传入（含 false）才写入 markdown 报文。
+     */
+    const forceVerifyField = forceVerifyFieldOf(opts.forceVerifyImageResource);
+    const failFastOnUpload = opts.forceVerifyImageResource === true;
     const report = (info) => {
       if (typeof opts.onResult !== 'function') return;
       try { opts.onResult(info); } catch { /* 诊断回调不许把发送流程带崩 */ }
@@ -1318,7 +1421,9 @@ export function buildMessage(eventName, d, { api, cfg, outbound, session, traceI
        * 唯一的依据是 replyMarkdown 降级重发那一处，那是消息刚被 4xx 拒过的场景。
        */
       const asMarkdown = plan.mode === 'markdown' || !!keyboard;
-      const payload = asMarkdown ? { markdown: { content: raw } } : { content: raw } as any;
+      const payload = asMarkdown
+        ? { markdown: { content: raw }, ...forceVerifyField }
+        : { content: raw } as any;
       if (keyboard) payload.keyboard = keyboard;
       /**
        * 公网图也留档：那个 URL 现在还能下载，过几天就 404 了。
@@ -1368,33 +1473,7 @@ export function buildMessage(eventName, d, { api, cfg, outbound, session, traceI
 
     /* 3) markdown 出口：按需预上传（框架不校验路径） */
     const valid = plan.local.map((n) => ({ ...n, resolvedPath: path.resolve(n.src) }));
-    let failure = null;
-
-    const replacements = new Map();
-    const uploads = [];
-    const byPath = new Map(); // 同一条消息里同图复用一个上传结果
-    if (!failure) {
-      for (const n of valid) {
-        if (byPath.has(n.resolvedPath)) {
-          replacements.set(n.src, byPath.get(n.resolvedPath));
-          continue;
-        }
-        try {
-          const up = await api.uploadMarkdownImage(n.resolvedPath);
-          uploads.push(up);
-          byPath.set(n.resolvedPath, up.url);
-          replacements.set(n.src, up.url);
-        } catch (e: any) {
-          failure = { reason: classifyUploadFailure(e), error: e, path: n.resolvedPath };
-          log.warn(`replyAuto 预上传失败（${failure.reason}），整条降级：${e.message}`);
-          break;
-        }
-      }
-      // 一条消息不能混 msg_type：只要有一张本地图没换成引用，就会明文漏出路径
-      if (!failure && valid.some((n) => !replacements.has(n.src))) {
-        failure = { reason: 'internal' };
-      }
-    }
+    const { replacements, uploads, failure } = await uploadLocalReplyImages(api, valid);
 
     try {
       if (!failure) {
@@ -1402,6 +1481,7 @@ export function buildMessage(eventName, d, { api, cfg, outbound, session, traceI
         try {
           const r = await send({
             markdown: { content: md },
+            ...forceVerifyField,
             ...(keyboard ? { keyboard } : {}),
             /**
              * 账本留档：这时 `valid` 里的本地图**已经上传完**，`md` 里是
@@ -1421,6 +1501,16 @@ export function buildMessage(eventName, d, { api, cfg, outbound, session, traceI
           report({ mode: 'markdown', phase: 'send', error: String(e?.message ?? '') });
           return null;
         }
+      }
+      /**
+       * 开启 forceVerifyImageResource 后，预上传失败不再静默降级为纯文本，
+       * 直接按失败返回（日志 + onResult 回调体现）。
+       */
+      if (failFastOnUpload) {
+        const detail = String(failure.error?.message ?? failure.reason ?? '未知原因');
+        log.error(`replyAuto 预上传失败（${failure.reason}），forceVerifyImageResource 已开启，不降级：${detail}`);
+        report({ mode: 'markdown', phase: 'upload', ok: false, reason: failure.reason, error: detail });
+        return null;
       }
     } finally {
       // 发完即删：成功、失败、异常都清，只删本次自己创建的 image_id
@@ -1445,7 +1535,7 @@ export function buildMessage(eventName, d, { api, cfg, outbound, session, traceI
         log.warn('replyAuto 降级纯文本是 markdown 被拒后的重发，按钮已跳过（避免再被拒一次）');
       }
       const payload = fb.msgType === 2
-        ? { markdown: { content: fb.content }, ...(keyboard ? { keyboard } : {}) }
+        ? { markdown: { content: fb.content }, ...forceVerifyField, ...(keyboard ? { keyboard } : {}) }
         : { content: fb.content };
       try {
         await send({ ...payload, requestId: `${fbBase}:fallback-text` }, true);

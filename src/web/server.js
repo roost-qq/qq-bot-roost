@@ -4305,30 +4305,30 @@ mail = null, mock = false, }) {
                      *
                      * 账本只存 `chat_id`（群 openid），面板上原来是一串 `577C4A90…`，
                      * 根本认不出是哪个群。这里对**群会话**问一次群名缓存；没缓存的
-                     * 顺手排进补名队列（`fetchGroupNames` 自带 10 分钟缓存、4 并发和
-                     * 30 QPM 的时间闸），但**最多等 2.5 秒**——面板不能被一串群名拖死，
+                     * 顺手排进补名队列（`fetchGroupNames` 自带 10 分钟缓存、8 并发和
+                     * 30 QPS 的时间闸），但**最多等 1.5 秒**——面板不能被一串群名拖死，
                      * 没补上就先显示短码，下次打开就有了。
                      */
                     const byChat = Array.isArray(st.byChat) ? st.byChat : [];
                     const groupIds = byChat.filter((c) => c.kind === 'group').map((c) => String(c.chatId ?? '')).filter(Boolean);
                     if (groupIds.length) {
-                        /** 全都有名字就立刻返回：别为了「等一个不会再变的东西」把账本页拖慢 2.5 秒 */
+                        /** 全都有名字就立刻返回：别为了「等一个不会再变的东西」把账本页拖慢 1.5 秒 */
                         const missing = groupIds.filter((id) => !rt?.groupName?.(id));
                         if (missing.length) {
                             /**
                              * 两手一起上：
                              *   ① `prefetchGroupNames` 把**所有**没缓存的群排进后台队列（不阻塞）。
-                             *      30 QPM 下 20 个群要补 40 多秒，面板不可能等。
-                             *   ② `fetchGroupNames` 再等最多 2.5 秒，让首屏能多显示一两个名字。
+                             *      30 QPS 下 30 个群约 1.2 秒，面板最多只等 1.5 秒。
+                             *   ② `fetchGroupNames` 再等最多 1.5 秒，让首屏能多显示几个名字。
                              * 重复的部分由 `#ensureGroupName` 的 in-flight 去重吃掉。
                              */
                             rt?.prefetchGroupNames?.(missing);
-                            /** fast=1：聊天页只要会话列表，不为群名等 2.5 秒（先显示短码，后台补名后下次刷新生效） */
+                            /** fast=1：聊天页只要会话列表，不为群名等 1.5 秒（先显示短码，后台补名后下次刷新生效） */
                             if (url.searchParams.get('fast') !== '1') {
                                 await Promise.race([
                                     rt?.fetchGroupNames?.(missing)?.catch?.(() => { }),
                                     new Promise((resolve) => {
-                                        const t = setTimeout(resolve, 2500);
+                                        const t = setTimeout(resolve, 1500);
                                         t.unref?.();
                                     }),
                                 ]);
@@ -4555,7 +4555,11 @@ mail = null, mock = false, }) {
                                 ? '机器人不是群管理员，只能撤回自己发的消息'
                                 : code === '40064004'
                                     ? '这条消息发出超过 2 分钟，官方不允许再撤回'
-                                    : (e?.message || '撤回失败'),
+                                    : code === '40064009'
+                                        ? '这条消息已被其他成员撤回，无需再撤'
+                                        : code === '40064010'
+                                            ? '这条消息已被机器人自己撤回，不能重复撤回'
+                                            : (e?.message || '撤回失败'),
                         });
                     }
                 }

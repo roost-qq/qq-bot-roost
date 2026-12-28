@@ -141,11 +141,102 @@ export function etagToMd5(etag, fallback = '') {
 export const MD5_10M_SIZE = 10_002_432;
 
 /**
+ * `suggest_prompt` 归一：只保留字符串 `text`，最多 3 条，每条按 20 个字符截断
+ * （官方口径「每条最多 20 个汉字」）。不合法的条目丢弃，不抛错中断发送。
+ *
+ * @param {unknown} list
+ * @returns {Array<{text:string}>}
+ */
+export function normalizeSuggestPrompt(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (out.length >= 3) break;
+    const text = typeof item?.text === 'string' ? item.text : '';
+    if (!text.trim()) continue;
+    out.push({ text: Array.from(text).slice(0, 20).join('') });
+  }
+  return out;
+}
+
+/** 把 suggest_prompt 写入报文；仅文本/Markdown 消息支持，无有效条目不写字段 */
+function appendSuggestPrompt(payload, suggestPrompt) {
+  if (payload.msg_type !== 0 && payload.msg_type !== 2) return;
+  const suggestions = normalizeSuggestPrompt(suggestPrompt);
+  if (suggestions.length) payload.suggest_prompt = suggestions;
+}
+
+/** 显式传入布尔 forceVerifyImageResource 时合并进 markdown 对象；默认原样返回 */
+function markdownWithForce(markdown, forceVerifyImageResource) {
+  if (typeof forceVerifyImageResource !== 'boolean') return markdown;
+  if (typeof markdown !== 'object') return markdown;
+  return { ...markdown, force_verify_image_resource: forceVerifyImageResource };
+}
+
+/** 流式消息：仅 input_state=20 的结束片携带 suggest_prompt，其余忽略并告警 */
+function applyStreamSuggestPrompt(payload, p, inputState) {
+  if (p.suggestPrompt === undefined || p.suggestPrompt === null) return;
+  if (Number(inputState) !== 20) {
+    log.warn(`sendStreamMessage：suggestPrompt 仅在 input_state=20 的结束片生效，当前 ${inputState}，已忽略`);
+    return;
+  }
+  const suggestions = normalizeSuggestPrompt(p.suggestPrompt);
+  if (suggestions.length) payload.suggest_prompt = suggestions;
+}
+
+/** 群公告列表 limit 归一：空/非法回落默认 10，数值夹到 1–50 */
+function clampAnnounceLimit(limit) {
+  const raw = typeof limit === 'string' ? limit.trim() : limit;
+  if (raw === '') return 10;
+  if (typeof raw !== 'number') {
+    if (typeof raw !== 'string') return 10;
+  }
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n)) return 10;
+  return Math.min(50, Math.max(1, n));
+}
+
+/** 解析 bot_state 的 admin_permissions 与 group_authorized；两项字段都没有时返回 null */
+function hasAdminPerm(raw, isList, name) {
+  if (isList) return raw.includes(name);
+  return Boolean(raw && raw[name] === true);
+}
+
+function hasAdminPermSource(st) {
+  if (Array.isArray(st?.admin_permissions)) return true;
+  if (st?.admin_permissions) return true;
+  return typeof st?.group_authorized === 'boolean';
+}
+
+function parseAdminPermissions(st) {
+  if (!hasAdminPermSource(st)) return null;
+  const raw = st?.admin_permissions;
+  const isList = Array.isArray(raw);
+  return {
+    removeMember: hasAdminPerm(raw, isList, 'remove_member'),
+    recallOthersMessage: hasAdminPerm(raw, isList, 'recall_others_message'),
+    atAllMembers: hasAdminPerm(raw, isList, 'at_all_members'),
+    groupAuthorized: st?.group_authorized === true,
+  };
+}
+
+/** 把 bot_state 的 member_role 归一成 canManageGroup 的返回值 */
+function roleValueOf(st) {
+  const role = String(st?.member_role ?? '');
+  if (role === 'owner' || role === 'admin') {
+    return { ok: true, role, reason: role === 'owner' ? '机器人是群主' : '机器人是群管理员' };
+  }
+  if (role === 'member') return { ok: false, role, reason: '机器人只是普通成员，没有群管权限' };
+  return { ok: false, role: null, reason: `无法识别机器人角色（返回 ${role || '空'}）` };
+}
+
+/**
  * 构造发送报文。抽成纯函数是为了能单测——`#payload` 是私有方法，测试摸不到。
  *
  * @param {object} opts 驼峰字段：content / msgType / msgId / msgSeq / eventId /
  *                      markdown / keyboard / media / card / ark / messageReference /
- *                      isWakeup（互动召回，官方独立额度）
+ *                      isWakeup（互动召回，官方独立额度）/ suggestPrompt /
+ *                      forceVerifyImageResource
  * @param {(msgId:string)=>number} nextSeq 取下一个 msg_seq
  * @returns {object} 官方要的 snake_case 报文
  */
@@ -163,6 +254,8 @@ export function buildSendPayload(opts = {} as any, nextSeq = (() => 1) as any) {
     card,
     ark,
     messageReference,
+    suggestPrompt,
+    forceVerifyImageResource,
   } = opts;
 
   /**
@@ -181,8 +274,8 @@ export function buildSendPayload(opts = {} as any, nextSeq = (() => 1) as any) {
   }
   /**
    * 被动回复的另一种方式：拿事件 ID 回。
-   * 官方只允许这三种事件用 event_id 回复：
-   * INTERACTION_CREATE / GROUP_ADD_ROBOT / GROUP_MSG_RECEIVE。
+   * 官方现允许用 event_id 回复的事件：
+   * INTERACTION_CREATE / GROUP_ADD_ROBOT / GROUP_BOT_RECV_SCOPE_CHANGE。
    * 与 msg_id 二选一。
    */
   if (eventId) payload.event_id = eventId;
@@ -196,7 +289,13 @@ export function buildSendPayload(opts = {} as any, nextSeq = (() => 1) as any) {
   if (markdown) {
     // 官方：填了 markdown 后 content 必须为空，否则 40034008 / 304061
     payload.content = '';
-    payload.markdown = markdown;
+    /**
+     * 图片转存校验（2026-08-10 新增）：Markdown 对象内可选
+     * `force_verify_image_resource`，为 true 时图片转存失败即中断发送。
+     * 默认不输出字段；仅当显式传入布尔值时写入。字符串形态的 markdown
+     * 没有对象可挂，忽略（调用方应按官方口径传对象）。
+     */
+    payload.markdown = markdownWithForce(markdown, forceVerifyImageResource);
     payload.msg_type = 2;
   }
   if (keyboard) payload.keyboard = keyboard;
@@ -247,6 +346,12 @@ export function buildSendPayload(opts = {} as any, nextSeq = (() => 1) as any) {
    *   `ext_info.ref_idx` 取。
    */
   if (messageReference) payload.message_reference = messageReference;
+  /**
+   * 自动建议（2026-12-18 新增）：单聊文本 / Markdown 消息可带 `suggest_prompt`，
+   * 官方最多 3 条、每条最多 20 个汉字。空数组 / 无有效条目不输出字段，
+   * 默认不传时请求体与之前逐字节一致。群聊由 `sendGroup` 剥离该字段。
+   */
+  appendSuggestPrompt(payload, suggestPrompt);
   return payload;
 }
 
@@ -460,7 +565,7 @@ export class QQApi {
     this._mdImageDims = new Map();
     /** 落盘的那份只读一次；`#payload()` 是同步的，不能每次都 await */
     this._mdDimsLoaded = false;
-    // 群角色查询缓存：groupOpenid -> { at, value }。bot_state 只有 30 QPM
+    // 群角色查询缓存：groupOpenid -> { at, value }。bot_state 是 30 QPS
     this.roleCache = new Map();
     /**
      * 素材上传缓存：key -> { value, at }。
@@ -487,7 +592,33 @@ export class QQApi {
     this._mediaReclaimDone = false;
   }
 
-  async #request(method, path, body = undefined, { retried = false, headers, multipart = false } = {} as any) {
+  /**
+   * 官方《API 调用指南：错误处理与重试策略》（20261218）：
+   * 仅业务码 `50000000~59999999` 允许指数退避重试，仅 `40011027` 刷新凭证后重试。
+   * 其它码（关系链失效、日上限、拒收、群开关未开……）一律不重试。
+   */
+  static isRetryableServerCode(code) {
+    const n = Number(code) || 0;
+    return n >= 50000000 && n <= 59999999;
+  }
+
+  /**
+   * 第 `attempt` 次重试（0 起）的等待毫秒：1s / 2s / 4s + 0~300ms 随机抖动。
+   * 抽成静态方法便于单测钉住退避与抖动范围。
+   */
+  static retryDelayMs(attempt, random = Math.random) {
+    const base = 1000 * (2 ** Math.max(0, Number(attempt) || 0));
+    const r = Math.max(0, Math.min(1, Number(random()) || 0));
+    return base + Math.min(300, Math.floor(r * 301));
+  }
+
+  /** 成功响应挂上官方链路 id（面板「投递」页排查用） */
+  static attachTrace(data, traceId) {
+    if (traceId && data && typeof data === 'object') data.__traceId = traceId;
+    return data;
+  }
+
+  async #request(method, path, body = undefined, { retried = false, attempt = 0, headers, multipart = false } = {} as any) {
     const token = await this.tokens.get();
     let res;
     try {
@@ -587,24 +718,37 @@ export class QQApi {
      * 该做的事完全不同：前者要更新可达性状态，后者只能改文案。
      */
     const qqCode = businessCodeOf(data);
-    if (!res.ok) {
-      this.metrics?.bump('errors');
-      const msg = data?.message || data?.msg || text.slice(0, 300);
-      throw resultError({ status: res.status, method, path, code: qqCode, message: msg, traceId, body: data });
-    }
     /**
      * P1-1：HTTP 2xx + 业务错误码 = 失败。
      * 官方《API 调用指南》要求按 `err_code` 判定，腾讯网关可能以 200 +
      * `{err_code, message}` 返回失败；以前直接 return data，账本记 SENT，
      * 消息静默丢失。审核码与 `code:0` 是例外。
+     *
+     * 20261218 重试策略：HTTP 非 2xx 与 HTTP 2xx + `err_code` 两种失败形式统一处理——
+     *   · `40011027`（凭证失效）：刷新凭证后重试一次（写请求也允许，官方明确要求）；
+     *   · `50000000~59999999`：最多 3 次指数退避 + 抖动，复用原 body（msg_id + msg_seq 不变）；
+     *   · 其余错误码一律不重试。
      */
-    if (qqCode && !isAuditResponse(data)) {
-      this.metrics?.bump('errors');
-      const msg = data?.message || data?.msg || '接口返回业务错误';
-      throw resultError({ status: res.status, method, path, code: qqCode, message: msg, traceId, body: data });
+    const failed = !res.ok || (qqCode && !isAuditResponse(data));
+    if (!failed) return QQApi.attachTrace(data, traceId);
+    if (qqCode === 40011027 && !retried) {
+      const stale = this.tokens.token;
+      log.warn(`接口返回 40011027（访问凭证失效），刷新凭证后重试一次：${method} ${path}`);
+      await this.tokens.refresh(stale);
+      return this.#request(method, path, body, { retried: true, attempt, headers, multipart });
     }
-    if (traceId && data && typeof data === 'object') data.__traceId = traceId;
-    return data;
+    if (QQApi.isRetryableServerCode(qqCode) && attempt < 3) {
+      const wait = QQApi.retryDelayMs(attempt);
+      this.metrics?.bump('errors');
+      log.warn(
+        `接口返回业务码 ${qqCode}，第 ${attempt + 1}/3 次重试：${method} ${path}，等待 ${wait}ms`,
+      );
+      await new Promise((r) => setTimeout(r, wait));
+      return this.#request(method, path, body, { retried, attempt: attempt + 1, headers, multipart });
+    }
+    this.metrics?.bump('errors');
+    const msg = data?.message || data?.msg || (res.ok ? '接口返回业务错误' : text.slice(0, 300));
+    throw resultError({ status: res.status, method, path, code: qqCode, message: msg, traceId, body: data });
   }
 
   /* ---------------- 基础信息 ---------------- */
@@ -654,7 +798,12 @@ export class QQApi {
   }
 
   async sendC2C(openid, opts = {} as any) {
-    const r = await this.#request('POST', `/v2/users/${enc(openid)}/messages`, this.#payload(opts));
+    // suggest_prompt 仅单聊支持：由 sendC2C 显式放行，群聊调用 #payload 时不传
+    const r = await this.#request(
+      'POST',
+      `/v2/users/${enc(openid)}/messages`,
+      this.#payload(opts, { allowSuggestPrompt: true }),
+    );
     this.metrics?.bump('sent');
     return r;
   }
@@ -1492,66 +1641,104 @@ export class QQApi {
   }
 
   /**
-   * 获取机器人在群内的状态（**内邀**接口）。
+   * 查询群公告列表（2026-12-11 新增）。
+   * GET /v2/groups/{group_openid}/announces，30 QPS。
+   * 返回公告与入群须知合并列表（`type`: `announcement` / `instruction`）。
+   *
+   * @param {string} groupOpenid
+   * @param {{cursor?:string, limit?:number}} [p] limit 默认 10、最大 50
+   */
+  getGroupAnnounces(groupOpenid, opts = {} as any) {
+    const { cursor, limit } = opts ?? {};
+    const q = new URLSearchParams();
+    if (cursor) q.set('cursor', String(cursor));
+    q.set('limit', String(clampAnnounceLimit(limit)));
+    return this.#request('GET', `/v2/groups/${enc(groupOpenid)}/announces?${q.toString()}`);
+  }
+
+  /**
+   * 获取机器人在群内的状态（公开接口，30 QPS）。
    * GET /v2/groups/{group_openid}/bot_state
    *
    * 返回里最有用的是 `member_role`：`member` 普通成员 / `owner` 群主 / `admin` 管理员。
    * 禁言、踢人、入群审批都要求机器人是 admin 或 owner，所以调用群管接口前
    * 可以用它预检，省得撞 `40062003`。
    *
-   * 注意：这个接口官方标注「仅白名单机器人可用」（11253），
-   * 没申请内邀的机器人调不了，只能靠错误码反推。
+   * 官方 20261211 起已公开（30 QPS），不再需要内邀白名单；旧口径的 11253 仅作兼容。
    */
   getBotGroupState(groupOpenid) {
-    this.#needInvite();
     return this.#request('GET', `/v2/groups/${enc(groupOpenid)}/bot_state`);
+  }
+
+  /** 取（或刷新）群角色缓存条目：{ at, value, permissions } */
+  async #roleEntry(key, maxAgeMs = 60000) {
+    const hit = this.roleCache.get(key);
+    if (hit && Date.now() - hit.at < maxAgeMs) return hit;
+    // 过期就删键，别让它只在读时跳过、键却永久留着（群一多就是只增不减）。
+    if (hit) this.roleCache.delete(key);
+    const entry = await this.#fetchRoleEntry(key);
+    // 失败结果也缓存，避免每次调用都去撞一次 11253
+    this.roleCache.set(key, entry);
+    // 群数有上限，但查询过的历史群数没有；封顶，淘汰最早插入的（同 seqMap 写法）。
+    if (this.roleCache.size > 2000) {
+      this.roleCache.delete(this.roleCache.keys().next().value);
+    }
+    return entry;
+  }
+
+  async #fetchRoleEntry(key) {
+    try {
+      const st = await this.getBotGroupState(key);
+      return { at: Date.now(), value: roleValueOf(st), permissions: parseAdminPermissions(st) };
+    } catch (e: any) {
+      // 查不到（网络失败、权限不足等）时没法预检，让调用方自己决定
+      return {
+        at: Date.now(),
+        value: { ok: false, role: null, reason: `查不到机器人角色：${e.message}` },
+        permissions: null,
+      };
+    }
   }
 
   /**
    * 机器人在这个群里是不是管理员（群主或群管理员）。
    *
-   * 内部走 `getBotGroupState`，带 60 秒缓存——那个接口只有 30 QPM，
-   * 每次群管操作都查一遍会烧额度。
+   * 内部走 `getBotGroupState`，带 60 秒缓存——那个接口是 30 QPS，
+   * 每次群管操作都查一遍没必要。
    *
    * @returns {Promise<{ok:boolean, role:string|null, reason:string}>}
    *   ok=true 表示可以群管；role 是 member/owner/admin；
-   *   查不到（内邀没开、网络失败）时 role=null，reason 说明为什么
+   *   查不到（网络失败等）时 role=null，reason 说明为什么
    */
   async canManageGroup(groupOpenid, { maxAgeMs = 60000 } = {} as any) {
     const key = String(groupOpenid || '');
     if (!key) return { ok: false, role: null, reason: '缺少群 openid' };
-
-    const hit = this.roleCache.get(key);
-    if (hit && Date.now() - hit.at < maxAgeMs) return hit.value;
-    // 过期就删键，别让它只在读时跳过、键却永久留着（群一多就是只增不减）。
-    if (hit) this.roleCache.delete(key);
-
-    let value;
-    try {
-      const st = await this.getBotGroupState(key);
-      const role = String(st?.member_role ?? '');
-      if (role === 'owner' || role === 'admin') {
-        value = { ok: true, role, reason: role === 'owner' ? '机器人是群主' : '机器人是群管理员' };
-      } else if (role === 'member') {
-        value = { ok: false, role, reason: '机器人只是普通成员，没有群管权限' };
-      } else {
-        value = { ok: false, role: null, reason: `无法识别机器人角色（返回 ${role || '空'}）` };
-      }
-    } catch (e: any) {
-      // 最常见的是内邀没开（11253）——这时候没法预检，让调用方自己决定
-      value = { ok: false, role: null, reason: `查不到机器人角色：${e.message}` };
-    }
-
-    // 失败结果也缓存，避免每次调用都去撞一次 11253
-    this.roleCache.set(key, { at: Date.now(), value });
-    // 群数有上限，但查询过的历史群数没有；封顶，淘汰最早插入的（同 seqMap 写法）。
-    if (this.roleCache.size > 2000) {
-      this.roleCache.delete(this.roleCache.keys().next().value);
-    }
-    return value;
+    const entry = await this.#roleEntry(key, maxAgeMs);
+    return entry.value;
   }
 
-  /** 清掉角色缓存（内邀开关切换后调用，避免还用着旧的失败结果） */
+  /**
+   * 查询机器人在群内的管理权限（`admin_permissions`）与是否已授权（`group_authorized`）。
+   * 与 `canManageGroup` 共用同一份 60 秒缓存（同一个 `bot_state` 请求）。
+   *
+   * @returns {Promise<{removeMember:boolean, recallOthersMessage:boolean,
+   *   atAllMembers:boolean, groupAuthorized:boolean}|null>} 查不到或返回无相关字段时为 null
+   */
+  async groupAdminPermissions(groupOpenid, { maxAgeMs = 60000 } = {} as any) {
+    const key = String(groupOpenid || '');
+    if (!key) return null;
+    const entry = await this.#roleEntry(key, maxAgeMs);
+    return entry.permissions;
+  }
+
+  /** 只清掉某个群的角色缓存（群权限 / 成员角色变更事件时调用） */
+  invalidateRoleCache(groupOpenid) {
+    const key = String(groupOpenid || '');
+    if (!key) return false;
+    return this.roleCache.delete(key);
+  }
+
+  /** 清掉角色缓存（群角色/权限事件或内邀开关切换后调用，避免沿用旧结果） */
   clearRoleCache() {
     this.roleCache.clear();
   }
@@ -1774,12 +1961,14 @@ export class QQApi {
    * @param {string} [p.msgId]   被动回复用，二选一
    * @param {string} [p.eventId] 被动回复用，二选一
    * @param {boolean} [p.isWakeup] true 时不校验 msg_id/event_id 有效期
+   * @param {Array<{text:string}>} [p.suggestPrompt] 自动建议，仅 input_state=20 的结束片携带
    * @returns {Promise<{id?:string}>} 含服务端生成的 stream_msg_id
    */
   sendStreamMessage(openid, p = {} as any) {
+    const inputState = p.inputState ?? p.state ?? 1;
     const payload: any = {
       input_mode: p.mode ?? 'append',
-      input_state: p.state ?? 1,
+      input_state: inputState,
       index: p.index ?? 0,
       content_type: p.contentType ?? 'markdown',
       content_raw: String(p.contentRaw ?? ''),
@@ -1802,6 +1991,11 @@ export class QQApi {
     }
     if (p.eventId) payload.event_id = p.eventId;
     if (p.isWakeup) payload.is_wakeup = true;
+    /**
+     * 流式消息的自动建议（2026-12-18）：只在 `input_state=20` 的结束片携带，
+     * 且结束片不能再发状态 10。非结束片传了则忽略（记一条警告）。
+     */
+    applyStreamSuggestPrompt(payload, p, inputState);
     return this.#request('POST', `/v2/users/${enc(openid)}/stream_messages`, payload);
   }
 
@@ -2167,24 +2361,17 @@ export class QQApi {
     return this.#request('DELETE', `/dms/${enc(guildId)}/messages/${enc(messageId)}${q}`);
   }
 
-  /* ---------------- 频道·公告 ---------------- */
+  /* ---------------- 频道·公告 ----------------
+   * 频道全局公告 2 接口已下线；子频道公告 2 接口官方 2022-03-15 后废弃，
+   * 仅保留底层方法（覆盖度测试），不对外开放，建议改用精华消息。
+   */
 
-  /** 创建频道公告。`POST /guilds/{guild_id}/announces` */
-  postGuildAnnounces(guildId, body = {} as any) {
-    return this.#request('POST', `/guilds/${enc(guildId)}/announces`, body);
-  }
-
-  /** 删除频道公告。`DELETE /guilds/{guild_id}/announces/{message_id}`；`message_id=all` 删全部推荐子频道 */
-  deleteGuildAnnounces(guildId, messageId) {
-    return this.#request('DELETE', `/guilds/${enc(guildId)}/announces/${enc(messageId)}`);
-  }
-
-  /** 创建子频道公告。`POST /channels/{channel_id}/announces` */
+  /** 创建子频道公告（已废弃，官方 2022-03-15 后废弃，建议用精华消息）。`POST /channels/{channel_id}/announces` */
   postChannelAnnounces(channelId, body = {} as any) {
     return this.#request('POST', `/channels/${enc(channelId)}/announces`, body);
   }
 
-  /** 删除子频道公告。`DELETE /channels/{channel_id}/announces/{message_id}` */
+  /** 删除子频道公告（已废弃，官方 2022-03-15 后废弃，建议用精华消息）。`DELETE /channels/{channel_id}/announces/{message_id}` */
   deleteChannelAnnounces(channelId, messageId) {
     return this.#request('DELETE', `/channels/${enc(channelId)}/announces/${enc(messageId)}`);
   }
@@ -2228,33 +2415,7 @@ export class QQApi {
     return this.#request('DELETE', `/channels/${enc(channelId)}/pins/${enc(messageId)}`);
   }
 
-  /* ---------------- 频道·日程 ---------------- */
-
-  /** 日程列表。`GET /channels/{channel_id}/schedules?since=` */
-  getSchedules(channelId, { since = '' } = {} as any) {
-    const qs = since === '' ? '' : `?${new URLSearchParams({ since: String(since) })}`;
-    return this.#request('GET', `/channels/${enc(channelId)}/schedules${qs}`);
-  }
-
-  /** 日程详情。`GET /channels/{channel_id}/schedules/{schedule_id}` */
-  getSchedule(channelId, scheduleId) {
-    return this.#request('GET', `/channels/${enc(channelId)}/schedules/${enc(scheduleId)}`);
-  }
-
-  /** 创建日程。`POST /channels/{channel_id}/schedules` */
-  postSchedule(channelId, body = {} as any) {
-    return this.#request('POST', `/channels/${enc(channelId)}/schedules`, body);
-  }
-
-  /** 修改日程。`PATCH /channels/{channel_id}/schedules/{schedule_id}` */
-  patchSchedule(channelId, scheduleId, body = {} as any) {
-    return this.#request('PATCH', `/channels/${enc(channelId)}/schedules/${enc(scheduleId)}`, body);
-  }
-
-  /** 删除日程。`DELETE /channels/{channel_id}/schedules/{schedule_id}` */
-  deleteSchedule(channelId, scheduleId) {
-    return this.#request('DELETE', `/channels/${enc(channelId)}/schedules/${enc(scheduleId)}`);
-  }
+  /* ---------------- 频道·日程（5 接口已下线，不再封装） ---------------- */
 
   /* ---------------- 频道·身份组 ---------------- */
 
@@ -2377,8 +2538,9 @@ export class QQApi {
     return this.#nextSeq(msgId);
   }
 
-  #payload(opts) {
-    const payload = buildSendPayload(opts, (id) => this.#nextSeq(id));
+  #payload(opts, { allowSuggestPrompt = false } = {} as any) {
+    const input = allowSuggestPrompt ? opts : { ...opts, suggestPrompt: undefined };
+    const payload = buildSendPayload(input, (id) => this.#nextSeq(id));
     /**
      * markdown 图片补尺寸：`![说明](qqbot-media://…)` → `![说明 #480px #270px](…)`。
      *
